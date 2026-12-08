@@ -1,0 +1,329 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.model.Comment
+import com.example.model.Post
+import com.example.model.User
+import com.example.ui.components.LyvelAvatar
+import com.example.ui.theme.LyvelSunsetCoral
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CommentsSheet(
+    post: Post,
+    currentUser: User,
+    onDismiss: () -> Unit,
+    onAddComment: (String) -> Unit,
+    onAddReply: (String, String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var commentText by remember { mutableStateOf("") }
+    var replyingToCommentId by remember { mutableStateOf<String?>(null) }
+    var replyingToUsername by remember { mutableStateOf<String?>(null) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surface,
+        modifier = modifier.testTag("comments_bottom_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.75f)
+        ) {
+            // Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Comments (${post.comments.size})",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(imageVector = Icons.Default.Close, contentDescription = "Close")
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+            // Comments List
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = PaddingValues(vertical = 12.dp)
+            ) {
+                if (post.comments.isEmpty()) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 40.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No comments yet.\nStart the conversation!",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 14.sp
+                            )
+                        }
+                    }
+                } else {
+                    items(post.comments, key = { it.id }) { comment ->
+                        CommentRow(
+                            comment = comment,
+                            onReplyClick = {
+                                replyingToCommentId = comment.id
+                                replyingToUsername = comment.authorName
+                            }
+                        )
+                    }
+                }
+            }
+
+            // Replying banner
+            if (replyingToUsername != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Replying to @$replyingToUsername",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    IconButton(
+                        onClick = {
+                            replyingToCommentId = null
+                            replyingToUsername = null
+                        },
+                        modifier = Modifier.size(24.dp)
+                    ) {
+                        Icon(imageVector = Icons.Default.Close, contentDescription = "Cancel Reply", modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+
+            // Quick Emojis Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                listOf("❤️", "🔥", "👏", "😍", "🙌", "😂", "✨").forEach { emoji ->
+                    Text(
+                        text = emoji,
+                        fontSize = 20.sp,
+                        modifier = Modifier
+                            .clickable { commentText += emoji }
+                            .padding(4.dp)
+                    )
+                }
+            }
+
+            // Bottom Input Bar
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 4.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    LyvelAvatar(avatarUrl = currentUser.avatarUrl, size = 36.dp)
+
+                    OutlinedTextField(
+                        value = commentText,
+                        onValueChange = { commentText = it },
+                        placeholder = {
+                            Text(
+                                if (replyingToUsername != null) "Reply to @$replyingToUsername..." else "Add a comment...",
+                                fontSize = 13.sp
+                            )
+                        },
+                        shape = CircleShape,
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("comment_input_field")
+                    )
+
+                    IconButton(
+                        onClick = {
+                            if (commentText.isNotBlank()) {
+                                val targetCommentId = replyingToCommentId
+                                if (targetCommentId != null) {
+                                    onAddReply(targetCommentId, commentText)
+                                    replyingToCommentId = null
+                                    replyingToUsername = null
+                                } else {
+                                    onAddComment(commentText)
+                                }
+                                commentText = ""
+                            }
+                        },
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(LyvelSunsetCoral)
+                            .testTag("submit_comment_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            contentDescription = "Post Comment",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommentRow(
+    comment: Comment,
+    onReplyClick: () -> Unit
+) {
+    var isLiked by remember { mutableStateOf(comment.isLiked) }
+    var likesCount by remember { mutableIntStateOf(comment.likesCount) }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                LyvelAvatar(avatarUrl = comment.authorAvatar, size = 36.dp)
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = comment.authorName,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Text(
+                        text = comment.text,
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                    Row(
+                        modifier = Modifier.padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "Reply",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.clickable { onReplyClick() }
+                        )
+                        if (likesCount > 0) {
+                            Text(
+                                text = "$likesCount likes",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            IconButton(
+                onClick = {
+                    isLiked = !isLiked
+                    likesCount = if (isLiked) likesCount + 1 else maxOf(0, likesCount - 1)
+                },
+                modifier = Modifier.size(28.dp)
+            ) {
+                Icon(
+                    imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                    contentDescription = "Like Comment",
+                    tint = if (isLiked) LyvelSunsetCoral else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
+
+        // Replies indentation
+        if (comment.replies.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .padding(start = 44.dp, top = 8.dp)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                comment.replies.forEach { reply ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        LyvelAvatar(avatarUrl = reply.authorAvatar, size = 26.dp)
+                        Column {
+                            Text(
+                                text = reply.authorName,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = reply.text,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Lyvel",
+  "description": "Next-generation social media platform with photos, stories, reels, messaging, and live broadcast.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

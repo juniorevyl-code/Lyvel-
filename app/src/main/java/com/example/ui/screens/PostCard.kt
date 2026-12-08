@@ -1,0 +1,358 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.example.model.Post
+import com.example.ui.components.HeartBurstAnimation
+import com.example.ui.components.LyvelAvatar
+import com.example.ui.theme.LyvelCyan
+import com.example.ui.theme.LyvelSunsetCoral
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PostCard(
+    post: Post,
+    currentUserId: String,
+    onLikeClick: () -> Unit,
+    onCommentClick: () -> Unit,
+    onRepostClick: () -> Unit,
+    onSaveClick: () -> Unit,
+    onUserClick: (String) -> Unit,
+    onReportClick: (String, String) -> Unit,
+    onDeleteClick: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var showHeartBurst by remember { mutableStateOf(false) }
+    var isCaptionExpanded by remember { mutableStateOf(false) }
+    var showOptionsMenu by remember { mutableStateOf(false) }
+    val allMedia = remember(post) { listOf(post.mediaUrl) + post.additionalMediaUrls }
+    val pagerState = rememberPagerState(pageCount = { allMedia.size })
+
+    // Like button bounce animation
+    val likeScale by animateFloatAsState(
+        targetValue = if (post.isLiked) 1.25f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        label = "like_scale"
+    )
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(bottom = 12.dp)
+            .testTag("post_card_${post.id}")
+    ) {
+        // Author Header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.clickable { onUserClick(post.authorId) }
+            ) {
+                LyvelAvatar(
+                    avatarUrl = post.authorAvatar,
+                    size = 40.dp,
+                    isVerified = post.isAuthorVerified
+                )
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = post.authorName,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    if (post.location != null) {
+                        Text(
+                            text = post.location,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            IconButton(
+                onClick = { showOptionsMenu = true },
+                modifier = Modifier.testTag("post_options_button_${post.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.MoreVert,
+                    contentDescription = "Post Options",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // Media Gallery with Double-tap Heart Burst
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .background(Color.Black)
+                .pointerInput(post.id) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            if (!post.isLiked) onLikeClick()
+                            showHeartBurst = true
+                        }
+                    )
+                }
+        ) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                AsyncImage(
+                    model = allMedia[page],
+                    contentDescription = "Post Media",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            // Carousel dots indicator
+            if (allMedia.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 10.dp)
+                        .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    repeat(allMedia.size) { index ->
+                        Box(
+                            modifier = Modifier
+                                .size(if (pagerState.currentPage == index) 7.dp else 5.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (pagerState.currentPage == index) LyvelSunsetCoral else Color.White.copy(alpha = 0.5f)
+                                )
+                        )
+                    }
+                }
+            }
+
+            // Bursting Heart
+            HeartBurstAnimation(
+                visible = showHeartBurst,
+                onAnimationEnd = { showHeartBurst = false },
+                modifier = Modifier.align(Alignment.Center)
+            )
+        }
+
+        // Interactive Action Icons
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                // Like Button
+                IconButton(
+                    onClick = onLikeClick,
+                    modifier = Modifier.testTag("post_like_button_${post.id}")
+                ) {
+                    Icon(
+                        imageVector = if (post.isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                        contentDescription = "Like",
+                        tint = if (post.isLiked) LyvelSunsetCoral else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .size(26.dp)
+                            .scale(likeScale)
+                    )
+                }
+
+                // Comment Button
+                IconButton(
+                    onClick = onCommentClick,
+                    modifier = Modifier.testTag("post_comment_button_${post.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ChatBubbleOutline,
+                        contentDescription = "Comment",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+
+                // Repost Button
+                IconButton(
+                    onClick = onRepostClick,
+                    modifier = Modifier.testTag("post_repost_button_${post.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Repeat,
+                        contentDescription = "Repost",
+                        tint = if (post.isReposted) LyvelCyan else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+
+                // Share Button
+                IconButton(
+                    onClick = onCommentClick,
+                    modifier = Modifier.testTag("post_share_button_${post.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Share,
+                        contentDescription = "Share",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+
+            // Save / Bookmark
+            IconButton(
+                onClick = onSaveClick,
+                modifier = Modifier.testTag("post_save_button_${post.id}")
+            ) {
+                Icon(
+                    imageVector = if (post.isSaved) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                    contentDescription = "Save",
+                    tint = if (post.isSaved) LyvelSunsetCoral else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+        }
+
+        // Likes Count
+        Text(
+            text = "${post.likesCount} likes",
+            fontWeight = FontWeight.Bold,
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
+        )
+
+        // Caption with hashtags
+        val captionString = buildAnnotatedString {
+            withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)) {
+                append("${post.authorName} ")
+            }
+            withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurface)) {
+                append(post.caption)
+            }
+        }
+
+        Text(
+            text = captionString,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            maxLines = if (isCaptionExpanded) Int.MAX_VALUE else 2,
+            modifier = Modifier
+                .padding(horizontal = 14.dp, vertical = 2.dp)
+                .clickable { isCaptionExpanded = !isCaptionExpanded }
+        )
+
+        // Comments Count Link
+        if (post.commentsCount > 0) {
+            Text(
+                text = "View all ${post.commentsCount} comments",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .padding(horizontal = 14.dp, vertical = 3.dp)
+                    .clickable { onCommentClick() }
+            )
+        }
+
+        // Options Modal Sheet
+        if (showOptionsMenu) {
+            ModalBottomSheet(
+                onDismissRequest = { showOptionsMenu = false },
+                sheetState = rememberModalBottomSheetState()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Post Actions",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+
+                    ListItem(
+                        headlineContent = { Text("Report Post") },
+                        supportingContent = { Text("Flag inappropriate or spam content") },
+                        modifier = Modifier.clickable {
+                            showOptionsMenu = false
+                            onReportClick(post.id, "Inappropriate Content / Policy Violation")
+                        }
+                    )
+
+                    ListItem(
+                        headlineContent = { Text(if (post.isSaved) "Remove from Saved" else "Save to Collection") },
+                        modifier = Modifier.clickable {
+                            showOptionsMenu = false
+                            onSaveClick()
+                        }
+                    )
+
+                    if (post.authorId == currentUserId) {
+                        ListItem(
+                            headlineContent = { Text("Delete Post", color = MaterialTheme.colorScheme.error) },
+                            modifier = Modifier.clickable {
+                                showOptionsMenu = false
+                                onDeleteClick(post.id)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

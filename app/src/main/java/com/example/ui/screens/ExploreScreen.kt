@@ -1,0 +1,291 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.example.model.Post
+import com.example.model.User
+import com.example.ui.components.LyvelAvatar
+import com.example.ui.theme.LyvelSunsetCoral
+import com.example.ui.viewmodel.LyvelViewModel
+
+@Composable
+fun ExploreScreen(
+    viewModel: LyvelViewModel,
+    onPostClick: (Post) -> Unit,
+    onUserClick: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val state by viewModel.state.collectAsState()
+    var searchText by remember { mutableStateOf(state.searchQuery) }
+    val categories = listOf("All", "Trending 🔥", "Fashion 🪡", "Tech & Cyber 💻", "Wilderness 🏔️", "Audio 🎧", "Cuisine 🍽️")
+
+    val filteredPosts = remember(state.posts, searchText, state.searchCategory) {
+        state.posts.filter { post ->
+            val matchesQuery = searchText.isBlank() ||
+                    post.caption.contains(searchText, ignoreCase = true) ||
+                    post.authorName.contains(searchText, ignoreCase = true) ||
+                    post.hashtags.any { it.contains(searchText.removePrefix("#"), ignoreCase = true) } ||
+                    (post.location?.contains(searchText, ignoreCase = true) == true)
+
+            val matchesCategory = state.searchCategory == "All" || when (state.searchCategory) {
+                "Trending 🔥" -> post.likesCount > 15000
+                "Fashion 🪡" -> post.hashtags.any { it.contains("fashion", true) }
+                "Tech & Cyber 💻" -> post.hashtags.any { it.contains("cyber", true) || it.contains("desk", true) }
+                "Wilderness 🏔️" -> post.hashtags.any { it.contains("wilderness", true) || it.contains("natgeo", true) }
+                "Audio 🎧" -> post.hashtags.any { it.contains("music", true) }
+                "Cuisine 🍽️" -> post.hashtags.any { it.contains("food", true) || it.contains("culinary", true) }
+                else -> true
+            }
+            matchesQuery && matchesCategory
+        }
+    }
+
+    val matchingUsers = remember(state.creators, searchText) {
+        if (searchText.isBlank()) emptyList()
+        else state.creators.filter {
+            it.username.contains(searchText, ignoreCase = true) ||
+                    it.fullName.contains(searchText, ignoreCase = true)
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .testTag("explore_screen")
+    ) {
+        // Search Input Bar
+        OutlinedTextField(
+            value = searchText,
+            onValueChange = {
+                searchText = it
+                viewModel.setSearchQuery(it)
+            },
+            placeholder = { Text("Search creators, hashtags, or locations...", fontSize = 13.sp) },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = "Search",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            trailingIcon = {
+                if (searchText.isNotEmpty()) {
+                    IconButton(onClick = {
+                        searchText = ""
+                        viewModel.setSearchQuery("")
+                    }) {
+                        Icon(imageVector = Icons.Default.Clear, contentDescription = "Clear")
+                    }
+                }
+            },
+            singleLine = true,
+            shape = CircleShape,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                focusedBorderColor = LyvelSunsetCoral,
+                unfocusedBorderColor = Color.Transparent
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp)
+                .testTag("explore_search_field")
+        )
+
+        // Categories Chips Row
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            items(categories) { category ->
+                val isSelected = state.searchCategory == category
+                FilterChip(
+                    selected = isSelected,
+                    onClick = { viewModel.setSearchCategory(category) },
+                    label = { Text(category, fontSize = 12.sp, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = LyvelSunsetCoral,
+                        selectedLabelColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(16.dp)
+                )
+            }
+        }
+
+        // Search Results: Users List if searching
+        if (searchText.isNotBlank() && matchingUsers.isNotEmpty()) {
+            Text(
+                text = "Accounts",
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 200.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(matchingUsers, key = { it.id }) { creator ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onUserClick(creator.id) },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            LyvelAvatar(avatarUrl = creator.avatarUrl, size = 44.dp, isVerified = creator.isVerified)
+                            Column {
+                                Text(text = creator.username, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text(text = creator.fullName, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+
+                        Button(
+                            onClick = { viewModel.toggleFollowCreator(creator.id) },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (creator.isFollowing) MaterialTheme.colorScheme.surfaceVariant else LyvelSunsetCoral,
+                                contentColor = if (creator.isFollowing) MaterialTheme.colorScheme.onSurface else Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Text(text = if (creator.isFollowing) "Following" else "Follow", fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+        }
+
+        // Recommended Creators Section
+        if (searchText.isBlank() && state.searchCategory == "All") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Recommended Creators",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(state.creators, key = { it.id }) { creator ->
+                    ElevatedCard(
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .width(130.dp)
+                            .clickable { onUserClick(creator.id) }
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            LyvelAvatar(avatarUrl = creator.avatarUrl, size = 46.dp, isVerified = creator.isVerified)
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(text = creator.username, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                            Text(text = "${creator.followersCount / 1000}k followers", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Button(
+                                onClick = { viewModel.toggleFollowCreator(creator.id) },
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (creator.isFollowing) MaterialTheme.colorScheme.surfaceVariant else LyvelSunsetCoral,
+                                    contentColor = if (creator.isFollowing) MaterialTheme.colorScheme.onSurface else Color.White
+                                ),
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(26.dp)
+                            ) {
+                                Text(text = if (creator.isFollowing) "Following" else "Follow", fontSize = 10.sp)
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+        }
+
+        // Explore Media Grid (Mosaic)
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(3),
+            contentPadding = PaddingValues(bottom = 80.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("explore_grid")
+        ) {
+            itemsIndexed(filteredPosts, key = { _, post -> post.id }) { index, post ->
+                Box(
+                    modifier = Modifier
+                        .aspectRatio(1f)
+                        .padding(1.dp)
+                        .clickable { onPostClick(post) }
+                ) {
+                    AsyncImage(
+                        model = post.mediaUrl,
+                        contentDescription = "Explore media",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    // Video/Reel indicator badge
+                    if (index % 3 == 1) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = "Video",
+                            tint = Color.White,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(6.dp)
+                                .size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

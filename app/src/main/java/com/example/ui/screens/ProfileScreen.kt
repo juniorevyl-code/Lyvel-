@@ -1,0 +1,540 @@
+package com.example.ui.screens
+
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.GridOn
+import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.outlined.Portrait
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.example.model.Post
+import com.example.model.StoryHighlight
+import com.example.model.User
+import com.example.ui.components.LyvelAvatar
+import com.example.ui.theme.LyvelCyan
+import com.example.ui.theme.LyvelSunsetCoral
+import com.example.ui.viewmodel.LyvelViewModel
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ProfileScreen(
+    viewModel: LyvelViewModel,
+    onAdminClick: () -> Unit,
+    onSettingsClick: () -> Unit,
+    onPostClick: (Post) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val state by viewModel.state.collectAsState()
+    val context = LocalContext.current
+    val isViewingOther = state.viewingUserProfile != null
+    val targetUser = state.viewingUserProfile ?: state.currentUser
+
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var showEditProfileSheet by remember { mutableStateOf(false) }
+
+    if (isViewingOther) {
+        BackHandler {
+            viewModel.setViewingUserProfile(null)
+        }
+    }
+
+    val userPosts = remember(state.posts, targetUser.id) {
+        state.posts.filter { it.authorId == targetUser.id }
+    }
+    val userReels = remember(state.reels, targetUser.id) {
+        state.reels.filter { it.creatorId == targetUser.id }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .testTag("profile_screen")
+    ) {
+        // Top App Bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (isViewingOther) {
+                    IconButton(onClick = { viewModel.setViewingUserProfile(null) }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                }
+                Text(
+                    text = targetUser.username,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                if (targetUser.isVerified) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = "Verified",
+                        tint = LyvelCyan,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (!isViewingOther) {
+                    // Admin Studio Quick Access
+                    IconButton(
+                        onClick = onAdminClick,
+                        modifier = Modifier.testTag("profile_admin_button")
+                    ) {
+                        Icon(Icons.Default.AdminPanelSettings, contentDescription = "Admin Dashboard", tint = LyvelSunsetCoral)
+                    }
+                    IconButton(
+                        onClick = onSettingsClick,
+                        modifier = Modifier.testTag("profile_settings_button")
+                    ) {
+                        Icon(Icons.Default.Settings, contentDescription = "Settings")
+                    }
+                } else {
+                    IconButton(
+                        onClick = {
+                            Toast.makeText(context, "Link to profile copied!", Toast.LENGTH_SHORT).show()
+                        }
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = "Share Profile")
+                    }
+                }
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 80.dp)
+        ) {
+            // Profile Header
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                ) {
+                    // Avatar & Stats Row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        LyvelAvatar(
+                            avatarUrl = targetUser.avatarUrl,
+                            size = 78.dp,
+                            isVerified = targetUser.isVerified
+                        )
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(24.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            StatColumn(count = "${targetUser.postsCount}", label = "Posts")
+                            StatColumn(
+                                count = if (targetUser.followersCount > 1000) "${targetUser.followersCount / 1000}k" else "${targetUser.followersCount}",
+                                label = "Followers"
+                            )
+                            StatColumn(count = "${targetUser.followingCount}", label = "Following")
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Bio details
+                    Text(
+                        text = targetUser.fullName,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                    Text(
+                        text = targetUser.bio,
+                        fontSize = 13.sp,
+                        lineHeight = 17.sp,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                    if (targetUser.website.isNotBlank()) {
+                        Text(
+                            text = targetUser.website,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = LyvelCyan,
+                            modifier = Modifier
+                                .padding(top = 4.dp)
+                                .clickable {
+                                    Toast.makeText(context, "Opening ${targetUser.website}", Toast.LENGTH_SHORT).show()
+                                }
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Action Buttons (Edit Profile vs Follow / Message)
+                    if (!isViewingOther) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { showEditProfileSheet = true },
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .testTag("edit_profile_button")
+                            ) {
+                                Text("Edit Profile", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Button(
+                                onClick = { Toast.makeText(context, "Profile shared!", Toast.LENGTH_SHORT).show() },
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                            ) {
+                                Text("Share Profile", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { viewModel.toggleFollowCreator(targetUser.id) },
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (targetUser.isFollowing) MaterialTheme.colorScheme.surfaceVariant else LyvelSunsetCoral
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                            ) {
+                                Text(
+                                    text = if (targetUser.isFollowing) "Following" else "Follow",
+                                    color = if (targetUser.isFollowing) MaterialTheme.colorScheme.onSurface else Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    // Open DM
+                                    val thread = state.chatThreads.firstOrNull { it.otherUser.id == targetUser.id }
+                                    if (thread != null) {
+                                        viewModel.setActiveChatThread(thread)
+                                    } else {
+                                        Toast.makeText(context, "Starting conversation with @${targetUser.username}", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                            ) {
+                                Text("Message", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Highlights Tray
+                    if (targetUser.highlights.isNotEmpty()) {
+                        Text(
+                            text = "Story Highlights",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            items(targetUser.highlights, key = { it.id }) { highlight ->
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.width(62.dp)
+                                ) {
+                                    AsyncImage(
+                                        model = highlight.coverUrl,
+                                        contentDescription = highlight.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                Toast.makeText(context, "Viewing highlight: ${highlight.title}", Toast.LENGTH_SHORT).show()
+                                            }
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = highlight.title,
+                                        fontSize = 10.sp,
+                                        maxLines = 1,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
+
+                    // Content Tabs (Posts / Reels / Tagged)
+                    TabRow(
+                        selectedTabIndex = selectedTab,
+                        containerColor = MaterialTheme.colorScheme.background,
+                        contentColor = LyvelSunsetCoral
+                    ) {
+                        Tab(
+                            selected = selectedTab == 0,
+                            onClick = { selectedTab = 0 },
+                            icon = { Icon(Icons.Outlined.GridOn, contentDescription = "Posts Grid") }
+                        )
+                        Tab(
+                            selected = selectedTab == 1,
+                            onClick = { selectedTab = 1 },
+                            icon = { Icon(Icons.Outlined.PlayCircle, contentDescription = "Reels") }
+                        )
+                        Tab(
+                            selected = selectedTab == 2,
+                            onClick = { selectedTab = 2 },
+                            icon = { Icon(Icons.Outlined.Portrait, contentDescription = "Tagged") }
+                        )
+                    }
+                }
+            }
+
+            // Grid Content
+            item {
+                when (selectedTab) {
+                    0 -> {
+                        // Posts Grid
+                        if (userPosts.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 40.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("No posts published yet", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        } else {
+                            Column {
+                                userPosts.chunked(3).forEach { rowPosts ->
+                                    Row(modifier = Modifier.fillMaxWidth()) {
+                                        rowPosts.forEach { post ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .aspectRatio(1f)
+                                                    .padding(1.dp)
+                                                    .clickable { onPostClick(post) }
+                                            ) {
+                                                AsyncImage(
+                                                    model = post.mediaUrl,
+                                                    contentDescription = "Post photo",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            }
+                                        }
+                                        if (rowPosts.size < 3) {
+                                            repeat(3 - rowPosts.size) {
+                                                Spacer(modifier = Modifier.weight(1f))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    1 -> {
+                        // Reels Grid
+                        if (userReels.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 40.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("No reels published yet", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        } else {
+                            Column {
+                                userReels.chunked(3).forEach { rowReels ->
+                                    Row(modifier = Modifier.fillMaxWidth()) {
+                                        rowReels.forEach { reel ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .aspectRatio(0.75f)
+                                                    .padding(1.dp)
+                                            ) {
+                                                AsyncImage(
+                                                    model = reel.videoThumbnailUrl,
+                                                    contentDescription = "Reel video",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                                Row(
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomStart)
+                                                        .padding(4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                                    Text(text = "${reel.viewsCount / 1000}k", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                        }
+                                        if (rowReels.size < 3) {
+                                            repeat(3 - rowReels.size) {
+                                                Spacer(modifier = Modifier.weight(1f))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    2 -> {
+                        // Tagged / Saved
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 40.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Photos and videos of you will appear here", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Edit Profile Bottom Sheet
+        if (showEditProfileSheet) {
+            EditProfileSheet(
+                user = state.currentUser,
+                onDismiss = { showEditProfileSheet = false },
+                onSave = { name, bio, site, avatar ->
+                    viewModel.updateProfile(name, bio, site, avatar)
+                    showEditProfileSheet = false
+                    Toast.makeText(context, "Profile updated successfully!", Toast.LENGTH_SHORT).show()
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun StatColumn(count: String, label: String) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(text = count, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        Text(text = label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EditProfileSheet(
+    user: User,
+    onDismiss: () -> Unit,
+    onSave: (fullName: String, bio: String, website: String, avatarUrl: String) -> Unit
+) {
+    var name by remember { mutableStateOf(user.fullName) }
+    var bio by remember { mutableStateOf(user.bio) }
+    var website by remember { mutableStateOf(user.website) }
+    var avatarUrl by remember { mutableStateOf(user.avatarUrl) }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 10.dp)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("Edit Profile", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("Full Name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("edit_name_field")
+            )
+
+            OutlinedTextField(
+                value = bio,
+                onValueChange = { bio = it },
+                label = { Text("Bio") },
+                maxLines = 3,
+                modifier = Modifier.fillMaxWidth().testTag("edit_bio_field")
+            )
+
+            OutlinedTextField(
+                value = website,
+                onValueChange = { website = it },
+                label = { Text("Website Link") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("edit_website_field")
+            )
+
+            OutlinedTextField(
+                value = avatarUrl,
+                onValueChange = { avatarUrl = it },
+                label = { Text("Avatar Photo URL") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Button(
+                onClick = { onSave(name, bio, website, avatarUrl) },
+                colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_profile_button")
+            ) {
+                Text("Save Changes", fontWeight = FontWeight.Bold, color = Color.White)
+            }
+        }
+    }
+}
