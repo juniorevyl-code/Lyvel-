@@ -19,6 +19,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.MarkChatUnread
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -63,6 +64,10 @@ fun MessagesScreen(
             currentUser = state.currentUser,
             messages = state.messagesByChatId[thread.id] ?: emptyList(),
             onBack = { viewModel.setActiveChatThread(null) },
+            onMarkChatRead = { viewModel.markChatAsRead(thread.id) },
+            onToggleMessageRead = { msgId, isRead ->
+                viewModel.markMessageRead(thread.id, msgId, isRead)
+            },
             onSendMessage = { text, mediaUrl ->
                 viewModel.sendMessage(thread.id, text, mediaUrl)
             },
@@ -81,6 +86,9 @@ fun MessagesScreen(
             threads = state.chatThreads,
             currentUser = state.currentUser,
             onSelectThread = { thread -> viewModel.setActiveChatThread(thread) },
+            onMarkAllRead = { viewModel.markAllChatsRead() },
+            onMarkThreadUnread = { threadId -> viewModel.markChatAsUnread(threadId) },
+            onMarkThreadRead = { threadId -> viewModel.markChatAsRead(threadId) },
             modifier = modifier
         )
     }
@@ -91,15 +99,24 @@ private fun MessagesInboxView(
     threads: List<ChatThread>,
     currentUser: User,
     onSelectThread: (ChatThread) -> Unit,
+    onMarkAllRead: () -> Unit,
+    onMarkThreadUnread: (String) -> Unit,
+    onMarkThreadRead: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var searchInbox by remember { mutableStateOf("") }
-    val filteredThreads = remember(threads, searchInbox) {
-        if (searchInbox.isBlank()) threads
-        else threads.filter {
-            it.otherUser.username.contains(searchInbox, true) ||
-                    it.otherUser.fullName.contains(searchInbox, true) ||
-                    (it.groupName?.contains(searchInbox, true) == true)
+    var showUnreadOnly by remember { mutableStateOf(false) }
+
+    val totalUnreadThreads = remember(threads) { threads.count { it.unreadCount > 0 } }
+    val filteredThreads = remember(threads, searchInbox, showUnreadOnly) {
+        threads.filter { thread ->
+            val matchesUnread = !showUnreadOnly || thread.unreadCount > 0
+            val matchesSearch = searchInbox.isBlank() ||
+                thread.otherUser.username.contains(searchInbox, true) ||
+                thread.otherUser.fullName.contains(searchInbox, true) ||
+                (thread.groupName?.contains(searchInbox, true) == true)
+            matchesUnread && matchesSearch
         }
     }
 
@@ -198,78 +215,181 @@ private fun MessagesInboxView(
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         )
 
-        // Threads List
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 80.dp)
+        // Read All & Unread Filter Controls Row
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            items(filteredThreads, key = { it.id }) { thread ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onSelectThread(thread) }
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                        .testTag("chat_thread_${thread.id}"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
+            FilterChip(
+                selected = !showUnreadOnly,
+                onClick = { showUnreadOnly = false },
+                label = { Text("All (${threads.size})", fontSize = 12.sp) },
+                modifier = Modifier.testTag("chats_all_filter_button")
+            )
+
+            FilterChip(
+                selected = showUnreadOnly,
+                onClick = { showUnreadOnly = !showUnreadOnly },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.MarkChatUnread,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                label = {
+                    Text(
+                        text = if (totalUnreadThreads > 0) "Unread ($totalUnreadThreads)" else "Unread",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = LyvelSunsetCoral,
+                    selectedLabelColor = Color.White,
+                    selectedLeadingIconColor = Color.White
+                ),
+                modifier = Modifier.testTag("chats_unread_filter_button")
+            )
+
+            Spacer(modifier = Modifier.weight(1f))
+
+            FilledTonalButton(
+                onClick = {
+                    onMarkAllRead()
+                    Toast.makeText(context, "All chats marked as read", Toast.LENGTH_SHORT).show()
+                },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .height(34.dp)
+                    .testTag("chats_read_all_button")
+            ) {
+                Icon(Icons.Default.DoneAll, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Read All", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        // Threads List
+        if (filteredThreads.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (showUnreadOnly) "No unread messages" else "No matching chats",
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 80.dp)
+            ) {
+                items(filteredThreads, key = { it.id }) { thread ->
+                    val isUnread = thread.unreadCount > 0
                     Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelectThread(thread) }
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .testTag("chat_thread_${thread.id}"),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.weight(1f)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Box(contentAlignment = Alignment.BottomEnd) {
-                            LyvelAvatar(
-                                avatarUrl = thread.otherUser.avatarUrl,
-                                size = 52.dp,
-                                isVerified = thread.otherUser.isVerified
-                            )
-                            if (thread.isOnline) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(13.dp)
-                                        .clip(CircleShape)
-                                        .background(LyvelGreen)
-                                        .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(contentAlignment = Alignment.BottomEnd) {
+                                LyvelAvatar(
+                                    avatarUrl = thread.otherUser.avatarUrl,
+                                    size = 52.dp,
+                                    isVerified = thread.otherUser.isVerified
+                                )
+                                if (thread.isOnline) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(13.dp)
+                                            .clip(CircleShape)
+                                            .background(LyvelGreen)
+                                            .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
+                                    )
+                                }
+                            }
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = thread.groupName ?: thread.otherUser.fullName,
+                                    fontWeight = if (isUnread) FontWeight.Bold else FontWeight.SemiBold,
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = thread.lastMessage,
+                                    fontSize = 12.sp,
+                                    color = if (isUnread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.lyvelTextBackground(horizontalPaddingDp = 6, verticalPaddingDp = 2, cornerRadiusDp = 6)
                                 )
                             }
                         }
 
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = thread.groupName ?: thread.otherUser.fullName,
-                                fontWeight = if (thread.unreadCount > 0) FontWeight.Bold else FontWeight.SemiBold,
-                                fontSize = 14.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = thread.lastMessage,
-                                fontSize = 12.sp,
-                                color = if (thread.unreadCount > 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = if (thread.unreadCount > 0) FontWeight.SemiBold else FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.lyvelTextBackground(horizontalPaddingDp = 6, verticalPaddingDp = 2, cornerRadiusDp = 6)
-                            )
-                        }
-                    }
-
-                    if (thread.unreadCount > 0) {
-                        Box(
-                            modifier = Modifier
-                                .size(20.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary),
-                            contentAlignment = Alignment.Center
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
-                                text = "${thread.unreadCount}",
-                                color = Color.White,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            if (isUnread) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                        .testTag("chat_unread_badge_${thread.id}"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "${thread.unreadCount}",
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    if (isUnread) {
+                                        onMarkThreadRead(thread.id)
+                                        Toast.makeText(context, "Marked read", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        onMarkThreadUnread(thread.id)
+                                        Toast.makeText(context, "Marked unread", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .testTag("chat_toggle_unread_${thread.id}")
+                            ) {
+                                Icon(
+                                    imageVector = if (isUnread) Icons.Default.DoneAll else Icons.Outlined.MarkChatUnread,
+                                    contentDescription = if (isUnread) "Mark as Read" else "Mark as Unread",
+                                    tint = if (isUnread) LyvelGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -286,6 +406,8 @@ private fun ChatRoomView(
     currentUser: User,
     messages: List<DirectMessage>,
     onBack: () -> Unit,
+    onMarkChatRead: () -> Unit,
+    onToggleMessageRead: (String, Boolean) -> Unit,
     onSendMessage: (String, String?) -> Unit,
     onReact: (String, String) -> Unit,
     onDelete: (String) -> Unit,
@@ -296,6 +418,11 @@ private fun ChatRoomView(
     var inputText by remember { mutableStateOf("") }
     var selectedMessageForOptions by remember { mutableStateOf<DirectMessage?>(null) }
     var showChatOptions by remember { mutableStateOf(false) }
+
+    // Mark messages in this chat as read only once the user opens/views the chat room
+    LaunchedEffect(thread.id, messages.size) {
+        onMarkChatRead()
+    }
 
     var chatAppearance by remember(thread.id) {
         mutableStateOf(ChatAppearanceStore.load(context, thread.id))
@@ -458,7 +585,6 @@ private fun ChatRoomView(
                     }
                 )
         ) {
-            // Custom photo or Natural Resources wallpaper layer
             if ((chatAppearance.bgMode == ChatBgMode.NATURE || chatAppearance.bgMode == ChatBgMode.CUSTOM_PHOTO) &&
                 chatAppearance.bgImageUri.isNotBlank()
             ) {
@@ -508,7 +634,7 @@ private fun ChatRoomView(
                 }
 
                 items(messages, key = { it.id }) { msg ->
-                    val isMe = msg.senderId == currentUser.id
+                    val isMe = msg.senderId == currentUser.id || msg.senderId == "user_me"
                     val effectiveTextBgPreset = if (chatAppearance.incomingTextBgPreset != TextBackgroundPreset.NONE) {
                         chatAppearance.incomingTextBgPreset
                     } else {
@@ -584,19 +710,32 @@ private fun ChatRoomView(
                                 }
                             }
 
-                            if (msg.reactionEmoji != null) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier
-                                        .offset(y = (-8).dp)
-                                        .border(1.dp, MaterialTheme.colorScheme.surface, CircleShape)
-                                ) {
-                                    Text(
-                                        text = msg.reactionEmoji,
-                                        fontSize = 13.sp,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
+                            // Read / Unread indicator + optional reaction
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(top = 2.dp, start = 4.dp, end = 4.dp)
+                            ) {
+                                Text(
+                                    text = if (msg.isRead) "Read ✓✓" else "Unread",
+                                    fontSize = 10.sp,
+                                    color = if (msg.isRead) LyvelGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.testTag("message_read_status_${msg.id}")
+                                )
+
+                                if (msg.reactionEmoji != null) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        modifier = Modifier
+                                            .border(1.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                                    ) {
+                                        Text(
+                                            text = msg.reactionEmoji,
+                                            fontSize = 12.sp,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -605,7 +744,7 @@ private fun ChatRoomView(
             }
         }
 
-        // Message Reaction & Actions Sheet
+        // Message Reaction & Read/Unread Actions Sheet
         selectedMessageForOptions?.let { targetMsg ->
             ModalBottomSheet(
                 onDismissRequest = { selectedMessageForOptions = null }
@@ -641,9 +780,20 @@ private fun ChatRoomView(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
 
-                    if (targetMsg.senderId == currentUser.id || isOwner) {
+                    OutlinedButton(
+                        onClick = {
+                            onToggleMessageRead(targetMsg.id, !targetMsg.isRead)
+                            selectedMessageForOptions = null
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (targetMsg.isRead) "Mark as Unread" else "Mark as Read")
+                    }
+
+                    if (targetMsg.senderId == currentUser.id || targetMsg.senderId == "user_me" || isOwner) {
+                        Spacer(modifier = Modifier.height(8.dp))
                         Button(
                             onClick = {
                                 onDelete(targetMsg.id)

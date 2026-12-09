@@ -5,15 +5,23 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.example.model.Post
-import com.example.model.Story
+import androidx.compose.ui.unit.sp
 import com.example.ui.components.LyvelTopAppBar
+import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.viewmodel.LyvelViewModel
 
 @Composable
@@ -69,31 +77,90 @@ fun HomeScreen(
                     )
                 }
 
-                // Feed Posts
-                items(state.posts, key = { it.id }) { post ->
-                    PostCard(
-                        post = post,
-                        currentUserId = state.currentUser.id,
-                        onLikeClick = { viewModel.toggleLikePost(post.id) },
-                        onCommentClick = { viewModel.setSelectedPostComments(post) },
-                        onRepostClick = {
-                            viewModel.toggleRepost(post.id)
-                            Toast.makeText(context, if (!post.isReposted) "Reposted to your profile!" else "Repost removed", Toast.LENGTH_SHORT).show()
-                        },
-                        onSaveClick = {
-                            viewModel.toggleSavePost(post.id)
-                            Toast.makeText(context, if (!post.isSaved) "Saved to your bookmarks" else "Removed from bookmarks", Toast.LENGTH_SHORT).show()
-                        },
-                        onUserClick = onUserClick,
-                        onReportClick = { id, reason ->
-                            viewModel.reportEntity(id, "POST", post.caption.take(40), reason)
-                            Toast.makeText(context, "Report submitted to Lyvel moderation", Toast.LENGTH_SHORT).show()
-                        },
-                        onDeleteClick = { id ->
-                            viewModel.deletePost(id)
-                            Toast.makeText(context, "Post deleted", Toast.LENGTH_SHORT).show()
+                if (state.posts.isEmpty()) {
+                    item {
+                        ElevatedCard(
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 28.dp)
+                                .testTag("empty_feed_card")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Videocam,
+                                    contentDescription = null,
+                                    tint = LyvelSunsetCoral,
+                                    modifier = Modifier.size(42.dp)
+                                )
+                                Text(
+                                    text = "No Posts Yet",
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Share your first photo or video with the Lyvel community.",
+                                    fontSize = 13.sp,
+                                    textAlign = TextAlign.Center,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Button(
+                                    onClick = onCreatePostClick,
+                                    colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
+                                    shape = RoundedCornerShape(24.dp),
+                                    modifier = Modifier.testTag("empty_feed_create_button")
+                                ) {
+                                    Icon(Icons.Default.AddCircleOutline, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Create Post", color = Color.White, fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
-                    )
+                    }
+                } else {
+                    // Feed Posts
+                    items(state.posts, key = { it.id }) { post ->
+                        PostCard(
+                            post = post,
+                            currentUserId = state.currentUser.id,
+                            onLikeClick = { viewModel.toggleLikePost(post.id) },
+                            onCommentClick = { viewModel.setSelectedPostComments(post) },
+                            onRepostClick = {
+                                viewModel.toggleRepost(post.id)
+                                Toast.makeText(
+                                    context,
+                                    if (!post.isReposted) "Reposted to your profile!" else "Repost removed",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            onSaveClick = {
+                                viewModel.toggleSavePost(post.id)
+                                Toast.makeText(
+                                    context,
+                                    if (!post.isSaved) "Saved to your bookmarks" else "Removed from bookmarks",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            onUserClick = onUserClick,
+                            onReportClick = { id, reason ->
+                                viewModel.reportEntity(id, "POST", post.caption.take(40), reason)
+                                Toast.makeText(context, "Report submitted to Lyvel moderation", Toast.LENGTH_SHORT).show()
+                            },
+                            onDeleteClick = { id ->
+                                viewModel.deletePost(id)
+                                Toast.makeText(context, "Post removed", Toast.LENGTH_SHORT).show()
+                            },
+                            onPostViewed = { viewModel.recordPostView(post.id) }
+                        )
+                    }
                 }
             }
         }
@@ -123,7 +190,6 @@ fun HomeScreen(
                     Toast.makeText(context, "Reacted $emoji to story", Toast.LENGTH_SHORT).show()
                 },
                 onReply = { reply ->
-                    // Route story reply into Direct Messages
                     viewModel.sendMessage("chat_1", "Replied to story: $reply")
                     Toast.makeText(context, "Sent reply via Direct Message", Toast.LENGTH_SHORT).show()
                 },

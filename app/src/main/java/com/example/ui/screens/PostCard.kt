@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
@@ -18,7 +17,10 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -40,6 +42,7 @@ import coil.compose.AsyncImage
 import com.example.model.Post
 import com.example.ui.components.HeartBurstAnimation
 import com.example.ui.components.LyvelAvatar
+import com.example.ui.components.LyvelVideoPlayer
 import com.example.ui.theme.LocalLyvelAppearance
 import com.example.ui.theme.LyvelCyan
 import com.example.ui.theme.LyvelSunsetCoral
@@ -57,13 +60,22 @@ fun PostCard(
     onUserClick: (String) -> Unit,
     onReportClick: (String, String) -> Unit,
     onDeleteClick: (String) -> Unit,
+    onPostViewed: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showHeartBurst by remember { mutableStateOf(false) }
     var isCaptionExpanded by remember { mutableStateOf(false) }
     var showOptionsMenu by remember { mutableStateOf(false) }
+    val isVideoPost = post.type == "video" || !post.videoUrl.isNullOrBlank()
+    val isOwnPost = post.authorId == currentUserId || post.authorId == "user_me"
     val allMedia = remember(post) { listOf(post.mediaUrl) + post.additionalMediaUrls }
     val pagerState = rememberPagerState(pageCount = { allMedia.size })
+
+    if (!isVideoPost) {
+        LaunchedEffect(post.id) {
+            onPostViewed()
+        }
+    }
 
     // Like button bounce animation
     val likeScale by animateFloatAsState(
@@ -98,13 +110,24 @@ fun PostCard(
                     isVerified = post.isAuthorVerified
                 )
                 Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Text(
                             text = post.authorName,
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp,
                             color = MaterialTheme.colorScheme.onSurface
                         )
+                        if (isVideoPost) {
+                            Icon(
+                                imageVector = Icons.Default.Videocam,
+                                contentDescription = "Video Post",
+                                tint = LyvelSunsetCoral,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
                     }
                     if (post.location != null) {
                         Text(
@@ -116,19 +139,33 @@ fun PostCard(
                 }
             }
 
-            IconButton(
-                onClick = { showOptionsMenu = true },
-                modifier = Modifier.testTag("post_options_button_${post.id}")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.MoreVert,
-                    contentDescription = "Post Options",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (isOwnPost) {
+                    IconButton(
+                        onClick = { onDeleteClick(post.id) },
+                        modifier = Modifier.testTag("post_delete_button_${post.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Delete,
+                            contentDescription = "Remove Post",
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = { showOptionsMenu = true },
+                    modifier = Modifier.testTag("post_options_button_${post.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "Post Options",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 
-        // Media Gallery with Double-tap Heart Burst
+        // Media Content: Video Player for video posts, Image Pager for photo posts
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -143,37 +180,49 @@ fun PostCard(
                     )
                 }
         ) {
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier.fillMaxSize()
-            ) { page ->
-                AsyncImage(
-                    model = allMedia[page],
-                    contentDescription = "Post Media",
-                    contentScale = ContentScale.Crop,
+            if (isVideoPost) {
+                val playableUrl = post.videoUrl?.takeIf { it.isNotBlank() } ?: post.mediaUrl
+                LyvelVideoPlayer(
+                    videoUrl = playableUrl,
+                    autoPlay = false,
+                    initiallyMuted = false,
+                    showNativeController = true,
+                    onFirstPlaybackStarted = onPostViewed,
                     modifier = Modifier.fillMaxSize()
                 )
-            }
+            } else {
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxSize()
+                ) { page ->
+                    AsyncImage(
+                        model = allMedia[page],
+                        contentDescription = "Post Media",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
 
-            // Carousel dots indicator
-            if (allMedia.size > 1) {
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 10.dp)
-                        .background(Color.Black.copy(alpha = 0.5f), CircleShape)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    repeat(allMedia.size) { index ->
-                        Box(
-                            modifier = Modifier
-                                .size(if (pagerState.currentPage == index) 7.dp else 5.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (pagerState.currentPage == index) LyvelSunsetCoral else Color.White.copy(alpha = 0.5f)
-                                )
-                        )
+                // Carousel dots indicator
+                if (allMedia.size > 1) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 10.dp)
+                            .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        repeat(allMedia.size) { index ->
+                            Box(
+                                modifier = Modifier
+                                    .size(if (pagerState.currentPage == index) 7.dp else 5.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (pagerState.currentPage == index) LyvelSunsetCoral else Color.White.copy(alpha = 0.5f)
+                                    )
+                            )
+                        }
                     }
                 }
             }
@@ -198,7 +247,6 @@ fun PostCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                // Like Button
                 IconButton(
                     onClick = onLikeClick,
                     modifier = Modifier.testTag("post_like_button_${post.id}")
@@ -213,7 +261,6 @@ fun PostCard(
                     )
                 }
 
-                // Comment Button
                 IconButton(
                     onClick = onCommentClick,
                     modifier = Modifier.testTag("post_comment_button_${post.id}")
@@ -226,7 +273,6 @@ fun PostCard(
                     )
                 }
 
-                // Repost Button
                 IconButton(
                     onClick = onRepostClick,
                     modifier = Modifier.testTag("post_repost_button_${post.id}")
@@ -239,7 +285,6 @@ fun PostCard(
                     )
                 }
 
-                // Share Button
                 IconButton(
                     onClick = onCommentClick,
                     modifier = Modifier.testTag("post_share_button_${post.id}")
@@ -253,7 +298,6 @@ fun PostCard(
                 }
             }
 
-            // Save / Bookmark
             IconButton(
                 onClick = onSaveClick,
                 modifier = Modifier.testTag("post_save_button_${post.id}")
@@ -267,14 +311,42 @@ fun PostCard(
             }
         }
 
-        // Likes Count
-        Text(
-            text = "${post.likesCount} likes",
-            fontWeight = FontWeight.Bold,
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
-        )
+        // Real-time Views & Likes Count
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Visibility,
+                    contentDescription = "Views",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = "${post.viewsCount} views",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("post_views_${post.id}")
+                )
+            }
+            Text(
+                text = "•",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "${post.likesCount} likes",
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
 
         // Caption with hashtags
         val appearance = LocalLyvelAppearance.current
@@ -350,13 +422,22 @@ fun PostCard(
                         }
                     )
 
-                    if (post.authorId == currentUserId) {
+                    if (isOwnPost) {
                         ListItem(
                             headlineContent = { Text("Delete Post", color = MaterialTheme.colorScheme.error) },
-                            modifier = Modifier.clickable {
-                                showOptionsMenu = false
-                                onDeleteClick(post.id)
-                            }
+                            leadingContent = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Delete,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            modifier = Modifier
+                                .clickable {
+                                    showOptionsMenu = false
+                                    onDeleteClick(post.id)
+                                }
+                                .testTag("sheet_delete_post_${post.id}")
                         )
                     }
                 }

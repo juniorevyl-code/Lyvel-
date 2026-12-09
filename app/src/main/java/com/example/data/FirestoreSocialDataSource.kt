@@ -1,0 +1,773 @@
+package com.example.data
+
+import android.content.Context
+import android.util.Log
+import androidx.annotation.Keep
+import com.example.R
+import com.example.model.*
+import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.ServerTimestamp
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+enum class OperationType(val value: String) {
+    CREATE("create"),
+    UPDATE("update"),
+    DELETE("delete"),
+    LIST("list"),
+    GET("get"),
+    WRITE("write"),
+}
+
+fun handleFirestoreError(exception: Throwable, operationType: OperationType, path: String?): String {
+    val causes = generateSequence(exception) { it.cause }
+    val rootError = causes.firstOrNull { it is FirebaseFirestoreException }
+        ?: causes.firstOrNull { it !is CancellationException }
+        ?: exception
+
+    val auth = FirebaseAuth.getInstance()
+    val currentUser = auth.currentUser
+
+    val providerInfoList = currentUser?.providerData?.map { provider ->
+        JSONObject().apply {
+            put("providerId", provider.providerId)
+            put("email", provider.email)
+        }
+    } ?: emptyList()
+
+    val authInfoJson = JSONObject().apply {
+        put("userId", currentUser?.uid)
+        put("email", currentUser?.email)
+        put("emailVerified", currentUser?.isEmailVerified)
+        put("tenantId", currentUser?.tenantId)
+        put("providerInfo", JSONArray(providerInfoList))
+    }
+
+    val errorInfoJson = JSONObject().apply {
+        put("error", rootError.message ?: rootError.toString())
+        put("operationType", operationType.value)
+        put("path", path)
+        put("authInfo", authInfoJson)
+    }
+
+    val jsonString = errorInfoJson.toString()
+    Log.e("FirestoreError", "Firestore Error: $jsonString")
+    return jsonString
+}
+
+@Keep
+@IgnoreExtraProperties
+data class FirestorePost(
+    @DocumentId val id: String = "",
+    val authorId: String = "",
+    val authorName: String = "",
+    val authorAvatar: String = "",
+    val authorVerified: Boolean = false,
+    val type: String = "image",
+    val mediaUrl: String = "",
+    val videoUrl: String? = null,
+    val additionalMediaUrls: List<String> = emptyList(),
+    val caption: String = "",
+    val hashtags: List<String> = emptyList(),
+    val location: String? = null,
+    val visibility: String = "public",
+    val likesCount: Long = 0L,
+    val commentsCount: Long = 0L,
+    val sharesCount: Long = 0L,
+    val repostsCount: Long = 0L,
+    val viewsCount: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toDomain(
+        likedPostIds: Set<String> = emptySet(),
+        repostedPostIds: Set<String> = emptySet(),
+        savedPostIds: Set<String> = emptySet()
+    ): Post {
+        val resolvedType = if (type == "video" || !videoUrl.isNullOrBlank()) "video" else "image"
+        val resolvedMedia = mediaUrl.ifBlank { videoUrl.orEmpty() }
+        return Post(
+            id = id,
+            authorId = authorId,
+            authorName = authorName,
+            authorAvatar = authorAvatar,
+            isAuthorVerified = authorVerified,
+            type = resolvedType,
+            mediaUrl = resolvedMedia,
+            videoUrl = videoUrl ?: if (resolvedType == "video") resolvedMedia else null,
+            additionalMediaUrls = additionalMediaUrls,
+            caption = caption,
+            hashtags = hashtags,
+            location = location,
+            likesCount = likesCount.toInt(),
+            isLiked = likedPostIds.contains(id),
+            commentsCount = commentsCount.toInt(),
+            sharesCount = sharesCount.toInt(),
+            repostsCount = repostsCount.toInt(),
+            isReposted = repostedPostIds.contains(id),
+            isSaved = savedPostIds.contains(id),
+            viewsCount = viewsCount,
+            createdAt = createdAt?.toDate()?.time ?: System.currentTimeMillis()
+        )
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class FirestorePostComment(
+    @DocumentId val id: String = "",
+    val postId: String = "",
+    val authorId: String = "",
+    val authorName: String = "",
+    val authorAvatar: String = "",
+    val text: String = "",
+    val postVisibility: String = "public",
+    val postAuthorId: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toDomain() = Comment(
+        id = id,
+        postId = postId,
+        authorId = authorId,
+        authorName = authorName,
+        authorAvatar = authorAvatar,
+        text = text,
+        createdAt = createdAt?.toDate()?.time ?: System.currentTimeMillis()
+    )
+}
+
+@Keep
+@IgnoreExtraProperties
+data class FirestoreLiveSession(
+    @DocumentId val id: String = "",
+    val hostId: String = "",
+    val hostUsername: String = "",
+    val hostAvatar: String = "",
+    val hostVerified: Boolean = false,
+    val title: String = "",
+    val viewersCount: Long = 0L,
+    val reactionsCount: Long = 0L,
+    val active: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toDomain(comments: List<LiveComment> = emptyList()) = LiveStreamSession(
+        id = id,
+        host = UserSummary(
+            id = hostId,
+            username = hostUsername,
+            fullName = hostUsername,
+            avatarUrl = hostAvatar,
+            isVerified = hostVerified
+        ),
+        title = title,
+        viewersCount = viewersCount.toInt(),
+        reactionsCount = reactionsCount.toInt(),
+        comments = comments,
+        isBroadcasting = active
+    )
+}
+
+@Keep
+@IgnoreExtraProperties
+data class FirestoreLiveComment(
+    @DocumentId val id: String = "",
+    val sessionId: String = "",
+    val senderId: String = "",
+    val senderUsername: String = "",
+    val senderAvatar: String = "",
+    val senderVerified: Boolean = false,
+    val message: String = "",
+    val sessionActive: Boolean = true,
+    @ServerTimestamp val createdAt: Timestamp? = null
+) {
+    fun toDomain() = LiveComment(
+        id = id,
+        sender = UserSummary(
+            id = senderId,
+            username = senderUsername,
+            fullName = senderUsername,
+            avatarUrl = senderAvatar,
+            isVerified = senderVerified
+        ),
+        message = message,
+        timestamp = createdAt?.toDate()?.time ?: System.currentTimeMillis()
+    )
+}
+
+@Keep
+@IgnoreExtraProperties
+data class FirestoreChatThread(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val otherUserId: String = "",
+    val otherUsername: String = "",
+    val otherFullName: String = "",
+    val otherAvatarUrl: String = "",
+    val otherVerified: Boolean = false,
+    val groupThread: Boolean = false,
+    val groupName: String? = null,
+    val lastMessage: String = "",
+    val lastTimestampMs: Long = 0L,
+    val unreadCount: Long = 0L,
+    val online: Boolean = true,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toDomain() = ChatThread(
+        id = id,
+        otherUser = UserSummary(
+            id = otherUserId,
+            username = otherUsername,
+            fullName = otherFullName,
+            avatarUrl = otherAvatarUrl,
+            isVerified = otherVerified
+        ),
+        isGroup = groupThread,
+        groupName = groupName,
+        lastMessage = lastMessage,
+        lastTimestamp = lastTimestampMs,
+        unreadCount = unreadCount.toInt(),
+        isOnline = online
+    )
+}
+
+@Keep
+@IgnoreExtraProperties
+data class FirestoreDirectMessage(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val chatId: String = "",
+    val senderId: String = "",
+    val senderName: String = "",
+    val text: String = "",
+    val mediaUrl: String? = null,
+    val read: Boolean = false,
+    val reactionEmoji: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toDomain() = DirectMessage(
+        id = id,
+        chatId = chatId,
+        senderId = senderId,
+        senderName = senderName,
+        text = text,
+        mediaUrl = mediaUrl,
+        timestamp = createdAt?.toDate()?.time ?: System.currentTimeMillis(),
+        isRead = read,
+        reactionEmoji = reactionEmoji
+    )
+}
+
+class FirestoreSocialDataSource(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth
+) {
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    private fun requireUserId(): String {
+        return auth.currentUser?.uid
+            ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+    }
+
+    private fun unwrapSnapshotError(error: Throwable, operationType: OperationType, path: String, expectedUid: String? = null): Throwable {
+        val firestoreError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && error is CancellationException) return error
+        val exceptionToLog = firestoreError ?: (error as? Exception)
+        if (exceptionToLog != null && (expectedUid == null || auth.currentUser?.uid == expectedUid)) {
+            handleFirestoreError(exceptionToLog, operationType, path)
+        }
+        return firestoreError ?: error
+    }
+
+    fun observePublicPosts(): Flow<List<FirestorePost>> = flow {
+        val uid = requireUserId()
+        val path = "posts"
+        emitAll(
+            db.collection(path)
+                .whereEqualTo("visibility", "public")
+                .limit(50)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(FirestorePost::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    val unwrapped = unwrapSnapshotError(error, OperationType.LIST, path, uid)
+                    if (unwrapped is CancellationException) throw unwrapped
+                    throw unwrapped
+                }
+        )
+    }
+
+    fun observeActiveLiveSessions(): Flow<List<FirestoreLiveSession>> = flow {
+        val uid = requireUserId()
+        val path = "live_sessions"
+        emitAll(
+            db.collection(path)
+                .whereEqualTo("active", true)
+                .limit(10)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(FirestoreLiveSession::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    val unwrapped = unwrapSnapshotError(error, OperationType.LIST, path, uid)
+                    if (unwrapped is CancellationException) throw unwrapped
+                    throw unwrapped
+                }
+        )
+    }
+
+    fun observeLiveComments(sessionId: String): Flow<List<LiveComment>> = flow {
+        val uid = requireUserId()
+        val path = "live_sessions/$sessionId/comments"
+        emitAll(
+            db.collection("live_sessions").document(sessionId).collection("comments")
+                .whereEqualTo("sessionActive", true)
+                .limit(100)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(FirestoreLiveComment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { it.createdAt ?: Timestamp(0, 0) }
+                        .map { it.toDomain() }
+                }
+                .catch { error ->
+                    val unwrapped = unwrapSnapshotError(error, OperationType.LIST, path, uid)
+                    if (unwrapped is CancellationException) throw unwrapped
+                    throw unwrapped
+                }
+        )
+    }
+
+    fun observePostComments(postId: String): Flow<List<Comment>> = flow {
+        val uid = requireUserId()
+        val path = "posts/$postId/comments"
+        emitAll(
+            db.collection("posts").document(postId).collection("comments")
+                .whereEqualTo("postVisibility", "public")
+                .limit(100)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(FirestorePostComment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                        .map { it.toDomain() }
+                }
+                .catch { error ->
+                    val unwrapped = unwrapSnapshotError(error, OperationType.LIST, path, uid)
+                    if (unwrapped is CancellationException) throw unwrapped
+                    throw unwrapped
+                }
+        )
+    }
+
+    fun observeUserChats(): Flow<List<ChatThread>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/chats"
+        emitAll(
+            db.collection("users").document(uid).collection("chats")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(FirestoreChatThread::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.lastTimestampMs }
+                        .map { it.toDomain() }
+                }
+                .catch { error ->
+                    val unwrapped = unwrapSnapshotError(error, OperationType.LIST, path, uid)
+                    if (unwrapped is CancellationException) throw unwrapped
+                    throw unwrapped
+                }
+        )
+    }
+
+    fun observeChatMessages(chatId: String): Flow<List<DirectMessage>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/chats/$chatId/messages"
+        emitAll(
+            db.collection("users").document(uid).collection("chats").document(chatId).collection("messages")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(FirestoreDirectMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { it.createdAt ?: Timestamp(0, 0) }
+                        .map { it.toDomain() }
+                }
+                .catch { error ->
+                    val unwrapped = unwrapSnapshotError(error, OperationType.LIST, path, uid)
+                    if (unwrapped is CancellationException) throw unwrapped
+                    throw unwrapped
+                }
+        )
+    }
+
+    suspend fun createPost(
+        postId: String,
+        authorName: String,
+        authorAvatar: String,
+        authorVerified: Boolean,
+        type: String,
+        mediaUrl: String,
+        videoUrl: String?,
+        caption: String,
+        hashtags: List<String>,
+        location: String?
+    ): Result<Unit> {
+        var docPath = "posts/$postId"
+        return try {
+            val uid = requireUserId()
+            require(postId.matches(Regex("^[a-zA-Z0-9_\\-]+$"))) { "Invalid post ID" }
+            val cleanType = if (type == "video") "video" else "image"
+            val docRef = db.collection("posts").document(postId)
+            docPath = docRef.path
+            val payload = mapOf(
+                "authorId" to uid,
+                "authorName" to authorName.take(64).ifBlank { "lyvel_user" },
+                "authorAvatar" to authorAvatar.take(2048),
+                "authorVerified" to authorVerified,
+                "type" to cleanType,
+                "mediaUrl" to mediaUrl.take(2048),
+                "videoUrl" to if (cleanType == "video") (videoUrl ?: mediaUrl).take(2048) else null,
+                "caption" to caption.take(2200),
+                "hashtags" to hashtags.take(30),
+                "location" to location?.takeIf { it.isNotBlank() }?.take(120),
+                "visibility" to "public",
+                "likesCount" to 0L,
+                "commentsCount" to 0L,
+                "sharesCount" to 0L,
+                "repostsCount" to 0L,
+                "viewsCount" to 0L,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            docRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deletePost(postId: String): Result<Unit> {
+        val docPath = "posts/$postId"
+        return try {
+            requireUserId()
+            require(postId.isNotBlank()) { "Post ID must not be blank" }
+            db.collection("posts").document(postId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun incrementPostCounter(postId: String, field: String, delta: Long = 1L): Result<Unit> {
+        val docPath = "posts/$postId"
+        return try {
+            requireUserId()
+            db.collection("posts").document(postId).update(
+                mapOf(
+                    field to FieldValue.increment(delta),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addPostComment(
+        postId: String,
+        postAuthorId: String,
+        authorName: String,
+        authorAvatar: String,
+        text: String
+    ): Result<Unit> {
+        val commentId = "c_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val docPath = "posts/$postId/comments/$commentId"
+        return try {
+            val uid = requireUserId()
+            val cleanText = text.trim().take(1000)
+            require(cleanText.isNotEmpty()) { "Comment must not be empty" }
+
+            val postRef = db.collection("posts").document(postId)
+            val commentRef = postRef.collection("comments").document(commentId)
+            val payload = mapOf(
+                "postId" to postId,
+                "authorId" to uid,
+                "authorName" to authorName.take(64).ifBlank { "lyvel_user" },
+                "authorAvatar" to authorAvatar.take(2048),
+                "text" to cleanText,
+                "postVisibility" to "public",
+                "postAuthorId" to postAuthorId,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.runBatch { batch ->
+                batch.set(commentRef, payload)
+                batch.update(
+                    postRef,
+                    mapOf(
+                        "commentsCount" to FieldValue.increment(1L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun startLiveSession(
+        sessionId: String,
+        hostUsername: String,
+        hostAvatar: String,
+        hostVerified: Boolean,
+        title: String
+    ): Result<Unit> {
+        val docPath = "live_sessions/$sessionId"
+        return try {
+            val uid = requireUserId()
+            val payload = mapOf(
+                "hostId" to uid,
+                "hostUsername" to hostUsername.take(64).ifBlank { "lyvel_user" },
+                "hostAvatar" to hostAvatar.take(2048),
+                "hostVerified" to hostVerified,
+                "title" to title.ifBlank { "Live with $hostUsername" }.take(200),
+                "viewersCount" to 1L,
+                "reactionsCount" to 0L,
+                "active" to true,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("live_sessions").document(sessionId).set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateLiveSessionCounter(sessionId: String, field: String, delta: Long): Result<Unit> {
+        val docPath = "live_sessions/$sessionId"
+        return try {
+            requireUserId()
+            db.collection("live_sessions").document(sessionId).update(
+                mapOf(
+                    field to FieldValue.increment(delta),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun endLiveSession(sessionId: String): Result<Unit> {
+        val docPath = "live_sessions/$sessionId"
+        return try {
+            requireUserId()
+            db.collection("live_sessions").document(sessionId).update(
+                mapOf(
+                    "active" to false,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addLiveComment(
+        sessionId: String,
+        senderUsername: String,
+        senderAvatar: String,
+        senderVerified: Boolean,
+        message: String
+    ): Result<Unit> {
+        val commentId = "lc_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val docPath = "live_sessions/$sessionId/comments/$commentId"
+        return try {
+            val uid = requireUserId()
+            val payload = mapOf(
+                "sessionId" to sessionId,
+                "senderId" to uid,
+                "senderUsername" to senderUsername.take(64).ifBlank { "lyvel_user" },
+                "senderAvatar" to senderAvatar.take(2048),
+                "senderVerified" to senderVerified,
+                "message" to message.trim().take(500),
+                "sessionActive" to true,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("live_sessions").document(sessionId)
+                .collection("comments").document(commentId)
+                .set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun ensureChatThreadAndSendMessage(
+        thread: ChatThread,
+        senderId: String,
+        senderName: String,
+        text: String,
+        mediaUrl: String?,
+        markRead: Boolean
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val chatPath = "users/$uid/chats/${thread.id}"
+        return try {
+            val chatRef = db.collection("users").document(uid).collection("chats").document(thread.id)
+            val existingChat = chatRef.get().await()
+            val nowMs = System.currentTimeMillis()
+            val preview = if (text.isNotBlank()) text.take(1000) else "Shared media"
+            if (!existingChat.exists()) {
+                val threadPayload = mapOf(
+                    "userId" to uid,
+                    "otherUserId" to thread.otherUser.id,
+                    "otherUsername" to thread.otherUser.username.take(64),
+                    "otherFullName" to thread.otherUser.fullName.take(100),
+                    "otherAvatarUrl" to thread.otherUser.avatarUrl.take(2048),
+                    "otherVerified" to thread.otherUser.isVerified,
+                    "groupThread" to thread.isGroup,
+                    "groupName" to thread.groupName?.take(120),
+                    "lastMessage" to preview,
+                    "lastTimestampMs" to nowMs,
+                    "unreadCount" to 0L,
+                    "online" to thread.isOnline,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                chatRef.set(threadPayload).await()
+            } else {
+                chatRef.update(
+                    mapOf(
+                        "lastMessage" to preview,
+                        "lastTimestampMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            val msgId = "msg_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+            val msgPayload = mapOf(
+                "userId" to uid,
+                "chatId" to thread.id,
+                "senderId" to senderId,
+                "senderName" to senderName.take(64),
+                "text" to text.take(2000),
+                "mediaUrl" to mediaUrl?.take(2048),
+                "read" to markRead,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            chatRef.collection("messages").document(msgId).set(msgPayload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, chatPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateChatReadState(
+        chatId: String,
+        unreadCount: Long,
+        messageReadUpdates: Map<String, Boolean>
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val chatPath = "users/$uid/chats/$chatId"
+        return try {
+            val chatRef = db.collection("users").document(uid).collection("chats").document(chatId)
+            val chatSnap = chatRef.get().await()
+            if (!chatSnap.exists()) return Result.success(Unit)
+
+            val batch = db.batch()
+            batch.update(
+                chatRef,
+                mapOf(
+                    "unreadCount" to maxOf(0L, unreadCount),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            messageReadUpdates.forEach { (msgId, isRead) ->
+                val msgRef = chatRef.collection("messages").document(msgId)
+                batch.update(
+                    msgRef,
+                    mapOf(
+                        "read" to isRead,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, chatPath)
+            Result.failure(e)
+        }
+    }
+}

@@ -5,7 +5,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -28,12 +27,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.media.MediaUploadHelper
+import com.example.media.UploadProgressState
+import com.example.ui.auth.GoogleSignInButton
+import com.example.ui.components.LyvelVideoPlayer
 import com.example.ui.theme.LocalLyvelAppearance
 import com.example.ui.theme.LocalLyvelAppearanceController
 import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.theme.TextBackgroundPreset
 import com.example.ui.theme.lyvelTextBackground
 import com.example.ui.viewmodel.LyvelViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -41,35 +48,57 @@ fun CreateContentModal(
     viewModel: LyvelViewModel,
     onDismiss: () -> Unit,
     onStartLive: () -> Unit,
+    onGoogleAuthSuccess: (FirebaseUser) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val state by viewModel.state.collectAsState()
+    val uploadState = state.uploadState
+    val uploadError = state.uploadError
+    val isUploading = uploadState !is UploadProgressState.Idle
+
     var selectedType by remember { mutableIntStateOf(0) } // 0: Post, 1: Story, 2: Short Video, 3: Live
 
-    val photoPresets = listOf(
-        "https://images.unsplash.com/photo-1534447677768-be436bb09401?w=800&auto=format&fit=crop&q=80",
-        "https://images.unsplash.com/photo-1506744038136-46273834b3fb?w=800&auto=format&fit=crop&q=80",
-        "https://images.unsplash.com/photo-1518791841217-8f162f1e1131?w=800&auto=format&fit=crop&q=80",
-        "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?w=800&auto=format&fit=crop&q=80"
-    )
-    var selectedPhotoUrl by remember { mutableStateOf(photoPresets[0]) }
+    val defaultPhotoUrl =
+        "https://images.unsplash.com/photo-1534447677768-be436bb09401?w=800&auto=format&fit=crop&q=80"
+
+    var selectedMediaUrl by remember { mutableStateOf(defaultPhotoUrl) }
+    var hasPickedMedia by remember { mutableStateOf(false) }
+    var isSelectedVideo by remember { mutableStateOf(false) }
     var captionText by remember { mutableStateOf("") }
     var locationText by remember { mutableStateOf("") }
     var hashtagsText by remember { mutableStateOf("#lyvel #moment #vibes") }
     var liveTitle by remember { mutableStateOf("Live broadcast ✨ Ask me anything!") }
+    var googleSignedInUser by remember { mutableStateOf(runCatching { Firebase.auth.currentUser }.getOrNull()) }
 
-    // Android Photo Picker Launcher
+    DisposableEffect(Unit) {
+        onDispose {
+            viewModel.clearUploadError()
+        }
+    }
+
+    // Android Photo & Video Picker Launcher
     val mediaPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            selectedPhotoUrl = uri.toString()
-            Toast.makeText(context, "Media loaded from phone gallery!", Toast.LENGTH_SHORT).show()
+            val uriString = uri.toString()
+            val detectedVideo = MediaUploadHelper.isVideoUri(context, uriString)
+            selectedMediaUrl = uriString
+            hasPickedMedia = true
+            isSelectedVideo = detectedVideo
+            viewModel.clearUploadError()
+            Toast.makeText(
+                context,
+                if (detectedVideo) "Video selected and ready to preview!" else "Photo selected from gallery!",
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isUploading) onDismiss() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surface,
         modifier = modifier.testTag("create_content_modal")
@@ -94,7 +123,7 @@ fun CreateContentModal(
                     fontSize = 18.sp,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                IconButton(onClick = onDismiss) {
+                IconButton(onClick = { if (!isUploading) onDismiss() }, enabled = !isUploading) {
                     Icon(Icons.Default.Close, contentDescription = "Close")
                 }
             }
@@ -109,31 +138,58 @@ fun CreateContentModal(
                 listOf("Post", "Story", "Short Video", "Live").forEachIndexed { index, title ->
                     Tab(
                         selected = selectedType == index,
+                        enabled = !isUploading,
                         onClick = { selectedType = index },
                         text = { Text(title, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
                     )
                 }
             }
 
-            // Phone Gallery / Camera Upload Button
+            // Media Pickers (Photos & Videos via zero-permission Android Photo Picker)
             if (selectedType != 3) {
-                OutlinedButton(
-                    onClick = {
-                        mediaPickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                        )
-                    },
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = LyvelSunsetCoral)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Upload Photo or Video from Phone", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    OutlinedButton(
+                        onClick = {
+                            mediaPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        enabled = !isUploading,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("pick_photo_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = LyvelSunsetCoral)
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Pick Photo", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            mediaPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                            )
+                        },
+                        enabled = !isUploading,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("pick_video_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = LyvelSunsetCoral)
+                    ) {
+                        Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Pick Video", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
 
-            // Text Background Style Selector (applies across app)
+            // Text Background Style Selector
             if (selectedType != 3) {
                 val appearance = LocalLyvelAppearance.current
                 val appearanceController = LocalLyvelAppearanceController.current
@@ -165,41 +221,119 @@ fun CreateContentModal(
                 }
             }
 
+            // Upload Progress Banner
+            if (isUploading) {
+                val (statusLabel, fraction) = when (uploadState) {
+                    is UploadProgressState.Compressing ->
+                        "Compressing video (${(uploadState.progress * 100).toInt()}%)..." to uploadState.progress
+                    is UploadProgressState.Uploading ->
+                        "Uploading to Firebase Storage (${(uploadState.progress * 100).toInt()}%)..." to uploadState.progress
+                    UploadProgressState.SavingPost ->
+                        "Publishing post..." to 1f
+                    UploadProgressState.Idle -> "" to 0f
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("upload_progress_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = statusLabel,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        LinearProgressIndicator(
+                            progress = { fraction.coerceIn(0.05f, 1f) },
+                            color = LyvelSunsetCoral,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                        )
+                    }
+                }
+            }
+
+            // Upload Error Banner (+ inline Google Sign-In if needed)
+            if (uploadError != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = uploadError,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        if (googleSignedInUser == null) {
+                            GoogleSignInButton(
+                                label = "Sign in with Google to Upload",
+                                onAuthSuccess = { user ->
+                                    googleSignedInUser = user
+                                    viewModel.clearUploadError()
+                                    onGoogleAuthSuccess(user)
+                                },
+                                onAuthError = { msg ->
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
             when (selectedType) {
                 0 -> {
-                    // New Post View
-                    AsyncImage(
-                        model = selectedPhotoUrl,
-                        contentDescription = "Preview",
-                        contentScale = ContentScale.Crop,
+                    // New Post View (Photo or Video)
+                    MediaPreviewBox(
+                        mediaUrl = selectedMediaUrl,
+                        isVideo = isSelectedVideo,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(180.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .height(220.dp)
                     )
 
                     OutlinedTextField(
                         value = captionText,
                         onValueChange = { captionText = it },
+                        enabled = !isUploading,
                         label = { Text("Write a caption...") },
                         maxLines = 3,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().testTag("create_caption_input")
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("create_caption_input")
                     )
 
                     OutlinedTextField(
                         value = locationText,
                         onValueChange = { locationText = it },
+                        enabled = !isUploading,
                         label = { Text("Add Location (Optional)") },
                         leadingIcon = { Icon(Icons.Default.LocationOn, contentDescription = null) },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().testTag("create_location_input")
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("create_location_input")
                     )
 
                     OutlinedTextField(
                         value = hashtagsText,
                         onValueChange = { hashtagsText = it },
+                        enabled = !isUploading,
                         label = { Text("Hashtags") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
@@ -209,37 +343,55 @@ fun CreateContentModal(
                     Button(
                         onClick = {
                             val tags = hashtagsText.split(" ").filter { it.isNotBlank() }
-                            viewModel.createPost(
-                                caption = captionText.ifBlank { "Sharing a moment with the Lyvel community! ✨" },
-                                mediaUrl = selectedPhotoUrl,
-                                hashtags = tags,
-                                location = locationText.ifBlank { null }
-                            )
-                            Toast.makeText(context, "Post shared to your feed!", Toast.LENGTH_SHORT).show()
-                            onDismiss()
+                            scope.launch {
+                                val result = viewModel.publishMediaPost(
+                                    context = context,
+                                    mediaUriString = selectedMediaUrl,
+                                    isVideo = isSelectedVideo,
+                                    caption = captionText,
+                                    hashtags = tags,
+                                    location = locationText.ifBlank { null },
+                                    alsoAddReel = isSelectedVideo
+                                )
+                                if (result.isSuccess) {
+                                    Toast.makeText(
+                                        context,
+                                        if (isSelectedVideo) "Video published to feed!" else "Photo published to feed!",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    onDismiss()
+                                }
+                            }
                         },
+                        enabled = !isUploading,
                         colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
                         shape = RoundedCornerShape(28.dp),
-                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("publish_post_button")
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("publish_post_button")
                     ) {
-                        Text("Share Post", fontWeight = FontWeight.Bold, color = Color.White)
+                        Text(
+                            text = if (isUploading) "Publishing..." else "Publish",
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
                     }
                 }
                 1 -> {
                     // New Story View
-                    AsyncImage(
-                        model = selectedPhotoUrl,
-                        contentDescription = "Story Preview",
-                        contentScale = ContentScale.Crop,
+                    MediaPreviewBox(
+                        mediaUrl = selectedMediaUrl,
+                        isVideo = isSelectedVideo,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(200.dp)
-                            .clip(RoundedCornerShape(10.dp))
                     )
 
                     OutlinedTextField(
                         value = captionText,
                         onValueChange = { captionText = it },
+                        enabled = !isUploading,
                         label = { Text("Add text or sticker to story...") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
@@ -249,7 +401,7 @@ fun CreateContentModal(
                     Button(
                         onClick = {
                             viewModel.createStory(
-                                mediaUrl = selectedPhotoUrl,
+                                mediaUrl = selectedMediaUrl,
                                 caption = captionText.ifBlank { "Daily vibes on Lyvel ✨" },
                                 stickers = listOf("✨ New Story", "🔥 Lyvel Vibe"),
                                 musicTrack = "Golden Hour Sound"
@@ -257,28 +409,51 @@ fun CreateContentModal(
                             Toast.makeText(context, "Story published! Disappears in 24 hours.", Toast.LENGTH_SHORT).show()
                             onDismiss()
                         },
+                        enabled = !isUploading,
                         colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
                         shape = RoundedCornerShape(28.dp),
-                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
                     ) {
                         Text("Publish Story (24h)", fontWeight = FontWeight.Bold, color = Color.White)
                     }
                 }
                 2 -> {
                     // New Short Video View
-                    AsyncImage(
-                        model = selectedPhotoUrl,
-                        contentDescription = "Video Thumbnail",
-                        contentScale = ContentScale.Crop,
+                    if (!hasPickedMedia || !isSelectedVideo) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Default.VideoLibrary, contentDescription = null, tint = LyvelSunsetCoral)
+                                Text(
+                                    text = "Tap 'Pick Video' above to preview, compress, and upload a video clip.",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    MediaPreviewBox(
+                        mediaUrl = selectedMediaUrl,
+                        isVideo = isSelectedVideo,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(180.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .height(220.dp)
                     )
 
                     OutlinedTextField(
                         value = captionText,
                         onValueChange = { captionText = it },
+                        enabled = !isUploading,
                         label = { Text("Short video caption & description...") },
                         maxLines = 2,
                         shape = RoundedCornerShape(12.dp),
@@ -287,26 +462,49 @@ fun CreateContentModal(
 
                     Button(
                         onClick = {
-                            viewModel.createReel(
-                                thumbnailUrl = selectedPhotoUrl,
-                                description = captionText.ifBlank { "Fresh short video clip! Feel the energy ⚡" },
-                                hashtags = listOf("lyvelshorts", "trending", "explore"),
-                                musicTitle = "Lyvel Original Audio"
-                            )
-                            Toast.makeText(context, "Short video posted to feed!", Toast.LENGTH_SHORT).show()
-                            onDismiss()
+                            if (!isSelectedVideo) {
+                                Toast.makeText(context, "Please tap 'Pick Video' first to select a video.", Toast.LENGTH_SHORT).show()
+                                return@Button
+                            }
+                            scope.launch {
+                                val result = viewModel.publishMediaPost(
+                                    context = context,
+                                    mediaUriString = selectedMediaUrl,
+                                    isVideo = true,
+                                    caption = captionText.ifBlank { "Fresh short video clip! Feel the energy ⚡" },
+                                    hashtags = listOf("#lyvelshorts", "#trending", "#explore"),
+                                    location = null,
+                                    alsoAddReel = true
+                                )
+                                if (result.isSuccess) {
+                                    Toast.makeText(context, "Short video published!", Toast.LENGTH_SHORT).show()
+                                    onDismiss()
+                                }
+                            }
                         },
+                        enabled = !isUploading,
                         colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
                         shape = RoundedCornerShape(28.dp),
-                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("publish_short_video_button")
                     ) {
-                        Text("Publish Short Video", fontWeight = FontWeight.Bold, color = Color.White)
+                        Text(
+                            text = if (isUploading) "Publishing Video..." else "Publish Short Video",
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
                     }
                 }
                 3 -> {
                     // Go Live View
                     Text("Start Live Broadcast", fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                    Text("Broadcast live video to your followers. Live comments and reactions are enabled.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        "Broadcast live video to your followers. Live comments and reactions are enabled.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
 
                     OutlinedTextField(
                         value = liveTitle,
@@ -325,7 +523,10 @@ fun CreateContentModal(
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = Color.Red),
                         shape = RoundedCornerShape(28.dp),
-                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("go_live_now_button")
                     ) {
                         Icon(Icons.Default.Videocam, contentDescription = null, tint = Color.White)
                         Spacer(modifier = Modifier.width(6.dp))
@@ -333,6 +534,52 @@ fun CreateContentModal(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MediaPreviewBox(
+    mediaUrl: String,
+    isVideo: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.Black)
+    ) {
+        if (isVideo) {
+            LyvelVideoPlayer(
+                videoUrl = mediaUrl,
+                autoPlay = true,
+                initiallyMuted = false,
+                showNativeController = true,
+                modifier = Modifier.fillMaxSize()
+            )
+            Surface(
+                color = Color.Black.copy(alpha = 0.65f),
+                shape = CircleShape,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.Default.Videocam, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                    Text("VIDEO PREVIEW", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        } else {
+            AsyncImage(
+                model = mediaUrl,
+                contentDescription = "Photo Preview",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 }

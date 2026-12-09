@@ -371,6 +371,7 @@ fun ProfileScreen(
                                 userPosts.chunked(3).forEach { rowPosts ->
                                     Row(modifier = Modifier.fillMaxWidth()) {
                                         rowPosts.forEach { post ->
+                                            val isVideo = post.type == "video" || !post.videoUrl.isNullOrBlank()
                                             Box(
                                                 modifier = Modifier
                                                     .weight(1f)
@@ -380,10 +381,21 @@ fun ProfileScreen(
                                             ) {
                                                 AsyncImage(
                                                     model = post.mediaUrl,
-                                                    contentDescription = "Post photo",
+                                                    contentDescription = if (isVideo) "Post video" else "Post photo",
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier.fillMaxSize()
                                                 )
+                                                if (isVideo) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.PlayArrow,
+                                                        contentDescription = "Video",
+                                                        tint = Color.White,
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopEnd)
+                                                            .padding(6.dp)
+                                                            .size(18.dp)
+                                                    )
+                                                }
                                             }
                                         }
                                         if (rowPosts.size < 3) {

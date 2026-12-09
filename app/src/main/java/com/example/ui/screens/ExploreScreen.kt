@@ -251,38 +251,53 @@ fun ExploreScreen(
         }
 
         // Explore Media Grid (Mosaic)
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(3),
-            contentPadding = PaddingValues(bottom = 80.dp),
-            modifier = Modifier
-                .fillMaxSize()
-                .testTag("explore_grid")
-        ) {
-            itemsIndexed(filteredPosts, key = { _, post -> post.id }) { index, post ->
-                Box(
-                    modifier = Modifier
-                        .aspectRatio(1f)
-                        .padding(1.dp)
-                        .clickable { onPostClick(post) }
-                ) {
-                    AsyncImage(
-                        model = post.mediaUrl,
-                        contentDescription = "Explore media",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-
-                    // Video/Reel indicator badge
-                    if (index % 3 == 1) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = "Video",
-                            tint = Color.White,
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(6.dp)
-                                .size(18.dp)
+        if (filteredPosts.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "No posts yet. Tap + on Home to upload a photo or video!",
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
+                contentPadding = PaddingValues(bottom = 80.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("explore_grid")
+            ) {
+                itemsIndexed(filteredPosts, key = { _, post -> post.id }) { _, post ->
+                    val isVideo = post.type == "video" || !post.videoUrl.isNullOrBlank()
+                    Box(
+                        modifier = Modifier
+                            .aspectRatio(1f)
+                            .padding(1.dp)
+                            .clickable { onPostClick(post) }
+                    ) {
+                        AsyncImage(
+                            model = post.mediaUrl,
+                            contentDescription = if (isVideo) "Explore video" else "Explore photo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
+
+                        if (isVideo) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "Video",
+                                tint = Color.White,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .size(18.dp)
+                            )
+                        }
                     }
                 }
             }

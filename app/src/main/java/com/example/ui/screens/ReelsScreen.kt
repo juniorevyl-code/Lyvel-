@@ -60,17 +60,40 @@ fun ReelsScreen(
             .background(Color.Black)
             .testTag("short_videos_screen")
     ) {
-        VerticalPager(
-            state = pagerState,
-            modifier = Modifier.fillMaxSize()
-        ) { page ->
-            val reel = state.reels[page]
-            ReelItemPage(
-                reel = reel,
-                onLikeClick = { viewModel.toggleLikeReel(reel.id) },
-                onFollowClick = { viewModel.toggleFollowCreator(reel.creatorId) },
-                onUserClick = { onUserClick(reel.creatorId) }
-            )
+        if (state.reels.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(32.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "No Short Videos Yet",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Upload a video from Home (+) to watch it play here.",
+                    color = Color.White.copy(alpha = 0.7f),
+                    fontSize = 13.sp
+                )
+            }
+        } else {
+            VerticalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                val reel = state.reels[page]
+                ReelItemPage(
+                    reel = reel,
+                    onLikeClick = { viewModel.toggleLikeReel(reel.id) },
+                    onFollowClick = { viewModel.toggleFollowCreator(reel.creatorId) },
+                    onUserClick = { onUserClick(reel.creatorId) }
+                )
+            }
         }
     }
 }
@@ -117,13 +140,23 @@ private fun ReelItemPage(
                 )
             }
     ) {
-        // Fullscreen Video / Thumbnail
-        AsyncImage(
-            model = reel.videoThumbnailUrl,
-            contentDescription = "Reel Content",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
+        // Fullscreen Video Player or Thumbnail
+        if (!reel.videoUrl.isNullOrBlank()) {
+            com.example.ui.components.LyvelVideoPlayer(
+                videoUrl = reel.videoUrl,
+                autoPlay = true,
+                initiallyMuted = false,
+                showNativeController = false,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            AsyncImage(
+                model = reel.videoThumbnailUrl,
+                contentDescription = "Reel Content",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         // Gradient Vignette Overlays
         Box(

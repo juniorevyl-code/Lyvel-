@@ -1,0 +1,276 @@
+const {
+  initializeTestEnvironment,
+  assertFails,
+  assertSucceeds,
+} = require("@firebase/rules-unit-testing");
+const { test, before, after, beforeEach } = require("node:test");
+const fs = require("node:fs");
+
+let testEnv;
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const ALICE_UID = "alice_123";
+const BOB_UID = "bob_456";
+
+const [emulatorHost, emulatorPortStr] = (
+  process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
+).split(":");
+const emulatorPort = parseInt(emulatorPortStr, 10);
+
+before(async () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules,
+      host: emulatorHost,
+      port: emulatorPort,
+    },
+  });
+});
+
+after(async () => {
+  if (testEnv) {
+    await testEnv.cleanup();
+  }
+});
+
+beforeEach(async () => {
+  if (testEnv) {
+    await testEnv.clearFirestore();
+  }
+});
+
+function baseVideoPost(authorId, now = new Date(Date.now() - 2000)) {
+  return {
+    authorId,
+    authorName: "alice",
+    authorAvatar: "https://example.com/a.jpg",
+    authorVerified: false,
+    type: "video",
+    mediaUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/posts%2Fvideo.mp4",
+    videoUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/posts%2Fvideo.mp4",
+    caption: "Morning run clip",
+    hashtags: ["lyvel", "video"],
+    visibility: "public",
+    likesCount: 0,
+    commentsCount: 0,
+    sharesCount: 0,
+    repostsCount: 0,
+    viewsCount: 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+function baseImagePost(authorId, visibility = "public", now = new Date(Date.now() - 2000)) {
+  return {
+    authorId,
+    authorName: "alice",
+    type: "image",
+    mediaUrl: "https://example.com/pic.jpg",
+    caption: "Sunset shot",
+    visibility,
+    likesCount: 0,
+    commentsCount: 0,
+    sharesCount: 0,
+    repostsCount: 0,
+    viewsCount: 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+test("Unauthenticated user cannot read or write posts, live sessions, or chats", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  await assertFails(unauthDb.collection("posts").where("visibility", "==", "public").get());
+  await assertFails(unauthDb.collection("posts").doc("post_1").set(baseImagePost(ALICE_UID)));
+  await assertFails(unauthDb.collection("live_sessions").where("active", "==", true).get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("chats").get());
+});
+
+test("Posts: valid video and image creates succeed; missing videoUrl or ghost field or spoofed author fails", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const past = new Date(Date.now() - 5000);
+
+  // Valid video post
+  await assertSucceeds(aliceDb.collection("posts").doc("post_video_1").set(baseVideoPost(ALICE_UID, past)));
+
+  // Valid image post
+  await assertSucceeds(aliceDb.collection("posts").doc("post_img_1").set(baseImagePost(ALICE_UID, "public", past)));
+
+  // Reject video post missing videoUrl
+  const missingVideoUrl = baseVideoPost(ALICE_UID, past);
+  delete missingVideoUrl.videoUrl;
+  await assertFails(aliceDb.collection("posts").doc("post_bad_video").set(missingVideoUrl));
+
+  // Reject spoofed authorId
+  await assertFails(aliceDb.collection("posts").doc("post_spoof").set(baseImagePost(BOB_UID, "public", past)));
+
+  // Reject shadow/ghost field (including @DocumentId 'id')
+  await assertFails(
+    aliceDb.collection("posts").doc("post_ghost").set({
+      ...baseImagePost(ALICE_UID, "public", past),
+      id: "post_ghost",
+    })
+  );
+
+  // Reject future client timestamp
+  await assertFails(
+    aliceDb.collection("posts").doc("post_future").set(
+      baseImagePost(ALICE_UID, "public", new Date(Date.now() + 60000))
+    )
+  );
+});
+
+test("Posts: filtered public query succeeds; unfiltered query and private cross-user read fail", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const past = new Date(Date.now() - 5000);
+
+  await assertSucceeds(aliceDb.collection("posts").doc("pub_1").set(baseImagePost(ALICE_UID, "public", past)));
+  await assertSucceeds(aliceDb.collection("posts").doc("priv_1").set(baseImagePost(ALICE_UID, "private", past)));
+
+  // Filtered query matches rule
+  await assertSucceeds(bobDb.collection("posts").where("visibility", "==", "public").get());
+  await assertSucceeds(aliceDb.collection("posts").where("authorId", "==", ALICE_UID).get());
+
+  // Unfiltered list query rejected
+  await assertFails(bobDb.collection("posts").get());
+
+  // Private post read/delete by Bob rejected
+  await assertFails(bobDb.collection("posts").doc("priv_1").get());
+  await assertFails(bobDb.collection("posts").doc("pub_1").delete());
+
+  // Engagement counter update (real-time views/likes) succeeds on public post; immutable field edit rejected
+  await assertSucceeds(
+    bobDb.collection("posts").doc("pub_1").update({
+      viewsCount: 1,
+      likesCount: 1,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    bobDb.collection("posts").doc("pub_1").update({
+      caption: "Hacked caption",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Owner can delete their own post
+  await assertSucceeds(aliceDb.collection("posts").doc("pub_1").delete());
+});
+
+test("Live sessions: real-time viewers/comments work while active and restrict host controls", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const past = new Date(Date.now() - 5000);
+
+  await assertSucceeds(
+    aliceDb.collection("live_sessions").doc("live_1").set({
+      hostId: ALICE_UID,
+      hostUsername: "alice",
+      hostAvatar: "",
+      hostVerified: false,
+      title: "Morning Live",
+      viewersCount: 1,
+      reactionsCount: 0,
+      active: true,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  await assertSucceeds(bobDb.collection("live_sessions").where("active", "==", true).get());
+  await assertFails(bobDb.collection("live_sessions").get());
+
+  // Bob can update viewersCount and reactionsCount while active, but cannot end Alice's stream
+  await assertSucceeds(
+    bobDb.collection("live_sessions").doc("live_1").update({
+      viewersCount: 2,
+      reactionsCount: 1,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    bobDb.collection("live_sessions").doc("live_1").update({
+      active: false,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Bob can post a live comment on active session
+  await assertSucceeds(
+    bobDb.collection("live_sessions").doc("live_1").collection("comments").doc("lc_1").set({
+      sessionId: "live_1",
+      senderId: BOB_UID,
+      senderUsername: "bob",
+      senderAvatar: "",
+      senderVerified: false,
+      message: "Hello live!",
+      sessionActive: true,
+      createdAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Host ends broadcast
+  await assertSucceeds(
+    aliceDb.collection("live_sessions").doc("live_1").update({
+      active: false,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});
+
+test("User chats and messages enforce strict owner isolation and read/unread toggles", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const past = new Date(Date.now() - 5000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("chats").doc("chat_1").set({
+      userId: ALICE_UID,
+      otherUserId: "user_1",
+      otherUsername: "elena_vogue",
+      otherFullName: "Elena",
+      lastMessage: "Hey!",
+      lastTimestampMs: Date.now() - 1000,
+      unreadCount: 1,
+      online: true,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("chats").doc("chat_1").collection("messages").doc("msg_1").set({
+      userId: ALICE_UID,
+      chatId: "chat_1",
+      senderId: "user_1",
+      senderName: "elena_vogue",
+      text: "Hey!",
+      read: false,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Mark message read + unread count 0
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("chats").doc("chat_1").collection("messages").doc("msg_1").update({
+      read: true,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("chats").doc("chat_1").update({
+      unreadCount: 0,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Cross-user access denied
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("chats").get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("chats").doc("chat_1").collection("messages").get()
+  );
+});

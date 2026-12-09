@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -22,6 +23,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.FirestoreSocialDataSource
+import com.example.data.LyvelSocialRepository
 import com.example.ui.auth.*
 import com.example.ui.screens.*
 import com.example.ui.theme.AppearanceCustomizationSheet
@@ -29,6 +34,9 @@ import com.example.ui.theme.LyvelAppearanceController
 import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.theme.LyvelTheme
 import com.example.ui.viewmodel.LyvelViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
 
 enum class MainTab(val title: String, val selectedIcon: ImageVector, val unselectedIcon: ImageVector) {
     HOME("Home", Icons.Filled.Home, Icons.Outlined.Home),
@@ -56,7 +64,7 @@ class MainActivity : ComponentActivity() {
                         onSplashFinished = { showSplash = false }
                     )
                 } else {
-                    val handleGoogleAuth: (com.google.firebase.auth.FirebaseUser) -> Unit = { firebaseUser ->
+                    val handleGoogleAuth: (FirebaseUser) -> Unit = { firebaseUser ->
                         val next = authViewModel.handleGoogleSignIn(firebaseUser)
                         val label = firebaseUser.displayName ?: firebaseUser.email ?: "Google Account"
                         val message = if (next is AuthScreenState.ProfileSetup) {
@@ -127,21 +135,51 @@ class MainActivity : ComponentActivity() {
                         }
                         is AuthScreenState.Authenticated -> {
                             val profile = remember(authState) { authViewModel.getAuthenticatedProfile() }
+                            val firebaseUid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
                             key(profile.key) {
-                                val lyvelViewModel: LyvelViewModel = viewModel(key = profile.key)
-                                LaunchedEffect(profile) {
+                                val appContext = context.applicationContext
+                                val lyvelViewModel: LyvelViewModel = viewModel(
+                                    key = profile.key,
+                                    factory = viewModelFactory {
+                                        initializer {
+                                            LyvelViewModel(
+                                                LyvelSocialRepository(
+                                                    FirestoreSocialDataSource(appContext)
+                                                )
+                                            )
+                                        }
+                                    }
+                                )
+                                LaunchedEffect(profile, firebaseUid) {
+                                    val resolvedUid = firebaseUid ?: profile.key.ifBlank { "user_me" }
                                     lyvelViewModel.syncAuthenticatedUser(
                                         fullName = profile.fullName,
                                         username = profile.username,
                                         avatarUrl = profile.avatarUrl,
                                         bio = profile.bio,
-                                        country = profile.country
+                                        country = profile.country,
+                                        userId = resolvedUid
                                     )
+                                    if (firebaseUid != null) {
+                                        lyvelViewModel.startRealtimeSync()
+                                    }
                                 }
                                 LyvelAppRoot(
                                     isDarkTheme = isDarkTheme,
                                     onToggleDarkTheme = { appearanceController.setDarkMode(it) },
                                     onLogout = { authViewModel.logout(context) },
+                                    onGoogleAuthSuccess = { fbUser ->
+                                        handleGoogleAuth(fbUser)
+                                        lyvelViewModel.syncAuthenticatedUser(
+                                            fullName = fbUser.displayName.orEmpty(),
+                                            username = fbUser.email?.substringBefore("@").orEmpty(),
+                                            avatarUrl = fbUser.photoUrl?.toString().orEmpty(),
+                                            bio = "",
+                                            country = "",
+                                            userId = fbUser.uid
+                                        )
+                                        lyvelViewModel.startRealtimeSync()
+                                    },
                                     viewModel = lyvelViewModel
                                 )
                             }
@@ -158,9 +196,11 @@ fun LyvelAppRoot(
     isDarkTheme: Boolean,
     onToggleDarkTheme: (Boolean) -> Unit,
     onLogout: () -> Unit,
+    onGoogleAuthSuccess: (FirebaseUser) -> Unit = {},
     viewModel: LyvelViewModel = viewModel()
 ) {
     val state by viewModel.state.collectAsState()
+    val context = LocalContext.current
     var currentTab by remember { mutableStateOf(MainTab.HOME) }
 
     var showLiveScreen by remember { mutableStateOf(false) }
@@ -177,7 +217,7 @@ fun LyvelAppRoot(
     Scaffold(
         bottomBar = {
             val hideBottomBar = showLiveScreen || showNotificationsScreen ||
-                    showAdminDashboard || showSettings || state.activeChatThread != null
+                showAdminDashboard || showSettings || state.activeChatThread != null
 
             if (!hideBottomBar) {
                 NavigationBar(
@@ -254,7 +294,7 @@ fun LyvelAppRoot(
                     ExploreScreen(
                         viewModel = viewModel,
                         onPostClick = { post ->
-                            viewModel.setSelectedPostComments(post)
+                            viewModel.setSelectedPostDetail(post)
                         },
                         onUserClick = { userId ->
                             val user = state.creators.firstOrNull { it.id == userId }
@@ -286,9 +326,63 @@ fun LyvelAppRoot(
                         onAdminClick = { showAdminDashboard = true },
                         onSettingsClick = { showSettings = true },
                         onPostClick = { post ->
-                            viewModel.setSelectedPostComments(post)
+                            viewModel.setSelectedPostDetail(post)
                         }
                     )
+                }
+            }
+
+            // Post Detail Overlay (for playing/deleting posts opened from Profile or Explore)
+            state.selectedPostDetail?.let { detailPost ->
+                BackHandler { viewModel.setSelectedPostDetail(null) }
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                ) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = { viewModel.setSelectedPostDetail(null) }) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close Post")
+                            }
+                            Text(
+                                text = detailPost.authorName,
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                        }
+                        PostCard(
+                            post = detailPost,
+                            currentUserId = state.currentUser.id,
+                            onLikeClick = { viewModel.toggleLikePost(detailPost.id) },
+                            onCommentClick = { viewModel.setSelectedPostComments(detailPost) },
+                            onRepostClick = { viewModel.toggleRepost(detailPost.id) },
+                            onSaveClick = { viewModel.toggleSavePost(detailPost.id) },
+                            onUserClick = { userId ->
+                                viewModel.setSelectedPostDetail(null)
+                                val user = state.creators.firstOrNull { it.id == userId }
+                                if (user != null) {
+                                    viewModel.setViewingUserProfile(user)
+                                    currentTab = MainTab.PROFILE
+                                }
+                            },
+                            onReportClick = { id, reason ->
+                                viewModel.reportEntity(id, "POST", detailPost.caption.take(40), reason)
+                                Toast.makeText(context, "Report submitted", Toast.LENGTH_SHORT).show()
+                            },
+                            onDeleteClick = { id ->
+                                viewModel.deletePost(id)
+                                viewModel.setSelectedPostDetail(null)
+                                Toast.makeText(context, "Post removed", Toast.LENGTH_SHORT).show()
+                            },
+                            onPostViewed = { viewModel.recordPostView(detailPost.id) }
+                        )
+                    }
                 }
             }
 
@@ -336,7 +430,8 @@ fun LyvelAppRoot(
                     onStartLive = {
                         showCreateModal = false
                         showLiveScreen = true
-                    }
+                    },
+                    onGoogleAuthSuccess = onGoogleAuthSuccess
                 )
             }
 

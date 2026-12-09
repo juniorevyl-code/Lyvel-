@@ -64,7 +64,9 @@ data class Post(
     val authorName: String,
     val authorAvatar: String,
     val isAuthorVerified: Boolean = false,
+    val type: String = "image",
     val mediaUrl: String,
+    val videoUrl: String? = null,
     val additionalMediaUrls: List<String> = emptyList(),
     val caption: String,
     val hashtags: List<String> = emptyList(),
@@ -76,6 +78,7 @@ data class Post(
     val repostsCount: Int = 0,
     val isReposted: Boolean = false,
     val isSaved: Boolean = false,
+    val viewsCount: Long = 0L,
     val createdAt: Long = System.currentTimeMillis(),
     val comments: List<Comment> = emptyList()
 )
@@ -112,6 +115,7 @@ data class Reel(
     val creatorAvatar: String,
     val isCreatorVerified: Boolean = false,
     val videoThumbnailUrl: String,
+    val videoUrl: String? = null,
     val description: String,
     val hashtags: List<String> = emptyList(),
     val musicTitle: String = "Original Audio",
@@ -185,6 +189,7 @@ data class LiveStreamSession(
     val host: UserSummary,
     val title: String,
     val viewersCount: Int,
+    val reactionsCount: Int = 0,
     val comments: List<LiveComment> = emptyList(),
     val isBroadcasting: Boolean = true
 )

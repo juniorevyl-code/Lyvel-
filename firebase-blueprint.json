@@ -1,0 +1,206 @@
+{
+  "entities": {
+    "Post": {
+      "title": "Post",
+      "description": "A user-published image or video post in the Lyvel feed.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string", "description": "Firebase Auth UID of the post author." },
+        "authorName": { "type": "string", "description": "Display handle of the post author." },
+        "authorAvatar": { "type": "string", "description": "Avatar URL of the author." },
+        "authorVerified": { "type": "boolean", "description": "Whether the author is verified." },
+        "type": { "type": "string", "enum": ["image", "video"], "description": "Media type: image or video." },
+        "mediaUrl": { "type": "string", "description": "Primary media URL (image URL or video URL)." },
+        "videoUrl": { "type": "string", "description": "Firebase Storage download URL for compressed video/mp4 when type is video." },
+        "additionalMediaUrls": { "type": "array", "description": "Optional carousel image URLs (max 10)." },
+        "caption": { "type": "string", "description": "Post caption text." },
+        "hashtags": { "type": "array", "description": "Post hashtags (max 30)." },
+        "location": { "type": "string", "description": "Optional location label." },
+        "visibility": { "type": "string", "enum": ["public", "private"], "description": "Post visibility scope." },
+        "likesCount": { "type": "integer", "description": "Total likes count." },
+        "commentsCount": { "type": "integer", "description": "Total comments count." },
+        "sharesCount": { "type": "integer", "description": "Total shares count." },
+        "repostsCount": { "type": "integer", "description": "Total reposts count." },
+        "viewsCount": { "type": "integer", "description": "Live post view count." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update (FieldValue.serverTimestamp())." }
+      },
+      "required": [
+        "authorId",
+        "authorName",
+        "type",
+        "mediaUrl",
+        "caption",
+        "visibility",
+        "likesCount",
+        "commentsCount",
+        "sharesCount",
+        "repostsCount",
+        "viewsCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PostComment": {
+      "title": "PostComment",
+      "description": "Comment on a feed post.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "description": "Parent post document ID." },
+        "authorId": { "type": "string", "description": "Firebase Auth UID of commenter." },
+        "authorName": { "type": "string", "description": "Commenter username." },
+        "authorAvatar": { "type": "string", "description": "Commenter avatar URL." },
+        "text": { "type": "string", "description": "Comment body text." },
+        "postVisibility": { "type": "string", "enum": ["public", "private"], "description": "Denormalized visibility of parent post." },
+        "postAuthorId": { "type": "string", "description": "Denormalized author UID of parent post." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of update." }
+      },
+      "required": [
+        "postId",
+        "authorId",
+        "authorName",
+        "text",
+        "postVisibility",
+        "postAuthorId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LiveSession": {
+      "title": "LiveSession",
+      "description": "A real-time live broadcast session with live viewer count and comments.",
+      "type": "object",
+      "properties": {
+        "hostId": { "type": "string", "description": "Firebase Auth UID of the host." },
+        "hostUsername": { "type": "string", "description": "Host display handle." },
+        "hostAvatar": { "type": "string", "description": "Host avatar URL." },
+        "hostVerified": { "type": "boolean", "description": "Whether the host is verified." },
+        "title": { "type": "string", "description": "Broadcast title." },
+        "viewersCount": { "type": "integer", "description": "Real-time active viewer count." },
+        "reactionsCount": { "type": "integer", "description": "Real-time heart reactions count." },
+        "active": { "type": "boolean", "description": "Whether the broadcast is currently live." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of broadcast start." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
+      },
+      "required": [
+        "hostId",
+        "hostUsername",
+        "title",
+        "viewersCount",
+        "reactionsCount",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LiveComment": {
+      "title": "LiveComment",
+      "description": "Live chat message in an active live broadcast.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "description": "Parent live session document ID." },
+        "senderId": { "type": "string", "description": "Firebase Auth UID of sender." },
+        "senderUsername": { "type": "string", "description": "Sender username." },
+        "senderAvatar": { "type": "string", "description": "Sender avatar URL." },
+        "senderVerified": { "type": "boolean", "description": "Whether sender is verified." },
+        "message": { "type": "string", "description": "Live comment text." },
+        "sessionActive": { "type": "boolean", "description": "Denormalized active state of parent live session." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of comment." }
+      },
+      "required": [
+        "sessionId",
+        "senderId",
+        "senderUsername",
+        "message",
+        "sessionActive",
+        "createdAt"
+      ]
+    },
+    "ChatThread": {
+      "title": "ChatThread",
+      "description": "User-scoped direct message conversation thread.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID of this inbox thread." },
+        "otherUserId": { "type": "string", "description": "Counterpart user ID." },
+        "otherUsername": { "type": "string", "description": "Counterpart username." },
+        "otherFullName": { "type": "string", "description": "Counterpart full name." },
+        "otherAvatarUrl": { "type": "string", "description": "Counterpart avatar URL." },
+        "otherVerified": { "type": "boolean", "description": "Counterpart verification status." },
+        "groupThread": { "type": "boolean", "description": "Whether thread is a broadcast/group." },
+        "groupName": { "type": "string", "description": "Optional group name." },
+        "lastMessage": { "type": "string", "description": "Preview of last message." },
+        "lastTimestampMs": { "type": "integer", "description": "Epoch millis of last activity." },
+        "unreadCount": { "type": "integer", "description": "Number of unread messages." },
+        "online": { "type": "boolean", "description": "Online presence flag." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
+      },
+      "required": [
+        "userId",
+        "otherUserId",
+        "otherUsername",
+        "otherFullName",
+        "lastMessage",
+        "lastTimestampMs",
+        "unreadCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DirectMessage": {
+      "title": "DirectMessage",
+      "description": "Individual message inside a user chat thread with persistent read/unread receipt.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID of the parent inbox thread." },
+        "chatId": { "type": "string", "description": "Parent chat ID." },
+        "senderId": { "type": "string", "description": "Sender user ID." },
+        "senderName": { "type": "string", "description": "Sender display name." },
+        "text": { "type": "string", "description": "Message body." },
+        "mediaUrl": { "type": "string", "description": "Optional media attachment URL." },
+        "read": { "type": "boolean", "description": "Whether the recipient/viewer has read this message." },
+        "reactionEmoji": { "type": "string", "description": "Optional emoji reaction." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
+      },
+      "required": [
+        "userId",
+        "chatId",
+        "senderId",
+        "senderName",
+        "text",
+        "read",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/Post" },
+      "description": "Public and author-owned feed posts (images and videos)."
+    },
+    "/posts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/PostComment" },
+      "description": "Comments on a feed post."
+    },
+    "/live_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/LiveSession" },
+      "description": "Real-time live video broadcasts."
+    },
+    "/live_sessions/{sessionId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/LiveComment" },
+      "description": "Live chat comments in a broadcast."
+    },
+    "/users/{userId}/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/ChatThread" },
+      "description": "User-scoped chat threads with unread counts."
+    },
+    "/users/{userId}/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/DirectMessage" },
+      "description": "Messages in a user's chat thread with read/unread state."
+    }
+  }
+}
