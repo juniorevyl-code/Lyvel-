@@ -23,11 +23,46 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
-      - name: Create debug keystore
-        run: keytool -genkeypair -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=AndroidDebug, O=Android, C=US" -noprompt
+      - name: Restore fixed debug keystore
+        run: |
+          if [ ! -f debug.keystore.base64 ]; then
+            echo "::error::debug.keystore.base64 not found in repository root."
+            exit 1
+          fi
+          tr -d '\r\n' < debug.keystore.base64 | base64 --decode > debug.keystore
 
       - name: Build APK
         run: ./gradlew assembleDebug
+
+      - name: Print APK SHA-1 and SHA-256
+        run: |
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          APKSIGNER=$(ls -d "${ANDROID_SDK_ROOT:-$ANDROID_HOME}"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER" ]; then
+            CERTS=$("$APKSIGNER" verify --print-certs "$APK_PATH")
+            echo "$CERTS"
+            SHA1_RAW=$(echo "$CERTS" | grep "SHA-1 digest:" | head -n 1 | awk '{print $NF}')
+            SHA256_RAW=$(echo "$CERTS" | grep "SHA-256 digest:" | head -n 1 | awk '{print $NF}')
+            SHA1=$(echo "$SHA1_RAW" | tr '[:lower:]' '[:upper:]' | sed 's/../&:/g;s/:$//')
+            SHA256=$(echo "$SHA256_RAW" | tr '[:lower:]' '[:upper:]' | sed 's/../&:/g;s/:$//')
+          else
+            KEYTOOL_OUT=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey)
+            SHA1=$(echo "$KEYTOOL_OUT" | grep "SHA1:" | head -n 1 | awk '{print $NF}')
+            SHA256=$(echo "$KEYTOOL_OUT" | grep "SHA256:" | head -n 1 | awk '{print $NF}')
+          fi
+
+          echo "========================================"
+          echo "Built APK SHA-1:   $SHA1"
+          echo "Built APK SHA-256: $SHA256"
+          echo "========================================"
+
+          {
+            echo "### Built Debug APK Fingerprints"
+            echo "| Algorithm | Fingerprint (Copy to Firebase Console) |"
+            echo "| --- | --- |"
+            echo "| **SHA-1** | \`$SHA1\` |"
+            echo "| **SHA-256** | \`$SHA256\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
