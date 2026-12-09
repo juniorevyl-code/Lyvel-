@@ -24,6 +24,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.auth.*
 import com.example.ui.screens.*
+import com.example.ui.theme.AppearanceCustomizationSheet
+import com.example.ui.theme.LyvelAppearanceController
 import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.theme.LyvelTheme
 import com.example.ui.viewmodel.LyvelViewModel
@@ -31,7 +33,7 @@ import com.example.ui.viewmodel.LyvelViewModel
 enum class MainTab(val title: String, val selectedIcon: ImageVector, val unselectedIcon: ImageVector) {
     HOME("Home", Icons.Filled.Home, Icons.Outlined.Home),
     EXPLORE("Explore", Icons.Filled.Search, Icons.Outlined.Search),
-    REELS("Reels", Icons.Filled.PlayCircle, Icons.Outlined.PlayCircle),
+    SHORT_VIDEOS("Short Videos", Icons.Filled.PlayCircle, Icons.Outlined.PlayCircle),
     MESSAGES("Messages", Icons.Filled.Chat, Icons.Outlined.Chat),
     PROFILE("Profile", Icons.Filled.Person, Icons.Outlined.Person)
 }
@@ -41,32 +43,42 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            var isDarkTheme by remember { mutableStateOf(true) }
             var showSplash by remember { mutableStateOf(true) }
             val authViewModel: AuthViewModel = viewModel()
             val authState by authViewModel.authState.collectAsState()
             val context = LocalContext.current
+            val appearanceController = remember { LyvelAppearanceController(context.applicationContext) }
+            val isDarkTheme = appearanceController.config.backgroundPreset.isDark
 
-            LyvelTheme(darkTheme = isDarkTheme) {
+            LyvelTheme(darkTheme = isDarkTheme, appearanceController = appearanceController) {
                 if (showSplash) {
                     SplashScreen(
                         onSplashFinished = { showSplash = false }
                     )
                 } else {
-                    when (authState) {
+                    val handleGoogleAuth: (com.google.firebase.auth.FirebaseUser) -> Unit = { firebaseUser ->
+                        val next = authViewModel.handleGoogleSignIn(firebaseUser)
+                        val label = firebaseUser.displayName ?: firebaseUser.email ?: "Google Account"
+                        val message = if (next is AuthScreenState.ProfileSetup) {
+                            "Signed in as $label. Complete your profile!"
+                        } else {
+                            "Welcome back, $label!"
+                        }
+                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                    }
+
+                    when (val state = authState) {
                         is AuthScreenState.Welcome -> {
                             WelcomeAuthScreen(
                                 onCreateAccount = { authViewModel.navigateTo(AuthScreenState.SignUp) },
                                 onLogin = { authViewModel.navigateTo(AuthScreenState.Login) },
-                                onGoogleAuth = {
-                                    Toast.makeText(context, "Google Sign-In successful!", Toast.LENGTH_SHORT).show()
-                                    authViewModel.navigateTo(AuthScreenState.Authenticated)
-                                }
+                                onGoogleAuthSuccess = handleGoogleAuth
                             )
                         }
                         is AuthScreenState.Login -> {
                             LoginAuthScreen(
                                 onLoginSuccess = { authViewModel.navigateTo(AuthScreenState.Authenticated) },
+                                onGoogleAuthSuccess = handleGoogleAuth,
                                 onForgotPassword = { authViewModel.navigateTo(AuthScreenState.ForgotPassword) },
                                 onNavigateSignUp = { authViewModel.navigateTo(AuthScreenState.SignUp) },
                                 onBack = { authViewModel.navigateTo(AuthScreenState.Welcome) },
@@ -75,8 +87,29 @@ class MainActivity : ComponentActivity() {
                         }
                         is AuthScreenState.SignUp -> {
                             SignUpAuthScreen(
-                                onSignUpSuccess = { authViewModel.navigateTo(AuthScreenState.ProfileSetup) },
+                                onSignUpSuccess = {
+                                    // Managed inside signup submission
+                                },
+                                onGoogleAuthSuccess = handleGoogleAuth,
                                 onBack = { authViewModel.navigateTo(AuthScreenState.Welcome) },
+                                viewModel = authViewModel
+                            )
+                        }
+                        is AuthScreenState.VerifyEmail -> {
+                            VerificationScreen(
+                                target = state.email,
+                                isEmail = true,
+                                onVerified = { nextState -> authViewModel.navigateTo(nextState) },
+                                onBack = { authViewModel.navigateTo(AuthScreenState.Login) },
+                                viewModel = authViewModel
+                            )
+                        }
+                        is AuthScreenState.VerifyPhone -> {
+                            VerificationScreen(
+                                target = state.phone,
+                                isEmail = false,
+                                onVerified = { nextState -> authViewModel.navigateTo(nextState) },
+                                onBack = { authViewModel.navigateTo(AuthScreenState.Login) },
                                 viewModel = authViewModel
                             )
                         }
@@ -93,11 +126,25 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                         is AuthScreenState.Authenticated -> {
-                            LyvelAppRoot(
-                                isDarkTheme = isDarkTheme,
-                                onToggleDarkTheme = { isDarkTheme = it },
-                                onLogout = { authViewModel.logout() }
-                            )
+                            val profile = remember(authState) { authViewModel.getAuthenticatedProfile() }
+                            key(profile.key) {
+                                val lyvelViewModel: LyvelViewModel = viewModel(key = profile.key)
+                                LaunchedEffect(profile) {
+                                    lyvelViewModel.syncAuthenticatedUser(
+                                        fullName = profile.fullName,
+                                        username = profile.username,
+                                        avatarUrl = profile.avatarUrl,
+                                        bio = profile.bio,
+                                        country = profile.country
+                                    )
+                                }
+                                LyvelAppRoot(
+                                    isDarkTheme = isDarkTheme,
+                                    onToggleDarkTheme = { appearanceController.setDarkMode(it) },
+                                    onLogout = { authViewModel.logout(context) },
+                                    viewModel = lyvelViewModel
+                                )
+                            }
                         }
                     }
                 }
@@ -116,12 +163,12 @@ fun LyvelAppRoot(
     val state by viewModel.state.collectAsState()
     var currentTab by remember { mutableStateOf(MainTab.HOME) }
 
-    // Modal & Overlay Subscreen states
     var showLiveScreen by remember { mutableStateOf(false) }
     var showCreateModal by remember { mutableStateOf(false) }
     var showNotificationsScreen by remember { mutableStateOf(false) }
     var showAdminDashboard by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showAppearanceSheet by remember { mutableStateOf(false) }
 
     val unreadMessagesCount = remember(state.chatThreads) {
         state.chatThreads.sumOf { it.unreadCount }
@@ -193,6 +240,7 @@ fun LyvelAppRoot(
                         onNavigateToLive = { showLiveScreen = true },
                         onCreatePostClick = { showCreateModal = true },
                         onNotificationsClick = { showNotificationsScreen = true },
+                        onAppearanceClick = { showAppearanceSheet = true },
                         onUserClick = { userId ->
                             val user = state.creators.firstOrNull { it.id == userId }
                             if (user != null) {
@@ -217,7 +265,7 @@ fun LyvelAppRoot(
                         }
                     )
                 }
-                MainTab.REELS -> {
+                MainTab.SHORT_VIDEOS -> {
                     ReelsScreen(
                         viewModel = viewModel,
                         onUserClick = { userId ->
@@ -289,6 +337,12 @@ fun LyvelAppRoot(
                         showCreateModal = false
                         showLiveScreen = true
                     }
+                )
+            }
+
+            if (showAppearanceSheet) {
+                AppearanceCustomizationSheet(
+                    onDismiss = { showAppearanceSheet = false }
                 )
             }
         }

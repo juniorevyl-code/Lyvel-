@@ -18,6 +18,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.AppearanceCustomizationSheet
+import com.example.ui.theme.LocalLyvelAppearance
 import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.viewmodel.LyvelViewModel
 
@@ -35,6 +37,8 @@ fun SettingsScreen(
     var isPrivateAccount by remember { mutableStateOf(false) }
     var notificationsEnabled by remember { mutableStateOf(true) }
     var twoFactorAuth by remember { mutableStateOf(false) }
+    var showAppearanceSheet by remember { mutableStateOf(false) }
+    val appearance = LocalLyvelAppearance.current
 
     Scaffold(
         topBar = {
@@ -71,14 +75,29 @@ fun SettingsScreen(
             item {
                 ListItem(
                     headlineContent = { Text("Dark Theme") },
-                    supportingContent = { Text("Radiant violet & sunset slate dark mode") },
-                    leadingContent = { Icon(Icons.Default.DarkMode, contentDescription = null, tint = LyvelSunsetCoral) },
+                    supportingContent = { Text("Current: ${appearance.backgroundPreset.label}") },
+                    leadingContent = { Icon(Icons.Default.DarkMode, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                     trailingContent = {
                         Switch(
                             checked = isDarkTheme,
                             onCheckedChange = { onToggleDarkTheme(it) }
                         )
                     }
+                )
+            }
+
+            // Global Text Background & App Colors
+            item {
+                ListItem(
+                    headlineContent = { Text("Text & App Background Colors") },
+                    supportingContent = {
+                        Text("Text Highlight: ${appearance.textBackgroundPreset.label} • Accent: ${appearance.accentPreset.label}")
+                    },
+                    leadingContent = { Icon(Icons.Default.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                    trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = "Open") },
+                    modifier = Modifier
+                        .clickable { showAppearanceSheet = true }
+                        .testTag("settings_appearance_row")
                 )
             }
 
@@ -209,6 +228,12 @@ fun SettingsScreen(
                     Text("Log Out", fontWeight = FontWeight.Bold)
                 }
             }
+        }
+
+        if (showAppearanceSheet) {
+            AppearanceCustomizationSheet(
+                onDismiss = { showAppearanceSheet = false }
+            )
         }
     }
 }

@@ -1,6 +1,7 @@
 package com.example.ui.auth
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -29,11 +30,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.LyvelGreen
 import com.example.ui.theme.LyvelSunsetCoral
+import com.google.firebase.auth.FirebaseUser
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SignUpAuthScreen(
     onSignUpSuccess: () -> Unit,
+    onGoogleAuthSuccess: (FirebaseUser) -> Unit,
     onBack: () -> Unit,
     viewModel: AuthViewModel,
     modifier: Modifier = Modifier
@@ -49,7 +52,6 @@ fun SignUpAuthScreen(
     var agreeTerms by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    // Password strength calculation
     val passwordStrength = remember(password) {
         when {
             password.length < 6 -> "Weak"
@@ -62,6 +64,8 @@ fun SignUpAuthScreen(
         "Fair" -> Color(0xFFF59E0B)
         else -> LyvelGreen
     }
+
+    BackHandler { onBack() }
 
     Box(
         modifier = modifier
@@ -81,7 +85,6 @@ fun SignUpAuthScreen(
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top Bar
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -115,7 +118,6 @@ fun SignUpAuthScreen(
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            // Full Name
             OutlinedTextField(
                 value = fullName,
                 onValueChange = { fullName = it },
@@ -128,7 +130,6 @@ fun SignUpAuthScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Username
             OutlinedTextField(
                 value = username,
                 onValueChange = { username = it },
@@ -141,7 +142,6 @@ fun SignUpAuthScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Email
             OutlinedTextField(
                 value = email,
                 onValueChange = { email = it },
@@ -155,11 +155,10 @@ fun SignUpAuthScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Phone (Optional)
             OutlinedTextField(
                 value = phone,
                 onValueChange = { phone = it },
-                label = { Text("Phone Number (Optional)") },
+                label = { Text("Phone Number (Optional for SMS OTP)") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                 shape = RoundedCornerShape(14.dp),
@@ -169,7 +168,6 @@ fun SignUpAuthScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Password
             OutlinedTextField(
                 value = password,
                 onValueChange = { password = it },
@@ -205,7 +203,6 @@ fun SignUpAuthScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Confirm Password
             OutlinedTextField(
                 value = confirmPassword,
                 onValueChange = { confirmPassword = it },
@@ -219,7 +216,6 @@ fun SignUpAuthScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Terms Checkbox
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -249,7 +245,6 @@ fun SignUpAuthScreen(
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            // Create Account Submit Button
             Button(
                 onClick = {
                     if (!agreeTerms) {
@@ -260,9 +255,13 @@ fun SignUpAuthScreen(
                         errorMessage = "Passwords do not match."
                         return@Button
                     }
-                    val res = viewModel.signUp(fullName, username, email, password)
+                    val res = viewModel.signUp(fullName, username, email, phone, password)
                     if (res.isSuccess) {
-                        Toast.makeText(context, "Account created successfully!", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(
+                            context,
+                            "Verification code sent: ${viewModel.currentVerificationCode}",
+                            Toast.LENGTH_LONG
+                        ).show()
                         onSignUpSuccess()
                     } else {
                         errorMessage = res.exceptionOrNull()?.message ?: "Sign up failed"
@@ -276,12 +275,42 @@ fun SignUpAuthScreen(
                     .testTag("signup_submit_btn")
             ) {
                 Text(
-                    text = "Create Account",
+                    text = "Create Account & Verify",
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color.White
                 )
             }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                HorizontalDivider(modifier = Modifier.weight(1f), color = Color.White.copy(alpha = 0.16f))
+                Text(
+                    text = "  OR  ",
+                    fontSize = 12.sp,
+                    color = Color.White.copy(alpha = 0.5f),
+                    fontWeight = FontWeight.SemiBold
+                )
+                HorizontalDivider(modifier = Modifier.weight(1f), color = Color.White.copy(alpha = 0.16f))
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            GoogleSignInButton(
+                onAuthSuccess = { user ->
+                    errorMessage = null
+                    onGoogleAuthSuccess(user)
+                },
+                onAuthError = { msg ->
+                    errorMessage = msg
+                },
+                label = "Sign up with Google",
+                testTag = "signup_google_btn"
+            )
 
             Spacer(modifier = Modifier.height(30.dp))
         }

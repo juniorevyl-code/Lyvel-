@@ -18,14 +18,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.theme.LyvelViolet
+import com.google.firebase.auth.FirebaseUser
 
 @Composable
 fun WelcomeAuthScreen(
     onCreateAccount: () -> Unit,
     onLogin: () -> Unit,
-    onGoogleAuth: () -> Unit,
+    onGoogleAuthSuccess: (FirebaseUser) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var googleError by remember { mutableStateOf<String?>(null) }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -41,7 +44,9 @@ fun WelcomeAuthScreen(
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
         ) {
             // Logo Mark
             Box(
@@ -84,7 +89,7 @@ fun WelcomeAuthScreen(
                 textAlign = TextAlign.Center
             )
 
-            Spacer(modifier = Modifier.height(64.dp))
+            Spacer(modifier = Modifier.height(52.dp))
 
             // Create Account Button
             Button(
@@ -127,18 +132,44 @@ fun WelcomeAuthScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
-            // Google Sign In Option
-            TextButton(
-                onClick = onGoogleAuth,
-                modifier = Modifier.testTag("welcome_google_btn")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
             ) {
+                HorizontalDivider(modifier = Modifier.weight(1f), color = Color.White.copy(alpha = 0.16f))
                 Text(
-                    text = "Continue with Google",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White.copy(alpha = 0.85f)
+                    text = "  OR  ",
+                    fontSize = 12.sp,
+                    color = Color.White.copy(alpha = 0.5f),
+                    fontWeight = FontWeight.SemiBold
+                )
+                HorizontalDivider(modifier = Modifier.weight(1f), color = Color.White.copy(alpha = 0.16f))
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            // Real Google Sign-In via Credential Manager + Account Chooser
+            GoogleSignInButton(
+                onAuthSuccess = { user ->
+                    googleError = null
+                    onGoogleAuthSuccess(user)
+                },
+                onAuthError = { msg ->
+                    googleError = msg
+                },
+                label = "Continue with Google",
+                testTag = "welcome_google_btn"
+            )
+
+            if (googleError != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = googleError!!,
+                    color = MaterialTheme.colorScheme.error,
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center
                 )
             }
         }

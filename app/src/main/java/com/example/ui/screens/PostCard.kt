@@ -40,8 +40,10 @@ import coil.compose.AsyncImage
 import com.example.model.Post
 import com.example.ui.components.HeartBurstAnimation
 import com.example.ui.components.LyvelAvatar
+import com.example.ui.theme.LocalLyvelAppearance
 import com.example.ui.theme.LyvelCyan
 import com.example.ui.theme.LyvelSunsetCoral
+import com.example.ui.theme.lyvelTextBackground
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -275,24 +277,30 @@ fun PostCard(
         )
 
         // Caption with hashtags
+        val appearance = LocalLyvelAppearance.current
+        val captionColor = appearance.resolveTextColor(MaterialTheme.colorScheme.onSurface)
         val captionString = buildAnnotatedString {
-            withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)) {
+            withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = captionColor)) {
                 append("${post.authorName} ")
             }
-            withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurface)) {
+            withStyle(SpanStyle(color = captionColor)) {
                 append(post.caption)
             }
         }
 
-        Text(
-            text = captionString,
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
-            maxLines = if (isCaptionExpanded) Int.MAX_VALUE else 2,
+        Box(
             modifier = Modifier
                 .padding(horizontal = 14.dp, vertical = 2.dp)
+                .lyvelTextBackground()
                 .clickable { isCaptionExpanded = !isCaptionExpanded }
-        )
+        ) {
+            Text(
+                text = captionString,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                maxLines = if (isCaptionExpanded) Int.MAX_VALUE else 2
+            )
+        }
 
         // Comments Count Link
         if (post.commentsCount > 0) {

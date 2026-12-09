@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -40,6 +41,7 @@ fun LyvelTopAppBar(
     onLiveClick: () -> Unit,
     onCreateClick: () -> Unit,
     onNotificationsClick: () -> Unit,
+    onAppearanceClick: (() -> Unit)? = null,
     unreadNotificationsCount: Int = 0,
     modifier: Modifier = Modifier
 ) {
@@ -114,7 +116,7 @@ fun LyvelTopAppBar(
                 IconButton(
                     onClick = onCreateClick,
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(36.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                         .testTag("header_create_button")
@@ -125,6 +127,25 @@ fun LyvelTopAppBar(
                         tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(20.dp)
                     )
+                }
+
+                // Background & Text Colors Button
+                if (onAppearanceClick != null) {
+                    IconButton(
+                        onClick = onAppearanceClick,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .testTag("header_appearance_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Palette,
+                            contentDescription = "Customize Background and Text Colors",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
                 }
 
                 // Notifications Bell with Badge

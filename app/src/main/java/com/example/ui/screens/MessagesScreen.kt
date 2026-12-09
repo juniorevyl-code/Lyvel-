@@ -2,11 +2,12 @@ package com.example.ui.screens
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import coil.compose.AsyncImage
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -18,26 +19,30 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.model.ChatThread
 import com.example.model.DirectMessage
 import com.example.model.User
 import com.example.ui.components.LyvelAvatar
+import com.example.ui.theme.LocalLyvelAppearance
 import com.example.ui.theme.LyvelGreen
-import com.example.ui.theme.LyvelStoryGradient
 import com.example.ui.theme.LyvelSunsetCoral
+import com.example.ui.theme.TextBackgroundPreset
+import com.example.ui.theme.lyvelTextBackground
 import com.example.ui.viewmodel.LyvelViewModel
 
 @Composable
@@ -54,6 +59,7 @@ fun MessagesScreen(
         }
         ChatRoomView(
             thread = thread,
+            allThreads = state.chatThreads,
             currentUser = state.currentUser,
             messages = state.messagesByChatId[thread.id] ?: emptyList(),
             onBack = { viewModel.setActiveChatThread(null) },
@@ -121,10 +127,12 @@ private fun MessagesInboxView(
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 IconButton(
-                    onClick = { /* New conversation */ },
+                    onClick = {
+                        threads.firstOrNull()?.let { onSelectThread(it) }
+                    },
                     modifier = Modifier.testTag("new_message_button")
                 ) {
-                    Icon(imageVector = Icons.Default.Edit, contentDescription = "New Message")
+                    Icon(Icons.Default.Edit, contentDescription = "Open Top Chat")
                 }
             }
         }
@@ -160,7 +168,7 @@ private fun MessagesInboxView(
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = if (thread.isGroup) "Group" else thread.otherUser.username,
+                        text = if (thread.isGroup) "Broadcast" else thread.otherUser.username,
                         fontSize = 11.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -182,7 +190,7 @@ private fun MessagesInboxView(
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
                 unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                focusedBorderColor = LyvelSunsetCoral,
+                focusedBorderColor = MaterialTheme.colorScheme.primary,
                 unfocusedBorderColor = Color.Transparent
             ),
             modifier = Modifier
@@ -242,7 +250,8 @@ private fun MessagesInboxView(
                                 color = if (thread.unreadCount > 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontWeight = if (thread.unreadCount > 0) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.lyvelTextBackground(horizontalPaddingDp = 6, verticalPaddingDp = 2, cornerRadiusDp = 6)
                             )
                         }
                     }
@@ -252,7 +261,7 @@ private fun MessagesInboxView(
                             modifier = Modifier
                                 .size(20.dp)
                                 .clip(CircleShape)
-                                .background(LyvelSunsetCoral),
+                                .background(MaterialTheme.colorScheme.primary),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -273,6 +282,7 @@ private fun MessagesInboxView(
 @Composable
 private fun ChatRoomView(
     thread: ChatThread,
+    allThreads: List<ChatThread>,
     currentUser: User,
     messages: List<DirectMessage>,
     onBack: () -> Unit,
@@ -282,9 +292,30 @@ private fun ChatRoomView(
     onReport: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val globalAppearance = LocalLyvelAppearance.current
     var inputText by remember { mutableStateOf("") }
     var selectedMessageForOptions by remember { mutableStateOf<DirectMessage?>(null) }
     var showChatOptions by remember { mutableStateOf(false) }
+
+    var chatAppearance by remember(thread.id) {
+        mutableStateOf(ChatAppearanceStore.load(context, thread.id))
+    }
+
+    val mediaAttachmentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            onSendMessage("", uri.toString())
+            Toast.makeText(context, "Photo sent from phone!", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val isOwnerBroadcastGroup = thread.id == "chat_group"
+    val isOwner = currentUser.id == "user_me"
+
+    val selectedBgColor = remember(chatAppearance.bgColorId) {
+        chatColorBackgrounds.firstOrNull { it.id == chatAppearance.bgColorId }
+    }
 
     Scaffold(
         topBar = {
@@ -302,7 +333,7 @@ private fun ChatRoomView(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = if (thread.isOnline) "Active now" else "Offline",
+                                text = if (isOwnerBroadcastGroup) "Official Owner Broadcast (Private Contacts)" else if (thread.isOnline) "Active now" else "Offline",
                                 fontSize = 11.sp,
                                 color = if (thread.isOnline) LyvelGreen else MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -315,11 +346,16 @@ private fun ChatRoomView(
                     }
                 },
                 actions = {
-                    IconButton(onClick = { Toast.makeText(context, "Voice call initiated...", Toast.LENGTH_SHORT).show() }) {
-                        Icon(Icons.Default.Phone, contentDescription = "Call")
+                    IconButton(
+                        onClick = { showChatOptions = true },
+                        modifier = Modifier.testTag("chat_customize_bg_button")
+                    ) {
+                        Icon(Icons.Default.Wallpaper, contentDescription = "Change Chat Background")
                     }
-                    IconButton(onClick = { Toast.makeText(context, "Video call connected...", Toast.LENGTH_SHORT).show() }) {
-                        Icon(Icons.Default.Videocam, contentDescription = "Video Call")
+                    if (!isOwnerBroadcastGroup) {
+                        IconButton(onClick = { Toast.makeText(context, "Voice call initiated...", Toast.LENGTH_SHORT).show() }) {
+                            Icon(Icons.Default.Phone, contentDescription = "Call")
+                        }
                     }
                     IconButton(onClick = { showChatOptions = true }) {
                         Icon(Icons.Default.MoreVert, contentDescription = "Options")
@@ -335,136 +371,234 @@ private fun ChatRoomView(
                     .fillMaxWidth()
                     .navigationBarsPadding()
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    IconButton(
-                        onClick = {
-                            onSendMessage("", "https://images.unsplash.com/photo-1512453979798-5ea266f8880c?w=500&auto=format&fit=crop&q=80")
-                            Toast.makeText(context, "Sent photo", Toast.LENGTH_SHORT).show()
-                        }
-                    ) {
-                        Icon(Icons.Outlined.Image, contentDescription = "Attach Media", tint = LyvelSunsetCoral)
-                    }
-
-                    OutlinedTextField(
-                        value = inputText,
-                        onValueChange = { inputText = it },
-                        placeholder = { Text("Message...", fontSize = 14.sp) },
-                        singleLine = true,
-                        shape = CircleShape,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            focusedBorderColor = LyvelSunsetCoral,
-                            unfocusedBorderColor = Color.Transparent
-                        ),
+                if (isOwnerBroadcastGroup && !isOwner) {
+                    Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .testTag("chat_input_field")
-                    )
-
-                    IconButton(
-                        onClick = {
-                            if (inputText.isNotBlank()) {
-                                onSendMessage(inputText, null)
-                                inputText = ""
-                            }
-                        },
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(LyvelSunsetCoral)
-                            .testTag("chat_send_button")
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Send,
-                            contentDescription = "Send",
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
+                        Text(
+                            text = "🔒 Owner Broadcast Only. Engage by liking & commenting under permission.",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
                         )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        IconButton(
+                            onClick = {
+                                mediaAttachmentLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }
+                        ) {
+                            Icon(Icons.Outlined.Image, contentDescription = "Attach Photo", tint = MaterialTheme.colorScheme.primary)
+                        }
+
+                        OutlinedTextField(
+                            value = inputText,
+                            onValueChange = { inputText = it },
+                            placeholder = { Text(if (isOwnerBroadcastGroup) "Broadcast announcement..." else "Message...", fontSize = 14.sp) },
+                            singleLine = true,
+                            shape = CircleShape,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                unfocusedBorderColor = Color.Transparent
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("chat_input_field")
+                        )
+
+                        IconButton(
+                            onClick = {
+                                if (inputText.isNotBlank()) {
+                                    onSendMessage(inputText, null)
+                                    inputText = ""
+                                }
+                            },
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                                .testTag("chat_send_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                contentDescription = "Send",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
         }
     ) { padding ->
-        LazyColumn(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(vertical = 12.dp)
+                .then(
+                    if (chatAppearance.bgMode == ChatBgMode.COLOR && selectedBgColor != null) {
+                        Modifier.background(selectedBgColor.color)
+                    } else {
+                        Modifier.background(MaterialTheme.colorScheme.background)
+                    }
+                )
         ) {
-            items(messages, key = { it.id }) { msg ->
-                val isMe = msg.senderId == currentUser.id
-                Column(
+            // Custom photo or Natural Resources wallpaper layer
+            if ((chatAppearance.bgMode == ChatBgMode.NATURE || chatAppearance.bgMode == ChatBgMode.CUSTOM_PHOTO) &&
+                chatAppearance.bgImageUri.isNotBlank()
+            ) {
+                AsyncImage(
+                    model = chatAppearance.bgImageUri,
+                    contentDescription = "Chat Background Wallpaper",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { selectedMessageForOptions = msg },
-                    horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
-                ) {
-                    // Bubble
-                    Box(
-                        modifier = Modifier
-                            .widthIn(max = 280.dp)
-                            .clip(
-                                RoundedCornerShape(
-                                    topStart = 16.dp,
-                                    topEnd = 16.dp,
-                                    bottomStart = if (isMe) 16.dp else 4.dp,
-                                    bottomEnd = if (isMe) 4.dp else 16.dp
-                                )
-                            )
-                            .then(
-                                if (isMe) {
-                                    Modifier.background(LyvelStoryGradient)
-                                } else {
-                                    Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
-                                }
-                            )
-                            .padding(horizontal = 14.dp, vertical = 9.dp)
-                    ) {
-                        Column {
-                            if (msg.mediaUrl != null) {
-                                AsyncImage(
-                                    model = msg.mediaUrl,
-                                    contentDescription = "Message media",
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(160.dp)
-                                        .clip(RoundedCornerShape(8.dp))
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = chatAppearance.overlayDim))
+                )
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(vertical = 12.dp)
+            ) {
+                if (isOwnerBroadcastGroup) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(
+                                    text = "📢 Official Owner Broadcast Channel",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = LyvelSunsetCoral
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
-                            }
-                            if (msg.text.isNotBlank()) {
                                 Text(
-                                    text = msg.text,
-                                    color = if (isMe) Color.White else MaterialTheme.colorScheme.onSurface,
-                                    fontSize = 14.sp
+                                    text = "Member contacts are strictly isolated for privacy. Only the developer/owner can broadcast announcements. You can engage via likes and comments.",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
                     }
+                }
 
-                    // Reaction Emoji badge under bubble
-                    if (msg.reactionEmoji != null) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier
-                                .offset(y = (-8).dp)
-                                .border(1.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                items(messages, key = { it.id }) { msg ->
+                    val isMe = msg.senderId == currentUser.id
+                    val effectiveTextBgPreset = if (chatAppearance.incomingTextBgPreset != TextBackgroundPreset.NONE) {
+                        chatAppearance.incomingTextBgPreset
+                    } else {
+                        globalAppearance.textBackgroundPreset
+                    }
+                    val incomingBubbleColor = if (effectiveTextBgPreset != TextBackgroundPreset.NONE) {
+                        effectiveTextBgPreset.baseColor.copy(alpha = 0.88f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f)
+                    }
+                    val incomingTextColor = if (effectiveTextBgPreset != TextBackgroundPreset.NONE) {
+                        effectiveTextBgPreset.forcedTextColor ?: MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = if (isMe) Arrangement.End else Arrangement.Start,
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        if (!isMe && isOwnerBroadcastGroup) {
+                            LyvelAvatar(avatarUrl = currentUser.avatarUrl, size = 26.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+
+                        Column(
+                            horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
                         ) {
-                            Text(
-                                text = msg.reactionEmoji,
-                                fontSize = 13.sp,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .widthIn(max = 280.dp)
+                                    .clip(
+                                        RoundedCornerShape(
+                                            topStart = 16.dp,
+                                            topEnd = 16.dp,
+                                            bottomStart = if (isMe) 16.dp else 4.dp,
+                                            bottomEnd = if (isMe) 4.dp else 16.dp
+                                        )
+                                    )
+                                    .then(
+                                        if (isMe) {
+                                            Modifier.background(chatBubbleThemes[chatAppearance.themeIndex].second)
+                                        } else {
+                                            Modifier.background(incomingBubbleColor)
+                                        }
+                                    )
+                                    .clickable { selectedMessageForOptions = msg }
+                                    .padding(horizontal = 14.dp, vertical = 9.dp)
+                            ) {
+                                Column {
+                                    if (msg.mediaUrl != null) {
+                                        AsyncImage(
+                                            model = msg.mediaUrl,
+                                            contentDescription = "Message media",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(160.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                        )
+                                        if (msg.text.isNotBlank()) {
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                        }
+                                    }
+                                    if (msg.text.isNotBlank()) {
+                                        Text(
+                                            text = msg.text,
+                                            color = if (isMe) Color.White else incomingTextColor,
+                                            fontSize = 14.sp
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (msg.reactionEmoji != null) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier
+                                        .offset(y = (-8).dp)
+                                        .border(1.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                                ) {
+                                    Text(
+                                        text = msg.reactionEmoji,
+                                        fontSize = 13.sp,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -479,7 +613,8 @@ private fun ChatRoomView(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
+                        .padding(16.dp)
+                        .navigationBarsPadding(),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
@@ -508,7 +643,7 @@ private fun ChatRoomView(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    if (targetMsg.senderId == currentUser.id) {
+                    if (targetMsg.senderId == currentUser.id || isOwner) {
                         Button(
                             onClick = {
                                 onDelete(targetMsg.id)
@@ -525,28 +660,26 @@ private fun ChatRoomView(
             }
         }
 
-        // Chat Options Sheet
+        // Chat Background & Theme Customization Sheet
         if (showChatOptions) {
-            ModalBottomSheet(onDismissRequest = { showChatOptions = false }) {
-                Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
-                    Text("Chat Details", fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.padding(bottom = 8.dp))
-                    ListItem(
-                        headlineContent = { Text("Report User / Chat") },
-                        modifier = Modifier.clickable {
-                            showChatOptions = false
-                            onReport("Reported abusive behavior in chat")
-                            Toast.makeText(context, "Chat reported to moderation team", Toast.LENGTH_SHORT).show()
-                        }
-                    )
-                    ListItem(
-                        headlineContent = { Text("Block @${thread.otherUser.username}", color = MaterialTheme.colorScheme.error) },
-                        modifier = Modifier.clickable {
-                            showChatOptions = false
-                            Toast.makeText(context, "Blocked @${thread.otherUser.username}", Toast.LENGTH_SHORT).show()
-                        }
-                    )
-                }
-            }
+            ChatCustomizationSheet(
+                chatId = thread.id,
+                currentSettings = chatAppearance,
+                onUpdateSettings = { updated ->
+                    chatAppearance = updated
+                    ChatAppearanceStore.save(context, thread.id, updated)
+                },
+                onApplyToAllChats = { updated ->
+                    allThreads.forEach { t ->
+                        ChatAppearanceStore.save(context, t.id, updated)
+                    }
+                },
+                onReportChat = {
+                    onReport("Reported content")
+                    Toast.makeText(context, "Report submitted", Toast.LENGTH_SHORT).show()
+                },
+                onDismiss = { showChatOptions = false }
+            )
         }
     }
 }

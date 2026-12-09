@@ -39,8 +39,10 @@ import coil.compose.AsyncImage
 import com.example.model.Reel
 import com.example.ui.components.HeartBurstAnimation
 import com.example.ui.components.LyvelAvatar
+import com.example.ui.theme.LocalLyvelAppearance
 import com.example.ui.theme.LyvelCyan
 import com.example.ui.theme.LyvelSunsetCoral
+import com.example.ui.theme.lyvelTextBackground
 import com.example.ui.viewmodel.LyvelViewModel
 
 @Composable
@@ -56,7 +58,7 @@ fun ReelsScreen(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
-            .testTag("reels_screen")
+            .testTag("short_videos_screen")
     ) {
         VerticalPager(
             state = pagerState,
@@ -157,7 +159,7 @@ private fun ReelItemPage(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "Reels",
+                text = "Short Videos",
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Black,
                 color = Color.White
@@ -394,13 +396,16 @@ private fun ReelItemPage(
             Spacer(modifier = Modifier.height(6.dp))
 
             // Caption
+            val appearance = LocalLyvelAppearance.current
             Text(
                 text = reel.description,
                 fontSize = 13.sp,
-                color = Color.White,
+                color = appearance.resolveTextColor(Color.White),
                 lineHeight = 17.sp,
                 maxLines = if (isExpanded) Int.MAX_VALUE else 2,
-                modifier = Modifier.clickable { isExpanded = !isExpanded }
+                modifier = Modifier
+                    .lyvelTextBackground()
+                    .clickable { isExpanded = !isExpanded }
             )
 
             Spacer(modifier = Modifier.height(8.dp))

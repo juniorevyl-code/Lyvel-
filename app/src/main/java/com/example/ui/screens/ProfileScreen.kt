@@ -2,6 +2,9 @@ package com.example.ui.screens
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -36,8 +39,11 @@ import com.example.model.Post
 import com.example.model.StoryHighlight
 import com.example.model.User
 import com.example.ui.components.LyvelAvatar
+import com.example.ui.theme.AppearanceCustomizationSheet
+import com.example.ui.theme.LocalLyvelAppearance
 import com.example.ui.theme.LyvelCyan
 import com.example.ui.theme.LyvelSunsetCoral
+import com.example.ui.theme.lyvelTextBackground
 import com.example.ui.viewmodel.LyvelViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -56,6 +62,7 @@ fun ProfileScreen(
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var showEditProfileSheet by remember { mutableStateOf(false) }
+    var showAppearanceSheet by remember { mutableStateOf(false) }
 
     if (isViewingOther) {
         BackHandler {
@@ -112,7 +119,12 @@ fun ProfileScreen(
 
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (!isViewingOther) {
-                    // Admin Studio Quick Access
+                    IconButton(
+                        onClick = { showAppearanceSheet = true },
+                        modifier = Modifier.testTag("profile_appearance_button")
+                    ) {
+                        Icon(Icons.Default.Palette, contentDescription = "Background & Text Colors", tint = MaterialTheme.colorScheme.primary)
+                    }
                     IconButton(
                         onClick = onAdminClick,
                         modifier = Modifier.testTag("profile_admin_button")
@@ -148,7 +160,6 @@ fun ProfileScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp)
                 ) {
-                    // Avatar & Stats Row
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -175,17 +186,20 @@ fun ProfileScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    // Bio details
                     Text(
                         text = targetUser.fullName,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp
                     )
+                    val appearance = LocalLyvelAppearance.current
                     Text(
                         text = targetUser.bio,
                         fontSize = 13.sp,
                         lineHeight = 17.sp,
-                        modifier = Modifier.padding(top = 2.dp)
+                        color = appearance.resolveTextColor(MaterialTheme.colorScheme.onBackground),
+                        modifier = Modifier
+                            .padding(top = 4.dp)
+                            .lyvelTextBackground()
                     )
                     if (targetUser.website.isNotBlank()) {
                         Text(
@@ -203,7 +217,6 @@ fun ProfileScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // Action Buttons (Edit Profile vs Follow / Message)
                     if (!isViewingOther) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -255,7 +268,6 @@ fun ProfileScreen(
                             }
                             Button(
                                 onClick = {
-                                    // Open DM
                                     val thread = state.chatThreads.firstOrNull { it.otherUser.id == targetUser.id }
                                     if (thread != null) {
                                         viewModel.setActiveChatThread(thread)
@@ -276,7 +288,6 @@ fun ProfileScreen(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    // Highlights Tray
                     if (targetUser.highlights.isNotEmpty()) {
                         Text(
                             text = "Story Highlights",
@@ -318,7 +329,6 @@ fun ProfileScreen(
                         Spacer(modifier = Modifier.height(10.dp))
                     }
 
-                    // Content Tabs (Posts / Reels / Tagged)
                     TabRow(
                         selectedTabIndex = selectedTab,
                         containerColor = MaterialTheme.colorScheme.background,
@@ -332,7 +342,7 @@ fun ProfileScreen(
                         Tab(
                             selected = selectedTab == 1,
                             onClick = { selectedTab = 1 },
-                            icon = { Icon(Icons.Outlined.PlayCircle, contentDescription = "Reels") }
+                            icon = { Icon(Icons.Outlined.PlayCircle, contentDescription = "Short Videos") }
                         )
                         Tab(
                             selected = selectedTab == 2,
@@ -347,7 +357,6 @@ fun ProfileScreen(
             item {
                 when (selectedTab) {
                     0 -> {
-                        // Posts Grid
                         if (userPosts.isEmpty()) {
                             Box(
                                 modifier = Modifier
@@ -388,7 +397,6 @@ fun ProfileScreen(
                         }
                     }
                     1 -> {
-                        // Reels Grid
                         if (userReels.isEmpty()) {
                             Box(
                                 modifier = Modifier
@@ -396,7 +404,7 @@ fun ProfileScreen(
                                     .padding(vertical = 40.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("No reels published yet", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("No short videos published yet", color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         } else {
                             Column {
@@ -411,7 +419,7 @@ fun ProfileScreen(
                                             ) {
                                                 AsyncImage(
                                                     model = reel.videoThumbnailUrl,
-                                                    contentDescription = "Reel video",
+                                                    contentDescription = "Short video",
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier.fillMaxSize()
                                                 )
@@ -437,7 +445,6 @@ fun ProfileScreen(
                         }
                     }
                     2 -> {
-                        // Tagged / Saved
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -451,7 +458,6 @@ fun ProfileScreen(
             }
         }
 
-        // Edit Profile Bottom Sheet
         if (showEditProfileSheet) {
             EditProfileSheet(
                 user = state.currentUser,
@@ -461,6 +467,12 @@ fun ProfileScreen(
                     showEditProfileSheet = false
                     Toast.makeText(context, "Profile updated successfully!", Toast.LENGTH_SHORT).show()
                 }
+            )
+        }
+
+        if (showAppearanceSheet) {
+            AppearanceCustomizationSheet(
+                onDismiss = { showAppearanceSheet = false }
             )
         }
     }
@@ -481,10 +493,20 @@ private fun EditProfileSheet(
     onDismiss: () -> Unit,
     onSave: (fullName: String, bio: String, website: String, avatarUrl: String) -> Unit
 ) {
+    val context = LocalContext.current
     var name by remember { mutableStateOf(user.fullName) }
     var bio by remember { mutableStateOf(user.bio) }
     var website by remember { mutableStateOf(user.website) }
     var avatarUrl by remember { mutableStateOf(user.avatarUrl) }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            avatarUrl = uri.toString()
+            Toast.makeText(context, "New profile picture selected from phone!", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -492,15 +514,41 @@ private fun EditProfileSheet(
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 10.dp)
                 .navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text("Edit Profile", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+
+            // Current Avatar Preview
+            AsyncImage(
+                model = avatarUrl,
+                contentDescription = "Profile Picture",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(80.dp)
+                    .clip(CircleShape)
+            )
+
+            OutlinedButton(
+                onClick = {
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                shape = RoundedCornerShape(20.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = LyvelSunsetCoral)
+            ) {
+                Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Change Profile Picture from Phone", fontSize = 12.sp)
+            }
 
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
                 label = { Text("Full Name") },
                 singleLine = true,
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth().testTag("edit_name_field")
             )
 
@@ -509,6 +557,7 @@ private fun EditProfileSheet(
                 onValueChange = { bio = it },
                 label = { Text("Bio") },
                 maxLines = 3,
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth().testTag("edit_bio_field")
             )
 
@@ -517,20 +566,14 @@ private fun EditProfileSheet(
                 onValueChange = { website = it },
                 label = { Text("Website Link") },
                 singleLine = true,
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth().testTag("edit_website_field")
-            )
-
-            OutlinedTextField(
-                value = avatarUrl,
-                onValueChange = { avatarUrl = it },
-                label = { Text("Avatar Photo URL") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
             )
 
             Button(
                 onClick = { onSave(name, bio, website, avatarUrl) },
                 colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
+                shape = RoundedCornerShape(28.dp),
                 modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_profile_button")
             ) {
                 Text("Save Changes", fontWeight = FontWeight.Bold, color = Color.White)

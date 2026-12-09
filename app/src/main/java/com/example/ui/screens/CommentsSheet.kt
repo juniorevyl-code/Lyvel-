@@ -25,7 +25,9 @@ import com.example.model.Comment
 import com.example.model.Post
 import com.example.model.User
 import com.example.ui.components.LyvelAvatar
+import com.example.ui.theme.LocalLyvelAppearance
 import com.example.ui.theme.LyvelSunsetCoral
+import com.example.ui.theme.lyvelTextBackground
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -249,11 +251,14 @@ private fun CommentRow(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     }
+                    val appearance = LocalLyvelAppearance.current
                     Text(
                         text = comment.text,
                         fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(top = 2.dp)
+                        color = appearance.resolveTextColor(MaterialTheme.colorScheme.onSurface),
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .lyvelTextBackground(horizontalPaddingDp = 8, verticalPaddingDp = 4, cornerRadiusDp = 8)
                     )
                     Row(
                         modifier = Modifier.padding(top = 4.dp),
@@ -315,10 +320,14 @@ private fun CommentRow(
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
+                            val replyAppearance = LocalLyvelAppearance.current
                             Text(
                                 text = reply.text,
                                 fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = replyAppearance.resolveTextColor(MaterialTheme.colorScheme.onSurface),
+                                modifier = Modifier
+                                    .padding(top = 2.dp)
+                                    .lyvelTextBackground(horizontalPaddingDp = 8, verticalPaddingDp = 4, cornerRadiusDp = 8)
                             )
                         }
                     }

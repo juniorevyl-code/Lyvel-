@@ -53,6 +53,14 @@ class LyvelViewModel(
     fun updateProfile(fullName: String, bio: String, website: String, avatarUrl: String) =
         repository.updateProfile(fullName, bio, website, avatarUrl)
 
+    fun syncAuthenticatedUser(
+        fullName: String,
+        username: String,
+        avatarUrl: String,
+        bio: String,
+        country: String
+    ) = repository.syncAuthenticatedUser(fullName, username, avatarUrl, bio, country)
+
     // Admin Dashboard
     fun resolveReport(reportId: String) = repository.resolveReport(reportId)
     fun dismissReport(reportId: String) = repository.dismissReport(reportId)

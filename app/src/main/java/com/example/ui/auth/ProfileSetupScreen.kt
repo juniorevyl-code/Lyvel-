@@ -1,6 +1,9 @@
 package com.example.ui.auth
 
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -10,6 +13,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -40,11 +45,45 @@ fun ProfileSetupScreen(
         "https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=400&auto=format&fit=crop&q=80",
         "https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=400&auto=format&fit=crop&q=80"
     )
-    var selectedAvatar by remember { mutableStateOf(avatarPresets[0]) }
+    val initialAvatar = viewModel.activeAvatarUrl.ifBlank { avatarPresets[0] }
+    var selectedAvatar by remember(initialAvatar) { mutableStateOf(initialAvatar) }
     var bio by remember { mutableStateOf("") }
-    var location by remember { mutableStateOf("London, UK") }
+    
+    val countries = listOf(
+        "Afghanistan", "Albania", "Algeria", "Andorra", "Angola", "Argentina", "Armenia", "Australia", "Austria", "Azerbaijan",
+        "Bahamas", "Bahrain", "Bangladesh", "Barbados", "Belarus", "Belgium", "Belize", "Benin", "Bhutan", "Bolivia",
+        "Bosnia and Herzegovina", "Botswana", "Brazil", "Brunei", "Bulgaria", "Burkina Faso", "Burundi", "Cambodia", "Cameroon", "Canada",
+        "Cape Verde", "Central African Republic", "Chad", "Chile", "China", "Colombia", "Comoros", "Congo", "Costa Rica", "Croatia",
+        "Cuba", "Cyprus", "Czech Republic", "Denmark", "Djibouti", "Dominica", "Dominican Republic", "Ecuador", "Egypt", "El Salvador",
+        "Equatorial Guinea", "Eritrea", "Estonia", "Eswatini", "Ethiopia", "Fiji", "Finland", "France", "Gabon", "Gambia",
+        "Georgia", "Germany", "Ghana", "Greece", "Grenada", "Guatemala", "Guinea", "Guinea-Bissau", "Guyana", "Haiti",
+        "Honduras", "Hungary", "Iceland", "India", "Indonesia", "Iran", "Iraq", "Ireland", "Israel", "Italy",
+        "Jamaica", "Japan", "Jordan", "Kazakhstan", "Kenya", "Kiribati", "Kuwait", "Kyrgyzstan", "Laos", "Latvia",
+        "Lebanon", "Lesotho", "Liberia", "Libya", "Liechtenstein", "Lithuania", "Luxembourg", "Madagascar", "Malawi", "Malaysia",
+        "Maldives", "Mali", "Malta", "Mauritania", "Mauritius", "Mexico", "Micronesia", "Moldova", "Monaco", "Mongolia",
+        "Montenegro", "Morocco", "Mozambique", "Myanmar", "Namibia", "Nauru", "Nepal", "Netherlands", "New Zealand", "Nicaragua",
+        "Niger", "Nigeria", "North Korea", "North Macedonia", "Norway", "Oman", "Pakistan", "Palau", "Panama", "Papua New Guinea",
+        "Paraguay", "Peru", "Philippines", "Poland", "Portugal", "Qatar", "Romania", "Russia", "Rwanda", "Saint Kitts and Nevis",
+        "Saint Lucia", "Saint Vincent and the Grenadines", "Samoa", "San Marino", "Sao Tome and Principe", "Saudi Arabia", "Senegal", "Serbia", "Seychelles", "Sierra Leone",
+        "Singapore", "Slovakia", "Slovenia", "Solomon Islands", "Somalia", "South Africa", "South Korea", "South Sudan", "Spain", "Sri Lanka",
+        "Sudan", "Suriname", "Sweden", "Switzerland", "Syria", "Taiwan", "Tajikistan", "Tanzania", "Thailand", "Timor-Leste",
+        "Togo", "Tonga", "Trinidad and Tobago", "Tunisia", "Turkey", "Turkmenistan", "Tuvalu", "Uganda", "Ukraine", "United Arab Emirates",
+        "United Kingdom", "United States", "Uruguay", "Uzbekistan", "Vanuatu", "Vatican City", "Venezuela", "Vietnam", "Yemen", "Zambia", "Zimbabwe"
+    )
+    var selectedCountry by remember { mutableStateOf("United States") }
+    var expandedCountry by remember { mutableStateOf(false) }
+
     val interests = listOf("Photography", "Fashion", "Tech & AI", "Music", "Travel", "Cuisine", "Gaming", "Art")
     val selectedInterests = remember { mutableStateOf(setOf<String>()) }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            selectedAvatar = uri.toString()
+            Toast.makeText(context, "Profile picture updated!", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     Box(
         modifier = modifier
@@ -67,7 +106,7 @@ fun ProfileSetupScreen(
             Spacer(modifier = Modifier.height(20.dp))
 
             Text(
-                text = "Set Up Your Profile",
+                text = if (viewModel.activeFullName.isNotBlank()) "Welcome, ${viewModel.activeFullName}" else "Set Up Your Profile",
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color.White
@@ -76,14 +115,18 @@ fun ProfileSetupScreen(
             Spacer(modifier = Modifier.height(6.dp))
 
             Text(
-                text = "Personalize your LYVEL presence",
+                text = if (viewModel.activeEmail.isNotBlank()) {
+                    "Signed in as ${viewModel.activeEmail}"
+                } else {
+                    "Personalize your LYVEL presence"
+                },
                 fontSize = 13.sp,
                 color = Color.White.copy(alpha = 0.7f)
             )
 
             Spacer(modifier = Modifier.height(28.dp))
 
-            // Avatar Picker
+            // Avatar Preview
             AsyncImage(
                 model = selectedAvatar,
                 contentDescription = "Avatar",
@@ -95,7 +138,20 @@ fun ProfileSetupScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            Text(text = "Choose Profile Photo", fontSize = 12.sp, color = Color.White.copy(alpha = 0.8f))
+            OutlinedButton(
+                onClick = {
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                shape = RoundedCornerShape(20.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = LyvelSunsetCoral)
+            ) {
+                Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Upload Photo from Phone", fontSize = 12.sp)
+            }
+
             Spacer(modifier = Modifier.height(8.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(avatarPresets) { url ->
@@ -104,14 +160,49 @@ fun ProfileSetupScreen(
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(50.dp)
+                            .size(44.dp)
                             .clip(CircleShape)
                             .clickable { selectedAvatar = url }
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(20.dp))
+
+            // Country Selector Dropdown
+            ExposedDropdownMenuBox(
+                expanded = expandedCountry,
+                onExpandedChange = { expandedCountry = !expandedCountry },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedTextField(
+                    value = selectedCountry,
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text("Country") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expandedCountry) },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = textFieldColors(),
+                    modifier = Modifier.fillMaxWidth().menuAnchor()
+                )
+
+                ExposedDropdownMenu(
+                    expanded = expandedCountry,
+                    onDismissRequest = { expandedCountry = false }
+                ) {
+                    countries.forEach { country ->
+                        DropdownMenuItem(
+                            text = { Text(country) },
+                            onClick = {
+                                selectedCountry = country
+                                expandedCountry = false
+                            }
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
 
             OutlinedTextField(
                 value = bio,
@@ -123,21 +214,8 @@ fun ProfileSetupScreen(
                 modifier = Modifier.fillMaxWidth().testTag("setup_bio_input")
             )
 
-            Spacer(modifier = Modifier.height(14.dp))
-
-            OutlinedTextField(
-                value = location,
-                onValueChange = { location = it },
-                label = { Text("Location") },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                colors = textFieldColors(),
-                modifier = Modifier.fillMaxWidth()
-            )
-
             Spacer(modifier = Modifier.height(20.dp))
 
-            // Interests Selection
             Text(
                 text = "Select Your Interests",
                 fontSize = 14.sp,
@@ -147,7 +225,6 @@ fun ProfileSetupScreen(
             )
             Spacer(modifier = Modifier.height(8.dp))
 
-            // FlowRow equivalent or LazyRow / wrapping
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 interests.chunked(3).forEach { rowItems ->
                     Row(
@@ -177,8 +254,8 @@ fun ProfileSetupScreen(
 
             Button(
                 onClick = {
-                    Toast.makeText(context, "Profile setup complete!", Toast.LENGTH_SHORT).show()
-                    viewModel.completeProfileSetup()
+                    Toast.makeText(context, "Welcome to Lyvel from $selectedCountry!", Toast.LENGTH_SHORT).show()
+                    viewModel.completeProfileSetup(selectedCountry, selectedAvatar, bio)
                     onCompleteSetup()
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),

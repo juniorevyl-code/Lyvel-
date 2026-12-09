@@ -22,6 +22,7 @@ fun HomeScreen(
     onNavigateToLive: () -> Unit,
     onCreatePostClick: () -> Unit,
     onNotificationsClick: () -> Unit,
+    onAppearanceClick: () -> Unit = {},
     onUserClick: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -40,6 +41,7 @@ fun HomeScreen(
                 onLiveClick = onNavigateToLive,
                 onCreateClick = onCreatePostClick,
                 onNotificationsClick = onNotificationsClick,
+                onAppearanceClick = onAppearanceClick,
                 unreadNotificationsCount = unreadNotifs
             )
 

@@ -32,7 +32,10 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.model.Story
 import com.example.ui.components.LyvelAvatar
+import com.example.ui.theme.LocalLyvelAppearance
 import com.example.ui.theme.LyvelSunsetCoral
+import com.example.ui.theme.TextBackgroundPreset
+import com.example.ui.theme.lyvelTextBackground
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -234,18 +237,24 @@ fun StoryViewerModal(
                 .align(Alignment.BottomStart)
                 .padding(horizontal = 16.dp, vertical = 84.dp)
         ) {
+            val appearance = LocalLyvelAppearance.current
             // Stickers
             story.stickers.forEach { sticker ->
+                val stickerBg = if (appearance.textBackgroundPreset != TextBackgroundPreset.NONE) {
+                    appearance.resolvedTextBackgroundColor
+                } else {
+                    Color.Black.copy(alpha = 0.6f)
+                }
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = Color.Black.copy(alpha = 0.6f),
+                    color = stickerBg,
                     modifier = Modifier.padding(bottom = 6.dp)
                 ) {
                     Text(
                         text = sticker,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
+                        color = appearance.resolveTextColor(Color.White),
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
@@ -256,8 +265,10 @@ fun StoryViewerModal(
                     text = story.caption,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
-                    color = Color.White,
-                    modifier = Modifier.padding(top = 4.dp)
+                    color = appearance.resolveTextColor(Color.White),
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .lyvelTextBackground()
                 )
             }
         }

@@ -423,6 +423,33 @@ class LyvelSocialRepository {
         }
     }
 
+    fun syncAuthenticatedUser(
+        fullName: String,
+        username: String,
+        avatarUrl: String,
+        bio: String,
+        country: String
+    ) {
+        if (fullName.isBlank() && username.isBlank() && avatarUrl.isBlank()) return
+        _state.update { current ->
+            val currentBio = if (bio.isNotBlank()) {
+                if (country.isNotBlank()) "$bio\n📍 $country" else bio
+            } else if (country.isNotBlank()) {
+                "📍 $country • On Lyvel"
+            } else {
+                current.currentUser.bio
+            }
+            current.copy(
+                currentUser = current.currentUser.copy(
+                    fullName = fullName.ifBlank { current.currentUser.fullName },
+                    username = username.ifBlank { current.currentUser.username },
+                    avatarUrl = avatarUrl.ifBlank { current.currentUser.avatarUrl },
+                    bio = currentBio
+                )
+            )
+        }
+    }
+
     // --- Admin Dashboard Operations ---
 
     fun resolveReport(reportId: String) {
