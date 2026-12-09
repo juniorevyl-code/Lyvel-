@@ -2,12 +2,10 @@ package com.example.ui.auth
 
 import android.app.Application
 import android.content.Context
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
-import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
 
 class AuthViewModel @JvmOverloads constructor(
     application: Application
@@ -30,15 +28,6 @@ class AuthViewModel @JvmOverloads constructor(
     fun getAuthenticatedProfile(): AuthenticatedProfile = repository.getAuthenticatedProfile()
 
     fun navigateTo(screen: AuthScreenState) = repository.navigateTo(screen)
-
-    fun handleGoogleSignIn(user: FirebaseUser): AuthScreenState {
-        return repository.handleGoogleSignIn(
-            uid = user.uid,
-            displayName = user.displayName,
-            email = user.email,
-            photoUrl = user.photoUrl?.toString()
-        )
-    }
 
     fun startVerificationFor(target: String, isEmail: Boolean) =
         repository.startVerificationFor(target, isEmail)
@@ -73,13 +62,8 @@ class AuthViewModel @JvmOverloads constructor(
         repository.completeProfileSetup(country, avatarUrl, bio)
     }
 
-    fun logout(context: Context? = null) {
-        if (context != null) {
-            val credentialManager = CredentialManager.create(context)
-            viewModelScope.launch {
-                clearGoogleCredentialAndSignOut(credentialManager)
-            }
-        }
+    fun logout(@Suppress("UNUSED_PARAMETER") context: Context? = null) {
+        runCatching { Firebase.auth.signOut() }
         repository.logout()
     }
 }

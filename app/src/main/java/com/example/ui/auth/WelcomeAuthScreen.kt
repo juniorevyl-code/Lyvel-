@@ -18,16 +18,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.theme.LyvelViolet
-import com.google.firebase.auth.FirebaseUser
 
 @Composable
 fun WelcomeAuthScreen(
     onCreateAccount: () -> Unit,
     onLogin: () -> Unit,
-    onGoogleAuthSuccess: (FirebaseUser) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var googleError by remember { mutableStateOf<String?>(null) }
 
     Box(
         modifier = modifier
@@ -129,47 +126,6 @@ fun WelcomeAuthScreen(
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color.White
-                )
-            }
-
-            Spacer(modifier = Modifier.height(18.dp))
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                HorizontalDivider(modifier = Modifier.weight(1f), color = Color.White.copy(alpha = 0.16f))
-                Text(
-                    text = "  OR  ",
-                    fontSize = 12.sp,
-                    color = Color.White.copy(alpha = 0.5f),
-                    fontWeight = FontWeight.SemiBold
-                )
-                HorizontalDivider(modifier = Modifier.weight(1f), color = Color.White.copy(alpha = 0.16f))
-            }
-
-            Spacer(modifier = Modifier.height(18.dp))
-
-            // Real Google Sign-In via Credential Manager + Account Chooser
-            GoogleSignInButton(
-                onAuthSuccess = { user ->
-                    googleError = null
-                    onGoogleAuthSuccess(user)
-                },
-                onAuthError = { msg ->
-                    googleError = msg
-                },
-                label = "Continue with Google",
-                testTag = "welcome_google_btn"
-            )
-
-            if (googleError != null) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = googleError!!,
-                    color = MaterialTheme.colorScheme.error,
-                    fontSize = 12.sp,
-                    textAlign = TextAlign.Center
                 )
             }
         }

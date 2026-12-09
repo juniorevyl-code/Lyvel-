@@ -49,17 +49,12 @@ class AuthRepository(context: Context? = null) {
     private var memHasCompletedProfile: Boolean = prefs?.getBoolean("has_completed_profile", true) ?: true
     private var memVerificationCode: String = prefs?.getString("active_verification_code", "123456") ?: "123456"
 
-    private var memActiveGoogleUid: String = prefs?.getString("active_google_uid", "") ?: ""
     private var memActiveFullName: String = prefs?.getString("user_fullname", "") ?: ""
     private var memActiveUsername: String = prefs?.getString("user_username", "") ?: ""
     private var memActiveEmail: String = prefs?.getString("user_email", "") ?: ""
     private var memActiveAvatarUrl: String = prefs?.getString("user_avatar", "") ?: ""
     private var memActiveBio: String = prefs?.getString("user_bio", "") ?: ""
     private var memActiveCountry: String = prefs?.getString("user_country", "") ?: ""
-    private val memCompletedGoogleUids = mutableSetOf<String>()
-    private val memGoogleAvatars = mutableMapOf<String, String>()
-    private val memGoogleBios = mutableMapOf<String, String>()
-    private val memGoogleCountries = mutableMapOf<String, String>()
 
     val isEmailVerified: Boolean get() = memEmailVerified
     val isPhoneVerified: Boolean get() = memPhoneVerified
@@ -73,7 +68,7 @@ class AuthRepository(context: Context? = null) {
     val activeUsername: String get() = memActiveUsername.ifBlank { memUsername }
     val activeEmail: String get() = memActiveEmail.ifBlank { memEmail }
     val activeAvatarUrl: String get() = memActiveAvatarUrl
-    val activeUserKey: String get() = memActiveGoogleUid.ifBlank { memActiveUsername.ifBlank { "default" } }
+    val activeUserKey: String get() = memActiveUsername.ifBlank { "default" }
 
     fun getAuthenticatedProfile(): AuthenticatedProfile = AuthenticatedProfile(
         key = activeUserKey,
@@ -110,66 +105,6 @@ class AuthRepository(context: Context? = null) {
         _authState.update { screen }
     }
 
-    fun handleGoogleSignIn(
-        uid: String,
-        displayName: String?,
-        email: String?,
-        photoUrl: String?
-    ): AuthScreenState {
-        val resolvedName = displayName?.takeIf { it.isNotBlank() }
-            ?: email?.substringBefore("@")?.replaceFirstChar { it.uppercase() }
-            ?: "Lyvel User"
-        val rawHandle = (email?.substringBefore("@") ?: resolvedName)
-            .lowercase()
-            .replace(Regex("[^a-z0-9_.]"), "_")
-            .take(24)
-            .ifBlank { "lyvel_user" }
-
-        val existingCompletedForUid = (prefs?.getBoolean("google_profile_completed_$uid", false) ?: false) ||
-            memCompletedGoogleUids.contains(uid)
-        val savedAvatarForUid = prefs?.getString("google_avatar_$uid", "")?.ifBlank { memGoogleAvatars[uid].orEmpty() }
-            ?: memGoogleAvatars[uid].orEmpty()
-        val savedBioForUid = prefs?.getString("google_bio_$uid", "")?.ifBlank { memGoogleBios[uid].orEmpty() }
-            ?: memGoogleBios[uid].orEmpty()
-        val savedCountryForUid = prefs?.getString("google_country_$uid", "")?.ifBlank { memGoogleCountries[uid].orEmpty() }
-            ?: memGoogleCountries[uid].orEmpty()
-
-        val resolvedAvatar = savedAvatarForUid.ifBlank { photoUrl.orEmpty() }
-
-        memActiveGoogleUid = uid
-        memActiveFullName = resolvedName
-        memActiveUsername = rawHandle
-        memActiveEmail = email.orEmpty()
-        memActiveAvatarUrl = resolvedAvatar
-        memActiveBio = savedBioForUid
-        memActiveCountry = savedCountryForUid
-        memRememberMe = true
-        memHasCompletedProfile = existingCompletedForUid
-
-        prefs?.edit()
-            ?.putString("active_google_uid", uid)
-            ?.putString("user_fullname", resolvedName)
-            ?.putString("user_username", rawHandle)
-            ?.putString("user_email", email.orEmpty())
-            ?.putString("user_avatar", resolvedAvatar)
-            ?.putString("user_bio", savedBioForUid)
-            ?.putString("user_country", savedCountryForUid)
-            ?.putBoolean("remember_me", true)
-            ?.putBoolean("has_completed_profile", existingCompletedForUid)
-            ?.putBoolean("is_logged_in", existingCompletedForUid)
-            ?.apply()
-
-        val next = if (existingCompletedForUid) {
-            memLoggedIn = true
-            AuthScreenState.Authenticated
-        } else {
-            memLoggedIn = false
-            AuthScreenState.ProfileSetup
-        }
-        _authState.update { next }
-        return next
-    }
-
     fun startVerificationFor(target: String, isEmail: Boolean) {
         currentVerificationCode = (100000..999999).random().toString()
         _authState.update {
@@ -202,14 +137,12 @@ class AuthRepository(context: Context? = null) {
                 return LoginOutcome.PhoneNotVerified(memPhone)
             }
 
-            memActiveGoogleUid = ""
             memActiveFullName = memFullName
             memActiveUsername = memUsername
             memActiveEmail = memEmail
             memRememberMe = rememberMe
             memLoggedIn = rememberMe
             prefs?.edit()
-                ?.putString("active_google_uid", "")
                 ?.putString("user_fullname", memFullName)
                 ?.putString("user_username", memUsername)
                 ?.putString("user_email", memEmail)
@@ -237,12 +170,10 @@ class AuthRepository(context: Context? = null) {
             return LoginOutcome.Error("Incorrect password. (Demo accounts use password123)")
         }
 
-        memActiveGoogleUid = ""
         memActiveUsername = cleanId
         memRememberMe = rememberMe
         memLoggedIn = rememberMe
         prefs?.edit()
-            ?.putString("active_google_uid", "")
             ?.putString("user_username", cleanId)
             ?.putBoolean("remember_me", rememberMe)
             ?.putBoolean("is_logged_in", rememberMe)
@@ -277,7 +208,6 @@ class AuthRepository(context: Context? = null) {
         }
 
         val generatedCode = (100000..999999).random().toString()
-        memActiveGoogleUid = ""
         memFullName = cleanName
         memUsername = cleanUser
         memEmail = cleanEmail
@@ -294,7 +224,6 @@ class AuthRepository(context: Context? = null) {
         memVerificationCode = generatedCode
 
         prefs?.edit()
-            ?.putString("active_google_uid", "")
             ?.putString("registered_fullname", cleanName)
             ?.putString("registered_username", cleanUser)
             ?.putString("registered_email", cleanEmail)
@@ -362,25 +291,13 @@ class AuthRepository(context: Context? = null) {
         if (avatarUrl.isNotBlank()) memActiveAvatarUrl = avatarUrl
         memActiveBio = bio
 
-        val editor = prefs?.edit()
+        prefs?.edit()
             ?.putBoolean("has_completed_profile", true)
             ?.putBoolean("is_logged_in", true)
             ?.putString("user_country", country)
             ?.putString("user_avatar", memActiveAvatarUrl)
             ?.putString("user_bio", bio)
-
-        if (memActiveGoogleUid.isNotBlank()) {
-            memCompletedGoogleUids.add(memActiveGoogleUid)
-            memGoogleAvatars[memActiveGoogleUid] = memActiveAvatarUrl
-            memGoogleBios[memActiveGoogleUid] = bio
-            memGoogleCountries[memActiveGoogleUid] = country
-            editor
-                ?.putBoolean("google_profile_completed_$memActiveGoogleUid", true)
-                ?.putString("google_avatar_$memActiveGoogleUid", memActiveAvatarUrl)
-                ?.putString("google_bio_$memActiveGoogleUid", bio)
-                ?.putString("google_country_$memActiveGoogleUid", country)
-        }
-        editor?.apply()
+            ?.apply()
         _authState.update { AuthScreenState.Authenticated }
     }
 
@@ -393,10 +310,8 @@ class AuthRepository(context: Context? = null) {
 
     fun logout() {
         memLoggedIn = false
-        memActiveGoogleUid = ""
         prefs?.edit()
             ?.putBoolean("is_logged_in", false)
-            ?.putString("active_google_uid", "")
             ?.apply()
         _authState.update { AuthScreenState.Welcome }
     }

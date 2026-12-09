@@ -33,7 +33,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.LyvelGreen
 import com.example.ui.theme.LyvelSunsetCoral
-import com.google.firebase.auth.FirebaseUser
 
 private enum class UnverifiedTargetType {
     EMAIL,
@@ -44,7 +43,6 @@ private enum class UnverifiedTargetType {
 @Composable
 fun LoginAuthScreen(
     onLoginSuccess: () -> Unit,
-    onGoogleAuthSuccess: (FirebaseUser) -> Unit,
     onForgotPassword: () -> Unit,
     onNavigateSignUp: () -> Unit,
     onBack: () -> Unit,
@@ -366,36 +364,6 @@ fun LoginAuthScreen(
                     color = Color.White
                 )
             }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                HorizontalDivider(modifier = Modifier.weight(1f), color = Color.White.copy(alpha = 0.16f))
-                Text(
-                    text = "  OR  ",
-                    fontSize = 12.sp,
-                    color = Color.White.copy(alpha = 0.5f),
-                    fontWeight = FontWeight.SemiBold
-                )
-                HorizontalDivider(modifier = Modifier.weight(1f), color = Color.White.copy(alpha = 0.16f))
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            GoogleSignInButton(
-                onAuthSuccess = { user ->
-                    errorMessage = null
-                    onGoogleAuthSuccess(user)
-                },
-                onAuthError = { msg ->
-                    errorMessage = msg
-                },
-                label = "Sign in with Google",
-                testTag = "login_google_btn"
-            )
 
             Spacer(modifier = Modifier.height(28.dp))
 

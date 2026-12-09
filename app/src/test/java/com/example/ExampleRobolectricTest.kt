@@ -160,46 +160,6 @@ class LyvelSocialRepositoryTest {
     }
 
     @Test
-    fun auth_googleSignIn_importsProfile_andRoutesNewVsReturningUser() {
-        val authRepo = AuthRepository(null)
-
-        val firstNext = authRepo.handleGoogleSignIn(
-            uid = "google-uid-123",
-            displayName = "Maya Lin",
-            email = "maya.lin@gmail.com",
-            photoUrl = "https://lh3.googleusercontent.com/maya.jpg"
-        )
-        assertTrue(firstNext is AuthScreenState.ProfileSetup)
-        val initialProfile = authRepo.getAuthenticatedProfile()
-        assertEquals("google-uid-123", initialProfile.key)
-        assertEquals("Maya Lin", initialProfile.fullName)
-        assertEquals("maya.lin", initialProfile.username)
-        assertEquals("maya.lin@gmail.com", initialProfile.email)
-        assertEquals("https://lh3.googleusercontent.com/maya.jpg", initialProfile.avatarUrl)
-
-        authRepo.completeProfileSetup(
-            country = "Canada",
-            avatarUrl = "",
-            bio = "Photographer & traveler"
-        )
-        assertTrue(authRepo.authState.value is AuthScreenState.Authenticated)
-        assertEquals("Canada", authRepo.getAuthenticatedProfile().country)
-        assertEquals("Photographer & traveler", authRepo.getAuthenticatedProfile().bio)
-
-        authRepo.logout()
-        assertTrue(authRepo.authState.value is AuthScreenState.Welcome)
-
-        val returningNext = authRepo.handleGoogleSignIn(
-            uid = "google-uid-123",
-            displayName = "Maya Lin",
-            email = "maya.lin@gmail.com",
-            photoUrl = "https://lh3.googleusercontent.com/maya.jpg"
-        )
-        assertTrue(returningNext is AuthScreenState.Authenticated)
-        assertEquals("Canada", authRepo.getAuthenticatedProfile().country)
-    }
-
-    @Test
     fun repository_onlineFirstConnectionStatus_handlesOfflineAndReconnectRefresh() {
         val repo = LyvelSocialRepository()
 

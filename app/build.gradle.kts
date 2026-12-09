@@ -111,11 +111,11 @@ dependencies {
   implementation(libs.firebase.firestore)
   implementation(libs.firebase.storage)
 
-  // Firebase Auth and Google Sign-In via Credential Manager:
+  // Firebase Auth:
   implementation(libs.firebase.auth)
-  implementation(libs.androidx.credentials)
-  implementation(libs.androidx.credentials.play.services)
-  implementation(libs.googleid)
+  // implementation(libs.androidx.credentials)
+  // implementation(libs.androidx.credentials.play.services)
+  // implementation(libs.googleid)
 
   // Jetpack Media3 ExoPlayer & Transformer (video compression and playback):
   implementation(libs.androidx.media3.exoplayer)

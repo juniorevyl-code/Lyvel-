@@ -37,7 +37,6 @@ import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.theme.LyvelTheme
 import com.example.ui.viewmodel.LyvelViewModel
 import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 
 enum class MainTab(val title: String, val selectedIcon: ImageVector, val unselectedIcon: ImageVector) {
@@ -74,29 +73,16 @@ class MainActivity : ComponentActivity() {
                         onSplashFinished = { showSplash = false }
                     )
                 } else {
-                    val handleGoogleAuth: (FirebaseUser) -> Unit = { firebaseUser ->
-                        val next = authViewModel.handleGoogleSignIn(firebaseUser)
-                        val label = firebaseUser.displayName ?: firebaseUser.email ?: "Google Account"
-                        val message = if (next is AuthScreenState.ProfileSetup) {
-                            "Signed in as $label. Complete your profile!"
-                        } else {
-                            "Welcome back, $label!"
-                        }
-                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                    }
-
                     when (val state = authState) {
                         is AuthScreenState.Welcome -> {
                             WelcomeAuthScreen(
                                 onCreateAccount = { authViewModel.navigateTo(AuthScreenState.SignUp) },
-                                onLogin = { authViewModel.navigateTo(AuthScreenState.Login) },
-                                onGoogleAuthSuccess = handleGoogleAuth
+                                onLogin = { authViewModel.navigateTo(AuthScreenState.Login) }
                             )
                         }
                         is AuthScreenState.Login -> {
                             LoginAuthScreen(
                                 onLoginSuccess = { authViewModel.navigateTo(AuthScreenState.Authenticated) },
-                                onGoogleAuthSuccess = handleGoogleAuth,
                                 onForgotPassword = { authViewModel.navigateTo(AuthScreenState.ForgotPassword) },
                                 onNavigateSignUp = { authViewModel.navigateTo(AuthScreenState.SignUp) },
                                 onBack = { authViewModel.navigateTo(AuthScreenState.Welcome) },
@@ -108,7 +94,6 @@ class MainActivity : ComponentActivity() {
                                 onSignUpSuccess = {
                                     // Managed inside signup submission
                                 },
-                                onGoogleAuthSuccess = handleGoogleAuth,
                                 onBack = { authViewModel.navigateTo(AuthScreenState.Welcome) },
                                 viewModel = authViewModel
                             )
@@ -180,19 +165,6 @@ class MainActivity : ComponentActivity() {
                                     isDarkTheme = isDarkTheme,
                                     onToggleDarkTheme = { appearanceController.setDarkMode(it) },
                                     onLogout = { authViewModel.logout(context) },
-                                    onGoogleAuthSuccess = { fbUser ->
-                                        handleGoogleAuth(fbUser)
-                                        lyvelViewModel.syncAuthenticatedUser(
-                                            fullName = fbUser.displayName.orEmpty(),
-                                            username = fbUser.email?.substringBefore("@").orEmpty(),
-                                            avatarUrl = fbUser.photoUrl?.toString().orEmpty(),
-                                            bio = "",
-                                            country = "",
-                                            userId = fbUser.uid
-                                        )
-                                        lyvelViewModel.startRealtimeSync()
-                                        lyvelViewModel.refreshFromServer()
-                                    },
                                     viewModel = lyvelViewModel
                                 )
                             }
@@ -209,7 +181,6 @@ fun LyvelAppRoot(
     isDarkTheme: Boolean,
     onToggleDarkTheme: (Boolean) -> Unit,
     onLogout: () -> Unit,
-    onGoogleAuthSuccess: (FirebaseUser) -> Unit = {},
     viewModel: LyvelViewModel = viewModel()
 ) {
     val state by viewModel.state.collectAsState()
@@ -443,8 +414,7 @@ fun LyvelAppRoot(
                     onStartLive = {
                         showCreateModal = false
                         showLiveScreen = true
-                    },
-                    onGoogleAuthSuccess = onGoogleAuthSuccess
+                    }
                 )
             }
 

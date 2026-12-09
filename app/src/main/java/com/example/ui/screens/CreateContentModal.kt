@@ -29,7 +29,6 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.media.MediaUploadHelper
 import com.example.media.UploadProgressState
-import com.example.ui.auth.GoogleSignInButton
 import com.example.ui.components.LyvelVideoPlayer
 import com.example.ui.theme.LocalLyvelAppearance
 import com.example.ui.theme.LocalLyvelAppearanceController
@@ -37,9 +36,6 @@ import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.theme.TextBackgroundPreset
 import com.example.ui.theme.lyvelTextBackground
 import com.example.ui.viewmodel.LyvelViewModel
-import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseUser
-import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -48,7 +44,6 @@ fun CreateContentModal(
     viewModel: LyvelViewModel,
     onDismiss: () -> Unit,
     onStartLive: () -> Unit,
-    onGoogleAuthSuccess: (FirebaseUser) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -70,7 +65,6 @@ fun CreateContentModal(
     var locationText by remember { mutableStateOf("") }
     var hashtagsText by remember { mutableStateOf("#lyvel #moment #vibes") }
     var liveTitle by remember { mutableStateOf("Live broadcast ✨ Ask me anything!") }
-    var googleSignedInUser by remember { mutableStateOf(runCatching { Firebase.auth.currentUser }.getOrNull()) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -261,36 +255,19 @@ fun CreateContentModal(
                 }
             }
 
-            // Upload Error Banner (+ inline Google Sign-In if needed)
+            // Upload Error Banner
             if (uploadError != null) {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = uploadError,
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onErrorContainer
-                        )
-                        if (googleSignedInUser == null) {
-                            GoogleSignInButton(
-                                label = "Sign in with Google to Upload",
-                                onAuthSuccess = { user ->
-                                    googleSignedInUser = user
-                                    viewModel.clearUploadError()
-                                    onGoogleAuthSuccess(user)
-                                },
-                                onAuthError = { msg ->
-                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                }
-                            )
-                        }
-                    }
+                    Text(
+                        text = uploadError,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(12.dp)
+                    )
                 }
             }
 
