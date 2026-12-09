@@ -1,13 +1,11 @@
 package com.example
 
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -19,12 +17,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ui.auth.*
 import com.example.ui.screens.*
 import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.theme.LyvelTheme
@@ -45,6 +43,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             var isDarkTheme by remember { mutableStateOf(true) }
             var showSplash by remember { mutableStateOf(true) }
+            val authViewModel: AuthViewModel = viewModel()
+            val authState by authViewModel.authState.collectAsState()
+            val context = LocalContext.current
 
             LyvelTheme(darkTheme = isDarkTheme) {
                 if (showSplash) {
@@ -52,10 +53,53 @@ class MainActivity : ComponentActivity() {
                         onSplashFinished = { showSplash = false }
                     )
                 } else {
-                    LyvelAppRoot(
-                        isDarkTheme = isDarkTheme,
-                        onToggleDarkTheme = { isDarkTheme = it }
-                    )
+                    when (authState) {
+                        is AuthScreenState.Welcome -> {
+                            WelcomeAuthScreen(
+                                onCreateAccount = { authViewModel.navigateTo(AuthScreenState.SignUp) },
+                                onLogin = { authViewModel.navigateTo(AuthScreenState.Login) },
+                                onGoogleAuth = {
+                                    Toast.makeText(context, "Google Sign-In successful!", Toast.LENGTH_SHORT).show()
+                                    authViewModel.navigateTo(AuthScreenState.Authenticated)
+                                }
+                            )
+                        }
+                        is AuthScreenState.Login -> {
+                            LoginAuthScreen(
+                                onLoginSuccess = { authViewModel.navigateTo(AuthScreenState.Authenticated) },
+                                onForgotPassword = { authViewModel.navigateTo(AuthScreenState.ForgotPassword) },
+                                onNavigateSignUp = { authViewModel.navigateTo(AuthScreenState.SignUp) },
+                                onBack = { authViewModel.navigateTo(AuthScreenState.Welcome) },
+                                viewModel = authViewModel
+                            )
+                        }
+                        is AuthScreenState.SignUp -> {
+                            SignUpAuthScreen(
+                                onSignUpSuccess = { authViewModel.navigateTo(AuthScreenState.ProfileSetup) },
+                                onBack = { authViewModel.navigateTo(AuthScreenState.Welcome) },
+                                viewModel = authViewModel
+                            )
+                        }
+                        is AuthScreenState.ForgotPassword -> {
+                            ForgotPasswordScreen(
+                                onBack = { authViewModel.navigateTo(AuthScreenState.Login) },
+                                viewModel = authViewModel
+                            )
+                        }
+                        is AuthScreenState.ProfileSetup -> {
+                            ProfileSetupScreen(
+                                onCompleteSetup = { authViewModel.navigateTo(AuthScreenState.Authenticated) },
+                                viewModel = authViewModel
+                            )
+                        }
+                        is AuthScreenState.Authenticated -> {
+                            LyvelAppRoot(
+                                isDarkTheme = isDarkTheme,
+                                onToggleDarkTheme = { isDarkTheme = it },
+                                onLogout = { authViewModel.logout() }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -66,6 +110,7 @@ class MainActivity : ComponentActivity() {
 fun LyvelAppRoot(
     isDarkTheme: Boolean,
     onToggleDarkTheme: (Boolean) -> Unit,
+    onLogout: () -> Unit,
     viewModel: LyvelViewModel = viewModel()
 ) {
     val state by viewModel.state.collectAsState()
@@ -84,7 +129,6 @@ fun LyvelAppRoot(
 
     Scaffold(
         bottomBar = {
-            // Hide bottom bar during fullscreen video Reels or active chat thread or live screen
             val hideBottomBar = showLiveScreen || showNotificationsScreen ||
                     showAdminDashboard || showSettings || state.activeChatThread != null
 
@@ -112,7 +156,6 @@ fun LyvelAppRoot(
                                         contentDescription = tab.title,
                                         modifier = Modifier.size(24.dp)
                                     )
-                                    // Unread messages badge on tab
                                     if (tab == MainTab.MESSAGES && unreadMessagesCount > 0) {
                                         Box(
                                             modifier = Modifier
@@ -143,7 +186,6 @@ fun LyvelAppRoot(
                 .fillMaxSize()
                 .padding(bottom = innerPadding.calculateBottomPadding())
         ) {
-            // 5 Primary Bottom Bar Tabs
             when (currentTab) {
                 MainTab.HOME -> {
                     HomeScreen(
@@ -202,7 +244,6 @@ fun LyvelAppRoot(
                 }
             }
 
-            // Sub-screen Overlays with BackHandler
             if (showLiveScreen) {
                 LiveStreamScreen(
                     viewModel = viewModel,
@@ -232,11 +273,14 @@ fun LyvelAppRoot(
                     viewModel = viewModel,
                     isDarkTheme = isDarkTheme,
                     onToggleDarkTheme = onToggleDarkTheme,
-                    onBack = { showSettings = false }
+                    onBack = { showSettings = false },
+                    onLogout = {
+                        showSettings = false
+                        onLogout()
+                    }
                 )
             }
 
-            // Content Creation Studio Modal
             if (showCreateModal) {
                 CreateContentModal(
                     viewModel = viewModel,

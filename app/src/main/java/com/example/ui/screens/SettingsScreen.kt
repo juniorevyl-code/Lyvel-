@@ -28,6 +28,7 @@ fun SettingsScreen(
     isDarkTheme: Boolean,
     onToggleDarkTheme: (Boolean) -> Unit,
     onBack: () -> Unit,
+    onLogout: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -197,6 +198,7 @@ fun SettingsScreen(
                 Button(
                     onClick = {
                         Toast.makeText(context, "Logged out of Lyvel session", Toast.LENGTH_SHORT).show()
+                        onLogout?.invoke()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     modifier = Modifier
