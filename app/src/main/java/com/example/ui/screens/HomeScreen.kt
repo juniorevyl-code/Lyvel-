@@ -10,6 +10,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -21,9 +22,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.components.LyvelTopAppBar
+import com.example.ui.components.OfflineConnectionBanner
 import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.viewmodel.LyvelViewModel
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     viewModel: LyvelViewModel,
@@ -44,122 +47,136 @@ fun HomeScreen(
             .background(MaterialTheme.colorScheme.background)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Header Top Bar
+            // Header Top Bar with live Online pill
             LyvelTopAppBar(
                 onLiveClick = onNavigateToLive,
                 onCreateClick = onCreatePostClick,
                 onNotificationsClick = onNotificationsClick,
                 onAppearanceClick = onAppearanceClick,
-                unreadNotificationsCount = unreadNotifs
+                unreadNotificationsCount = unreadNotifs,
+                connectionStatus = state.connectionStatus,
+                onStatusClick = { viewModel.refreshFromServer() }
             )
 
-            // Feed Content
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .testTag("home_feed_list"),
-                contentPadding = PaddingValues(bottom = 80.dp)
-            ) {
-                // Stories Row
-                item {
-                    StoriesTray(
-                        currentUser = state.currentUser,
-                        stories = state.stories,
-                        onStoryClick = { story ->
-                            viewModel.viewStory(story.id)
-                            viewModel.setSelectedStory(story)
-                        },
-                        onAddStoryClick = onCreatePostClick
-                    )
-                    HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f),
-                        modifier = Modifier.padding(vertical = 4.dp)
-                    )
-                }
+            // Offline / Reconnect Banner
+            OfflineConnectionBanner(
+                connectionStatus = state.connectionStatus,
+                onRetryClick = { viewModel.refreshFromServer() }
+            )
 
-                if (state.posts.isEmpty()) {
+            // Pull-to-refresh Server-First Feed
+            PullToRefreshBox(
+                isRefreshing = state.connectionStatus.isRefreshing,
+                onRefresh = { viewModel.refreshFromServer() },
+                modifier = Modifier.fillMaxSize()
+            ) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("home_feed_list"),
+                    contentPadding = PaddingValues(bottom = 80.dp)
+                ) {
+                    // Stories Row
                     item {
-                        ElevatedCard(
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 28.dp)
-                                .testTag("empty_feed_card")
-                        ) {
-                            Column(
+                        StoriesTray(
+                            currentUser = state.currentUser,
+                            stories = state.stories,
+                            onStoryClick = { story ->
+                                viewModel.viewStory(story.id)
+                                viewModel.setSelectedStory(story)
+                            },
+                            onAddStoryClick = onCreatePostClick
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f),
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        )
+                    }
+
+                    if (state.posts.isEmpty()) {
+                        item {
+                            ElevatedCard(
+                                shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    .padding(horizontal = 20.dp, vertical = 28.dp)
+                                    .testTag("empty_feed_card")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Videocam,
-                                    contentDescription = null,
-                                    tint = LyvelSunsetCoral,
-                                    modifier = Modifier.size(42.dp)
-                                )
-                                Text(
-                                    text = "No Posts Yet",
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "Share your first photo or video with the Lyvel community.",
-                                    fontSize = 13.sp,
-                                    textAlign = TextAlign.Center,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Button(
-                                    onClick = onCreatePostClick,
-                                    colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
-                                    shape = RoundedCornerShape(24.dp),
-                                    modifier = Modifier.testTag("empty_feed_create_button")
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Icon(Icons.Default.AddCircleOutline, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Create Post", color = Color.White, fontWeight = FontWeight.Bold)
+                                    Icon(
+                                        imageVector = Icons.Default.Videocam,
+                                        contentDescription = null,
+                                        tint = LyvelSunsetCoral,
+                                        modifier = Modifier.size(42.dp)
+                                    )
+                                    Text(
+                                        text = "No Posts Yet",
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Share your first photo or video with the Lyvel community.",
+                                        fontSize = 13.sp,
+                                        textAlign = TextAlign.Center,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Button(
+                                        onClick = onCreatePostClick,
+                                        colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
+                                        shape = RoundedCornerShape(24.dp),
+                                        modifier = Modifier.testTag("empty_feed_create_button")
+                                    ) {
+                                        Icon(Icons.Default.AddCircleOutline, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Create Post", color = Color.White, fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
                         }
-                    }
-                } else {
-                    // Feed Posts
-                    items(state.posts, key = { it.id }) { post ->
-                        PostCard(
-                            post = post,
-                            currentUserId = state.currentUser.id,
-                            onLikeClick = { viewModel.toggleLikePost(post.id) },
-                            onCommentClick = { viewModel.setSelectedPostComments(post) },
-                            onRepostClick = {
-                                viewModel.toggleRepost(post.id)
-                                Toast.makeText(
-                                    context,
-                                    if (!post.isReposted) "Reposted to your profile!" else "Repost removed",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            },
-                            onSaveClick = {
-                                viewModel.toggleSavePost(post.id)
-                                Toast.makeText(
-                                    context,
-                                    if (!post.isSaved) "Saved to your bookmarks" else "Removed from bookmarks",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            },
-                            onUserClick = onUserClick,
-                            onReportClick = { id, reason ->
-                                viewModel.reportEntity(id, "POST", post.caption.take(40), reason)
-                                Toast.makeText(context, "Report submitted to Lyvel moderation", Toast.LENGTH_SHORT).show()
-                            },
-                            onDeleteClick = { id ->
-                                viewModel.deletePost(id)
-                                Toast.makeText(context, "Post removed", Toast.LENGTH_SHORT).show()
-                            },
-                            onPostViewed = { viewModel.recordPostView(post.id) }
-                        )
+                    } else {
+                        // Feed Posts
+                        items(state.posts, key = { it.id }) { post ->
+                            PostCard(
+                                post = post,
+                                currentUserId = state.currentUser.id,
+                                onLikeClick = { viewModel.toggleLikePost(post.id) },
+                                onCommentClick = { viewModel.setSelectedPostComments(post) },
+                                onRepostClick = {
+                                    viewModel.toggleRepost(post.id)
+                                    Toast.makeText(
+                                        context,
+                                        if (!post.isReposted) "Reposted to your profile!" else "Repost removed",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                onSaveClick = {
+                                    viewModel.toggleSavePost(post.id)
+                                    Toast.makeText(
+                                        context,
+                                        if (!post.isSaved) "Saved to your bookmarks" else "Removed from bookmarks",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                onUserClick = onUserClick,
+                                onReportClick = { id, reason ->
+                                    viewModel.reportEntity(id, "POST", post.caption.take(40), reason)
+                                    Toast.makeText(context, "Report submitted to Lyvel moderation", Toast.LENGTH_SHORT).show()
+                                },
+                                onDeleteClick = { id ->
+                                    viewModel.deletePost(id)
+                                    Toast.makeText(context, "Post removed", Toast.LENGTH_SHORT).show()
+                                },
+                                onPostViewed = { viewModel.recordPostView(post.id) }
+                            )
+                        }
                     }
                 }
             }

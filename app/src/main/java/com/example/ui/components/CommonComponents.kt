@@ -2,29 +2,32 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -34,7 +37,150 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.data.ConnectionStatus
 import com.example.ui.theme.*
+
+@Composable
+fun ConnectionStatusPill(
+    connectionStatus: ConnectionStatus,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val (dotColor, bgColor, textColor, label) = when {
+        !connectionStatus.isDeviceOnline -> listOf(
+            Color(0xFFEF4444),
+            Color(0xFFEF4444).copy(alpha = 0.14f),
+            Color(0xFFEF4444),
+            "Offline"
+        )
+        connectionStatus.isRefreshing -> listOf(
+            LyvelSunsetCoral,
+            LyvelSunsetCoral.copy(alpha = 0.14f),
+            LyvelSunsetCoral,
+            "Syncing"
+        )
+        connectionStatus.isServerSynced -> listOf(
+            LyvelGreen,
+            LyvelGreen.copy(alpha = 0.14f),
+            LyvelGreen,
+            "Online"
+        )
+        else -> listOf(
+            Color(0xFFF59E0B),
+            Color(0xFFF59E0B).copy(alpha = 0.14f),
+            Color(0xFFD97706),
+            "Connecting"
+        )
+    }
+
+    Surface(
+        color = bgColor as Color,
+        shape = CircleShape,
+        modifier = modifier
+            .clip(CircleShape)
+            .clickable { onClick() }
+            .testTag("online_status_pill")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(dotColor as Color)
+            )
+            Text(
+                text = label as String,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = textColor as Color
+            )
+        }
+    }
+}
+
+@Composable
+fun OfflineConnectionBanner(
+    connectionStatus: ConnectionStatus,
+    onRetryClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val showBanner = !connectionStatus.isDeviceOnline || connectionStatus.syncError != null
+    AnimatedVisibility(
+        visible = showBanner,
+        enter = expandVertically() + fadeIn(),
+        exit = shrinkVertically() + fadeOut(),
+        modifier = modifier
+    ) {
+        Surface(
+            color = if (!connectionStatus.isDeviceOnline) {
+                MaterialTheme.colorScheme.errorContainer
+            } else {
+                Color(0xFFFEF3C7)
+            },
+            shape = RoundedCornerShape(0.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("offline_status_banner")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CloudOff,
+                        contentDescription = "Connection status",
+                        tint = if (!connectionStatus.isDeviceOnline) {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        } else {
+                            Color(0xFF92400E)
+                        },
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = if (!connectionStatus.isDeviceOnline) {
+                            "Offline — Waiting for internet to sync"
+                        } else {
+                            connectionStatus.syncError ?: "Reconnecting to server..."
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (!connectionStatus.isDeviceOnline) {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        } else {
+                            Color(0xFF92400E)
+                        }
+                    )
+                }
+
+                TextButton(
+                    onClick = onRetryClick,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier.testTag("retry_connection_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Retry", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun LyvelTopAppBar(
@@ -43,6 +189,8 @@ fun LyvelTopAppBar(
     onNotificationsClick: () -> Unit,
     onAppearanceClick: (() -> Unit)? = null,
     unreadNotificationsCount: Int = 0,
+    connectionStatus: ConnectionStatus = ConnectionStatus(),
+    onStatusClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -58,31 +206,29 @@ fun LyvelTopAppBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // Lyvel Gradient Logo
+            // Lyvel Logo + Live Online Status Pill
             Row(
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.testTag("app_logo_title")
             ) {
                 Text(
                     text = "Lyvel",
-                    fontSize = 28.sp,
+                    fontSize = 26.sp,
                     fontWeight = FontWeight.Black,
                     fontFamily = FontFamily.SansSerif,
                     color = MaterialTheme.colorScheme.onBackground
                 )
-                Box(
-                    modifier = Modifier
-                        .padding(start = 6.dp)
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(LyvelSunsetCoral)
+                ConnectionStatusPill(
+                    connectionStatus = connectionStatus,
+                    onClick = onStatusClick
                 )
             }
 
             // Right Actions
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 // Live Broadcast Button
                 FilledTonalButton(
@@ -152,7 +298,7 @@ fun LyvelTopAppBar(
                 IconButton(
                     onClick = onNotificationsClick,
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(36.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                         .testTag("header_notifications_button")

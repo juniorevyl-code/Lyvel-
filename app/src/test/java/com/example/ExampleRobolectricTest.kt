@@ -198,4 +198,36 @@ class LyvelSocialRepositoryTest {
         assertTrue(returningNext is AuthScreenState.Authenticated)
         assertEquals("Canada", authRepo.getAuthenticatedProfile().country)
     }
+
+    @Test
+    fun repository_onlineFirstConnectionStatus_handlesOfflineAndReconnectRefresh() {
+        val repo = LyvelSocialRepository()
+
+        // Default status is online & synced
+        val initialStatus = repo.state.value.connectionStatus
+        assertTrue(initialStatus.isDeviceOnline)
+        assertTrue(initialStatus.isServerSynced)
+        assertFalse(initialStatus.isRefreshing)
+        assertNull(initialStatus.syncError)
+
+        // Dropping network marks offline & prevents server sync
+        repo.updateDeviceOnlineState(false)
+        assertFalse(repo.state.value.connectionStatus.isDeviceOnline)
+        assertFalse(repo.state.value.connectionStatus.isServerSynced)
+        assertNotNull(repo.state.value.connectionStatus.syncError)
+
+        val offlineResult = kotlinx.coroutines.runBlocking { repo.refreshFromServer() }
+        assertTrue(offlineResult.isFailure)
+        assertFalse(repo.state.value.connectionStatus.isDeviceOnline)
+        assertFalse(repo.state.value.connectionStatus.isRefreshing)
+
+        // Restoring network allows refreshFromServer() to sync cleanly
+        repo.updateDeviceOnlineState(true)
+        val onlineResult = kotlinx.coroutines.runBlocking { repo.refreshFromServer() }
+        assertTrue(onlineResult.isSuccess)
+        assertTrue(repo.state.value.connectionStatus.isDeviceOnline)
+        assertTrue(repo.state.value.connectionStatus.isServerSynced)
+        assertFalse(repo.state.value.connectionStatus.isRefreshing)
+        assertNull(repo.state.value.connectionStatus.syncError)
+    }
 }

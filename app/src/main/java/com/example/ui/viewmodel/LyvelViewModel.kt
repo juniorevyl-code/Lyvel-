@@ -7,6 +7,7 @@ import com.example.data.LyvelSocialRepository
 import com.example.data.LyvelSocialState
 import com.example.model.*
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 class LyvelViewModel(
     private val repository: LyvelSocialRepository = LyvelSocialRepository()
@@ -16,6 +17,16 @@ class LyvelViewModel(
 
     fun startRealtimeSync() {
         repository.startRealtimeSync(viewModelScope)
+    }
+
+    fun startConnectivityMonitoring() {
+        repository.startConnectivityMonitoring(viewModelScope)
+    }
+
+    fun refreshFromServer() {
+        viewModelScope.launch {
+            repository.refreshFromServer()
+        }
     }
 
     // Post Interactions

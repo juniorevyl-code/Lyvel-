@@ -35,16 +35,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.data.ConnectionStatus
 import com.example.model.ChatThread
 import com.example.model.DirectMessage
 import com.example.model.User
+import com.example.ui.components.ConnectionStatusPill
 import com.example.ui.components.LyvelAvatar
+import com.example.ui.components.OfflineConnectionBanner
 import com.example.ui.theme.LocalLyvelAppearance
 import com.example.ui.theme.LyvelGreen
 import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.theme.TextBackgroundPreset
 import com.example.ui.theme.lyvelTextBackground
 import com.example.ui.viewmodel.LyvelViewModel
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 
 @Composable
 fun MessagesScreen(
@@ -63,6 +67,8 @@ fun MessagesScreen(
             allThreads = state.chatThreads,
             currentUser = state.currentUser,
             messages = state.messagesByChatId[thread.id] ?: emptyList(),
+            connectionStatus = state.connectionStatus,
+            onRefresh = { viewModel.refreshFromServer() },
             onBack = { viewModel.setActiveChatThread(null) },
             onMarkChatRead = { viewModel.markChatAsRead(thread.id) },
             onToggleMessageRead = { msgId, isRead ->
@@ -85,6 +91,8 @@ fun MessagesScreen(
         MessagesInboxView(
             threads = state.chatThreads,
             currentUser = state.currentUser,
+            connectionStatus = state.connectionStatus,
+            onRefresh = { viewModel.refreshFromServer() },
             onSelectThread = { thread -> viewModel.setActiveChatThread(thread) },
             onMarkAllRead = { viewModel.markAllChatsRead() },
             onMarkThreadUnread = { threadId -> viewModel.markChatAsUnread(threadId) },
@@ -94,10 +102,13 @@ fun MessagesScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MessagesInboxView(
     threads: List<ChatThread>,
     currentUser: User,
+    connectionStatus: ConnectionStatus,
+    onRefresh: () -> Unit,
     onSelectThread: (ChatThread) -> Unit,
     onMarkAllRead: () -> Unit,
     onMarkThreadUnread: (String) -> Unit,
@@ -127,7 +138,7 @@ private fun MessagesInboxView(
             .statusBarsPadding()
             .testTag("messages_inbox")
     ) {
-        // Header
+        // Header with Online Status Pill
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -135,12 +146,21 @@ private fun MessagesInboxView(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = currentUser.username,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = currentUser.username,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                ConnectionStatusPill(
+                    connectionStatus = connectionStatus,
+                    onClick = onRefresh
+                )
+            }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 IconButton(
@@ -153,6 +173,11 @@ private fun MessagesInboxView(
                 }
             }
         }
+
+        OfflineConnectionBanner(
+            connectionStatus = connectionStatus,
+            onRetryClick = onRefresh
+        )
 
         // Active Online Users Tray
         LazyRow(
@@ -274,121 +299,132 @@ private fun MessagesInboxView(
             }
         }
 
-        // Threads List
-        if (filteredThreads.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = if (showUnreadOnly) "No unread messages" else "No matching chats",
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 80.dp)
-            ) {
-                items(filteredThreads, key = { it.id }) { thread ->
-                    val isUnread = thread.unreadCount > 0
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSelectThread(thread) }
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
-                            .testTag("chat_thread_${thread.id}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.weight(1f)
+        // Threads List (Pull-to-Refresh Server-First)
+        PullToRefreshBox(
+            isRefreshing = connectionStatus.isRefreshing,
+            onRefresh = onRefresh,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            if (filteredThreads.isEmpty()) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(24.dp)
+                ) {
+                    item {
+                        Box(
+                            modifier = Modifier.fillParentMaxSize(),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(contentAlignment = Alignment.BottomEnd) {
-                                LyvelAvatar(
-                                    avatarUrl = thread.otherUser.avatarUrl,
-                                    size = 52.dp,
-                                    isVerified = thread.otherUser.isVerified
-                                )
-                                if (thread.isOnline) {
+                            Text(
+                                text = if (showUnreadOnly) "No unread messages" else "No matching chats",
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 80.dp)
+                ) {
+                    items(filteredThreads, key = { it.id }) { thread ->
+                        val isUnread = thread.unreadCount > 0
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectThread(thread) }
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                                .testTag("chat_thread_${thread.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(contentAlignment = Alignment.BottomEnd) {
+                                    LyvelAvatar(
+                                        avatarUrl = thread.otherUser.avatarUrl,
+                                        size = 52.dp,
+                                        isVerified = thread.otherUser.isVerified
+                                    )
+                                    if (thread.isOnline) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(13.dp)
+                                                .clip(CircleShape)
+                                                .background(LyvelGreen)
+                                                .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
+                                        )
+                                    }
+                                }
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = thread.groupName ?: thread.otherUser.fullName,
+                                        fontWeight = if (isUnread) FontWeight.Bold else FontWeight.SemiBold,
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = thread.lastMessage,
+                                        fontSize = 12.sp,
+                                        color = if (isUnread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.lyvelTextBackground(horizontalPaddingDp = 6, verticalPaddingDp = 2, cornerRadiusDp = 6)
+                                    )
+                                }
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (isUnread) {
                                     Box(
                                         modifier = Modifier
-                                            .size(13.dp)
+                                            .size(22.dp)
                                             .clip(CircleShape)
-                                            .background(LyvelGreen)
-                                            .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
-                                    )
-                                }
-                            }
-
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = thread.groupName ?: thread.otherUser.fullName,
-                                    fontWeight = if (isUnread) FontWeight.Bold else FontWeight.SemiBold,
-                                    fontSize = 14.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = thread.lastMessage,
-                                    fontSize = 12.sp,
-                                    color = if (isUnread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.lyvelTextBackground(horizontalPaddingDp = 6, verticalPaddingDp = 2, cornerRadiusDp = 6)
-                                )
-                            }
-                        }
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (isUnread) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primary)
-                                        .testTag("chat_unread_badge_${thread.id}"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "${thread.unreadCount}",
-                                        color = Color.White,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-
-                            IconButton(
-                                onClick = {
-                                    if (isUnread) {
-                                        onMarkThreadRead(thread.id)
-                                        Toast.makeText(context, "Marked read", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        onMarkThreadUnread(thread.id)
-                                        Toast.makeText(context, "Marked unread", Toast.LENGTH_SHORT).show()
+                                            .background(MaterialTheme.colorScheme.primary)
+                                            .testTag("chat_unread_badge_${thread.id}"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "${thread.unreadCount}",
+                                            color = Color.White,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     }
-                                },
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .testTag("chat_toggle_unread_${thread.id}")
-                            ) {
-                                Icon(
-                                    imageVector = if (isUnread) Icons.Default.DoneAll else Icons.Outlined.MarkChatUnread,
-                                    contentDescription = if (isUnread) "Mark as Read" else "Mark as Unread",
-                                    tint = if (isUnread) LyvelGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                }
+
+                                IconButton(
+                                    onClick = {
+                                        if (isUnread) {
+                                            onMarkThreadRead(thread.id)
+                                            Toast.makeText(context, "Marked read", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            onMarkThreadUnread(thread.id)
+                                            Toast.makeText(context, "Marked unread", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .testTag("chat_toggle_unread_${thread.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isUnread) Icons.Default.DoneAll else Icons.Outlined.MarkChatUnread,
+                                        contentDescription = if (isUnread) "Mark as Read" else "Mark as Unread",
+                                        tint = if (isUnread) LyvelGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -405,6 +441,8 @@ private fun ChatRoomView(
     allThreads: List<ChatThread>,
     currentUser: User,
     messages: List<DirectMessage>,
+    connectionStatus: ConnectionStatus,
+    onRefresh: () -> Unit,
     onBack: () -> Unit,
     onMarkChatRead: () -> Unit,
     onToggleMessageRead: (String, Boolean) -> Unit,
@@ -473,6 +511,10 @@ private fun ChatRoomView(
                     }
                 },
                 actions = {
+                    ConnectionStatusPill(
+                        connectionStatus = connectionStatus,
+                        onClick = onRefresh
+                    )
                     IconButton(
                         onClick = { showChatOptions = true },
                         modifier = Modifier.testTag("chat_customize_bg_button")
@@ -601,13 +643,23 @@ private fun ChatRoomView(
                 )
             }
 
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(vertical = 12.dp)
-            ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                OfflineConnectionBanner(
+                    connectionStatus = connectionStatus,
+                    onRetryClick = onRefresh
+                )
+                PullToRefreshBox(
+                    isRefreshing = connectionStatus.isRefreshing,
+                    onRefresh = onRefresh,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(vertical = 12.dp)
+                    ) {
                 if (isOwnerBroadcastGroup) {
                     item {
                         Surface(
@@ -741,8 +793,10 @@ private fun ChatRoomView(
                         }
                     }
                 }
+                }
             }
         }
+    }
 
         // Message Reaction & Read/Unread Actions Sheet
         selectedMessageForOptions?.let { targetMsg ->

@@ -26,7 +26,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.FirestoreSocialDataSource
+import com.example.data.LyvelFirestoreProvider
 import com.example.data.LyvelSocialRepository
+import com.example.network.NetworkConnectivityObserver
 import com.example.ui.auth.*
 import com.example.ui.screens.*
 import com.example.ui.theme.AppearanceCustomizationSheet
@@ -50,12 +52,20 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Configure Firestore memory-only cache and call enableNetwork() on app start
+        runCatching { LyvelFirestoreProvider.getOnlineDatabase(applicationContext) }
+
         setContent {
             var showSplash by remember { mutableStateOf(true) }
             val authViewModel: AuthViewModel = viewModel()
             val authState by authViewModel.authState.collectAsState()
             val context = LocalContext.current
-            val appearanceController = remember { LyvelAppearanceController(context.applicationContext) }
+            val appContext = context.applicationContext
+            val connectivityObserver = remember(appContext) { NetworkConnectivityObserver(appContext) }
+            DisposableEffect(connectivityObserver) {
+                onDispose { connectivityObserver.stop() }
+            }
+            val appearanceController = remember { LyvelAppearanceController(appContext) }
             val isDarkTheme = appearanceController.config.backgroundPreset.isDark
 
             LyvelTheme(darkTheme = isDarkTheme, appearanceController = appearanceController) {
@@ -137,14 +147,14 @@ class MainActivity : ComponentActivity() {
                             val profile = remember(authState) { authViewModel.getAuthenticatedProfile() }
                             val firebaseUid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
                             key(profile.key) {
-                                val appContext = context.applicationContext
                                 val lyvelViewModel: LyvelViewModel = viewModel(
                                     key = profile.key,
                                     factory = viewModelFactory {
                                         initializer {
                                             LyvelViewModel(
                                                 LyvelSocialRepository(
-                                                    FirestoreSocialDataSource(appContext)
+                                                    firestoreDataSource = FirestoreSocialDataSource(appContext),
+                                                    connectivityObserver = connectivityObserver
                                                 )
                                             )
                                         }
@@ -152,6 +162,7 @@ class MainActivity : ComponentActivity() {
                                 )
                                 LaunchedEffect(profile, firebaseUid) {
                                     val resolvedUid = firebaseUid ?: profile.key.ifBlank { "user_me" }
+                                    lyvelViewModel.startConnectivityMonitoring()
                                     lyvelViewModel.syncAuthenticatedUser(
                                         fullName = profile.fullName,
                                         username = profile.username,
@@ -162,6 +173,7 @@ class MainActivity : ComponentActivity() {
                                     )
                                     if (firebaseUid != null) {
                                         lyvelViewModel.startRealtimeSync()
+                                        lyvelViewModel.refreshFromServer()
                                     }
                                 }
                                 LyvelAppRoot(
@@ -179,6 +191,7 @@ class MainActivity : ComponentActivity() {
                                             userId = fbUser.uid
                                         )
                                         lyvelViewModel.startRealtimeSync()
+                                        lyvelViewModel.refreshFromServer()
                                     },
                                     viewModel = lyvelViewModel
                                 )

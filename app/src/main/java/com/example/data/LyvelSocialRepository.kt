@@ -6,6 +6,7 @@ import android.util.Log
 import com.example.media.MediaUploadHelper
 import com.example.media.UploadProgressState
 import com.example.model.*
+import com.example.network.NetworkConnectivityObserver
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.storage.storage
@@ -22,6 +23,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
+
+data class ConnectionStatus(
+    val isDeviceOnline: Boolean = true,
+    val isServerSynced: Boolean = true,
+    val isRefreshing: Boolean = false,
+    val syncError: String? = null
+)
 
 data class LyvelSocialState(
     val currentUser: User = SampleData.currentUser,
@@ -43,15 +51,24 @@ data class LyvelSocialState(
     val searchQuery: String = "",
     val searchCategory: String = "All",
     val uploadState: UploadProgressState = UploadProgressState.Idle,
-    val uploadError: String? = null
+    val uploadError: String? = null,
+    val connectionStatus: ConnectionStatus = ConnectionStatus()
 )
 
 class LyvelSocialRepository(
-    private val firestoreDataSource: FirestoreSocialDataSource? = null
+    private val firestoreDataSource: FirestoreSocialDataSource? = null,
+    private val connectivityObserver: NetworkConnectivityObserver? = null
 ) {
     private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    private val _state = MutableStateFlow(LyvelSocialState())
+    private val _state = MutableStateFlow(
+        LyvelSocialState(
+            connectionStatus = ConnectionStatus(
+                isDeviceOnline = connectivityObserver?.isOnline?.value ?: true,
+                isServerSynced = true
+            )
+        )
+    )
     val state: StateFlow<LyvelSocialState> = _state.asStateFlow()
 
     private val viewedPostIdsInSession = mutableSetOf<String>()
@@ -59,11 +76,13 @@ class LyvelSocialRepository(
     private val repostedPostIds = mutableSetOf<String>()
     private val savedPostIds = mutableSetOf<String>()
 
+    private var connectivityJob: Job? = null
     private var postsSyncJob: Job? = null
     private var liveSyncJob: Job? = null
     private var liveCommentsJob: Job? = null
     private var postCommentsJob: Job? = null
     private var chatsSyncJob: Job? = null
+    private var chatMessagesJob: Job? = null
     private var joinedLiveSessionId: String? = null
     private var activeLiveObservedId: String? = null
 
@@ -71,40 +90,184 @@ class LyvelSocialRepository(
         return firestoreDataSource != null && runCatching { Firebase.auth.currentUser != null }.getOrDefault(false)
     }
 
+    fun startConnectivityMonitoring(scope: CoroutineScope = repoScope) {
+        val observer = connectivityObserver ?: return
+        connectivityJob?.cancel()
+        connectivityJob = scope.launch {
+            var wasOnline: Boolean? = null
+            observer.isOnline.collect { online ->
+                _state.update { current ->
+                    current.copy(
+                        connectionStatus = current.connectionStatus.copy(
+                            isDeviceOnline = online,
+                            isServerSynced = if (online) current.connectionStatus.isServerSynced else false,
+                            syncError = if (online) null else "No internet connection"
+                        )
+                    )
+                }
+                if (online) {
+                    firestoreDataSource?.ensureNetworkEnabled()
+                    if (wasOnline == false) {
+                        // Internet returned: re-attach listeners and force fresh server sync
+                        startRealtimeSync(scope)
+                        refreshFromServer()
+                    }
+                }
+                wasOnline = online
+            }
+        }
+    }
+
+    fun updateDeviceOnlineState(online: Boolean) {
+        _state.update { current ->
+            current.copy(
+                connectionStatus = current.connectionStatus.copy(
+                    isDeviceOnline = online,
+                    isServerSynced = online,
+                    syncError = if (online) null else "No internet connection"
+                )
+            )
+        }
+    }
+
+    suspend fun refreshFromServer(): Result<Unit> {
+        val online = connectivityObserver?.checkNow() ?: _state.value.connectionStatus.isDeviceOnline
+        if (!online) {
+            _state.update { current ->
+                current.copy(
+                    connectionStatus = current.connectionStatus.copy(
+                        isDeviceOnline = false,
+                        isServerSynced = false,
+                        isRefreshing = false,
+                        syncError = "Offline — waiting for internet connection"
+                    )
+                )
+            }
+            return Result.failure(IllegalStateException("Device is offline"))
+        }
+
+        _state.update { current ->
+            current.copy(
+                connectionStatus = current.connectionStatus.copy(
+                    isDeviceOnline = true,
+                    isRefreshing = true,
+                    syncError = null
+                )
+            )
+        }
+
+        val ds = firestoreDataSource
+        if (ds == null) {
+            _state.update { current ->
+                current.copy(
+                    connectionStatus = current.connectionStatus.copy(
+                        isDeviceOnline = true,
+                        isServerSynced = true,
+                        isRefreshing = false,
+                        syncError = null
+                    )
+                )
+            }
+            return Result.success(Unit)
+        }
+
+        val networkRes = ds.ensureNetworkEnabled()
+        if (networkRes.isFailure) {
+            val msg = networkRes.exceptionOrNull()?.localizedMessage ?: "Unable to connect to server"
+            _state.update { current ->
+                current.copy(
+                    connectionStatus = current.connectionStatus.copy(
+                        isServerSynced = false,
+                        isRefreshing = false,
+                        syncError = msg
+                    )
+                )
+            }
+            return networkRes
+        }
+
+        if (!isCloudAuthenticated()) {
+            _state.update { current ->
+                current.copy(
+                    connectionStatus = current.connectionStatus.copy(
+                        isDeviceOnline = true,
+                        isServerSynced = true,
+                        isRefreshing = false,
+                        syncError = null
+                    )
+                )
+            }
+            return Result.success(Unit)
+        }
+
+        val postsResult = ds.fetchPublicPostsFromServer()
+        if (postsResult.isSuccess) {
+            applyRemotePosts(postsResult.getOrDefault(emptyList()), isFromCache = false)
+        }
+
+        val liveResult = ds.fetchActiveLiveSessionsFromServer()
+        if (liveResult.isSuccess) {
+            applyRemoteLiveSessions(liveResult.getOrDefault(emptyList()))
+        }
+
+        val chatsResult = ds.fetchUserChatsFromServer()
+        if (chatsResult.isSuccess) {
+            applyRemoteChats(chatsResult.getOrDefault(emptyList()))
+        }
+
+        val activeChatId = _state.value.activeChatThread?.id
+        if (activeChatId != null) {
+            val msgsResult = ds.fetchChatMessagesFromServer(activeChatId)
+            if (msgsResult.isSuccess) {
+                val remoteMsgs = msgsResult.getOrDefault(emptyList())
+                if (remoteMsgs.isNotEmpty()) {
+                    _state.update { current ->
+                        current.copy(
+                            messagesByChatId = current.messagesByChatId + (activeChatId to remoteMsgs)
+                        )
+                    }
+                }
+            }
+        }
+
+        val firstError = postsResult.exceptionOrNull() ?: liveResult.exceptionOrNull() ?: chatsResult.exceptionOrNull()
+        _state.update { current ->
+            current.copy(
+                connectionStatus = current.connectionStatus.copy(
+                    isDeviceOnline = true,
+                    isServerSynced = firstError == null,
+                    isRefreshing = false,
+                    syncError = firstError?.localizedMessage
+                )
+            )
+        }
+        return if (firstError == null) Result.success(Unit) else Result.failure(firstError)
+    }
+
     fun startRealtimeSync(scope: CoroutineScope = repoScope) {
+        startConnectivityMonitoring(scope)
         val ds = firestoreDataSource ?: return
+        scope.launch {
+            ds.ensureNetworkEnabled()
+        }
         if (!isCloudAuthenticated()) return
 
         postsSyncJob?.cancel()
         postsSyncJob = scope.launch {
             ds.observePublicPosts()
-                .catch { e -> Log.w("LyvelRepo", "Posts sync error: ${e.message}") }
-                .collect { remotePosts ->
+                .catch { e ->
+                    Log.w("LyvelRepo", "Posts sync error: ${e.message}")
                     _state.update { current ->
-                        val existingCommentsByPost = current.posts.associate { it.id to it.comments }
-                        val mappedPosts = remotePosts.map { fp ->
-                            fp.toDomain(
-                                likedPostIds = likedPostIds,
-                                repostedPostIds = repostedPostIds,
-                                savedPostIds = savedPostIds
-                            ).copy(
-                                comments = existingCommentsByPost[fp.id] ?: emptyList()
-                            )
-                        }
-                        val myPostsCount = mappedPosts.count { it.authorId == current.currentUser.id }
-                        val selectedCommentsPost = current.selectedPostComments?.let { sel ->
-                            mappedPosts.firstOrNull { it.id == sel.id } ?: sel
-                        }
-                        val selectedDetailPost = current.selectedPostDetail?.let { sel ->
-                            mappedPosts.firstOrNull { it.id == sel.id }
-                        }
                         current.copy(
-                            posts = mappedPosts,
-                            currentUser = current.currentUser.copy(postsCount = myPostsCount),
-                            selectedPostComments = selectedCommentsPost,
-                            selectedPostDetail = selectedDetailPost
+                            connectionStatus = current.connectionStatus.copy(
+                                isServerSynced = false,
+                                syncError = e.localizedMessage
+                            )
                         )
                     }
+                }
+                .collect { snapshotResult ->
+                    applyRemotePosts(snapshotResult.items, snapshotResult.isFromCache)
                 }
         }
 
@@ -112,33 +275,8 @@ class LyvelSocialRepository(
         liveSyncJob = scope.launch {
             ds.observeActiveLiveSessions()
                 .catch { e -> Log.w("LyvelRepo", "Live sync error: ${e.message}") }
-                .collect { sessions ->
-                    val topSession = sessions.firstOrNull()
-                    if (topSession == null) {
-                        activeLiveObservedId = null
-                        liveCommentsJob?.cancel()
-                        _state.update { current ->
-                            if (current.isLiveStreamingHost) current
-                            else current.copy(activeLiveStream = null)
-                        }
-                    } else {
-                        val domainSession = topSession.toDomain(
-                            comments = _state.value.activeLiveStream
-                                ?.takeIf { it.id == topSession.id }
-                                ?.comments
-                                ?: emptyList()
-                        )
-                        _state.update { current ->
-                            current.copy(
-                                activeLiveStream = domainSession,
-                                isLiveStreamingHost = topSession.hostId == current.currentUser.id
-                            )
-                        }
-                        if (activeLiveObservedId != topSession.id) {
-                            activeLiveObservedId = topSession.id
-                            observeLiveSessionComments(topSession.id, scope)
-                        }
-                    }
+                .collect { snapshotResult ->
+                    applyRemoteLiveSessions(snapshotResult.items, scope)
                 }
         }
 
@@ -146,24 +284,117 @@ class LyvelSocialRepository(
         chatsSyncJob = scope.launch {
             ds.observeUserChats()
                 .catch { e -> Log.w("LyvelRepo", "Chats sync error: ${e.message}") }
-                .collect { remoteThreads ->
-                    if (remoteThreads.isNotEmpty()) {
-                        _state.update { current ->
-                            val remoteById = remoteThreads.associateBy { it.id }
-                            val merged = current.chatThreads.map { local ->
-                                remoteById[local.id] ?: local
-                            } + remoteThreads.filter { r -> current.chatThreads.none { it.id == r.id } }
-                            val sorted = merged.sortedByDescending { it.lastTimestamp }
-                            val updatedActive = current.activeChatThread?.let { active ->
-                                sorted.firstOrNull { it.id == active.id } ?: active
-                            }
-                            current.copy(
-                                chatThreads = sorted,
-                                activeChatThread = updatedActive
-                            )
-                        }
-                    }
+                .collect { snapshotResult ->
+                    applyRemoteChats(snapshotResult.items)
                 }
+        }
+    }
+
+    private fun applyRemotePosts(remotePosts: List<FirestorePost>, isFromCache: Boolean) {
+        _state.update { current ->
+            val existingCommentsByPost = current.posts.associate { it.id to it.comments }
+            val mappedPosts = remotePosts.map { fp ->
+                fp.toDomain(
+                    likedPostIds = likedPostIds,
+                    repostedPostIds = repostedPostIds,
+                    savedPostIds = savedPostIds
+                ).copy(
+                    comments = existingCommentsByPost[fp.id] ?: emptyList()
+                )
+            }
+            val videoReelsFromServer = mappedPosts
+                .filter { it.type == "video" && !it.videoUrl.isNullOrBlank() }
+                .map { vp ->
+                    Reel(
+                        id = "reel_${vp.id}",
+                        creatorId = vp.authorId,
+                        creatorName = vp.authorName,
+                        creatorAvatar = vp.authorAvatar,
+                        isCreatorVerified = vp.isAuthorVerified,
+                        videoThumbnailUrl = vp.mediaUrl,
+                        videoUrl = vp.videoUrl,
+                        description = vp.caption,
+                        hashtags = vp.hashtags,
+                        musicTitle = "Lyvel Original Audio",
+                        likesCount = vp.likesCount,
+                        isLiked = vp.isLiked,
+                        commentsCount = vp.commentsCount,
+                        viewsCount = vp.viewsCount.toInt()
+                    )
+                }
+            val mergedReels = if (videoReelsFromServer.isNotEmpty()) {
+                val serverIds = videoReelsFromServer.map { it.id }.toSet()
+                videoReelsFromServer + current.reels.filterNot { it.id in serverIds }
+            } else current.reels
+
+            val myPostsCount = mappedPosts.count { it.authorId == current.currentUser.id }
+            val selectedCommentsPost = current.selectedPostComments?.let { sel ->
+                mappedPosts.firstOrNull { it.id == sel.id } ?: sel
+            }
+            val selectedDetailPost = current.selectedPostDetail?.let { sel ->
+                mappedPosts.firstOrNull { it.id == sel.id }
+            }
+            current.copy(
+                posts = mappedPosts,
+                reels = mergedReels,
+                currentUser = current.currentUser.copy(postsCount = myPostsCount),
+                selectedPostComments = selectedCommentsPost,
+                selectedPostDetail = selectedDetailPost,
+                connectionStatus = current.connectionStatus.copy(
+                    isServerSynced = !isFromCache,
+                    syncError = null
+                )
+            )
+        }
+    }
+
+    private fun applyRemoteLiveSessions(
+        sessions: List<FirestoreLiveSession>,
+        scope: CoroutineScope = repoScope
+    ) {
+        val topSession = sessions.firstOrNull()
+        if (topSession == null) {
+            activeLiveObservedId = null
+            liveCommentsJob?.cancel()
+            _state.update { current ->
+                if (current.isLiveStreamingHost) current
+                else current.copy(activeLiveStream = null)
+            }
+        } else {
+            val domainSession = topSession.toDomain(
+                comments = _state.value.activeLiveStream
+                    ?.takeIf { it.id == topSession.id }
+                    ?.comments
+                    ?: emptyList()
+            )
+            _state.update { current ->
+                current.copy(
+                    activeLiveStream = domainSession,
+                    isLiveStreamingHost = topSession.hostId == current.currentUser.id
+                )
+            }
+            if (activeLiveObservedId != topSession.id) {
+                activeLiveObservedId = topSession.id
+                observeLiveSessionComments(topSession.id, scope)
+            }
+        }
+    }
+
+    private fun applyRemoteChats(remoteThreads: List<ChatThread>) {
+        if (remoteThreads.isEmpty()) return
+        _state.update { current ->
+            val remoteById = remoteThreads.associateBy { it.id }
+            val merged = current.chatThreads.map { local ->
+                remoteById[local.id] ?: local
+            } + remoteThreads.filter { r -> current.chatThreads.none { it.id == r.id } }
+            val sorted = merged.sortedByDescending { it.lastTimestamp }
+            val updatedActive = current.activeChatThread?.let { active ->
+                sorted.firstOrNull { it.id == active.id } ?: active
+            }
+            current.copy(
+                chatThreads = sorted,
+                activeChatThread = updatedActive
+            )
         }
     }
 
@@ -208,6 +439,27 @@ class LyvelSocialRepository(
                             posts = updatedPosts,
                             selectedPostComments = updatedSelected
                         )
+                    }
+                }
+        }
+    }
+
+    private fun observeMessagesForActiveChat(chatId: String) {
+        val ds = firestoreDataSource ?: return
+        if (!isCloudAuthenticated()) return
+        chatMessagesJob?.cancel()
+        chatMessagesJob = repoScope.launch {
+            ds.observeChatMessages(chatId)
+                .catch { e -> Log.w("LyvelRepo", "Chat messages sync error: ${e.message}") }
+                .collect { remoteMessages ->
+                    if (remoteMessages.isNotEmpty()) {
+                        _state.update { current ->
+                            val local = current.messagesByChatId[chatId] ?: emptyList()
+                            val merged = if (local.isEmpty()) remoteMessages else remoteMessages
+                            current.copy(
+                                messagesByChatId = current.messagesByChatId + (chatId to merged)
+                            )
+                        }
                     }
                 }
         }
@@ -302,7 +554,7 @@ class LyvelSocialRepository(
                     val deduped = listOf(createdPost) + current.posts.filterNot { it.id == cleanPostId }
                     val updatedReels = if (alsoAddReel) {
                         val newReel = Reel(
-                            id = "reel_${UUID.randomUUID().toString().replace("-", "").take(12)}",
+                            id = "reel_${cleanPostId}",
                             creatorId = me.id,
                             creatorName = me.username,
                             creatorAvatar = me.avatarUrl,
@@ -315,7 +567,7 @@ class LyvelSocialRepository(
                             likesCount = 0,
                             viewsCount = 0
                         )
-                        listOf(newReel) + current.reels
+                        listOf(newReel) + current.reels.filterNot { it.id == newReel.id }
                     } else current.reels
 
                     current.copy(
@@ -340,7 +592,6 @@ class LyvelSocialRepository(
                 runCatching { compressedFile?.delete() }
             }
         } else {
-            // Picture Post (local gallery photo or preset photo URL)
             var compressedImage: java.io.File? = null
             return try {
                 var finalMediaUrl = mediaUriString
@@ -648,6 +899,7 @@ class LyvelSocialRepository(
             val remaining = current.posts.filterNot { it.id == postId }
             current.copy(
                 posts = remaining,
+                reels = current.reels.filterNot { it.id == "reel_$postId" },
                 currentUser = current.currentUser.copy(
                     postsCount = remaining.count { it.authorId == current.currentUser.id }
                 ),
@@ -810,7 +1062,7 @@ class LyvelSocialRepository(
             text = text,
             mediaUrl = mediaUrl,
             timestamp = System.currentTimeMillis(),
-            isRead = false // Newly sent message stays unread until recipient reads it
+            isRead = false
         )
         _state.update { current ->
             val existing = current.messagesByChatId[chatId] ?: emptyList()
@@ -844,12 +1096,10 @@ class LyvelSocialRepository(
     }
 
     fun markChatAsRead(chatId: String) {
-        val meId = _state.value.currentUser.id
         val updates = mutableMapOf<String, Boolean>()
         _state.update { current ->
             val existing = current.messagesByChatId[chatId] ?: emptyList()
             val updatedMessages = existing.map { msg ->
-                val shouldMarkRead = !msg.isRead && (msg.senderId != meId || existing.none { it.senderId != meId })
                 if (!msg.isRead) {
                     updates[msg.id] = true
                     msg.copy(isRead = true)
@@ -1238,6 +1488,11 @@ class LyvelSocialRepository(
 
     fun setActiveChatThread(thread: ChatThread?) {
         _state.update { it.copy(activeChatThread = thread) }
+        if (thread != null) {
+            observeMessagesForActiveChat(thread.id)
+        } else {
+            chatMessagesJob?.cancel()
+        }
     }
 
     fun setViewingUserProfile(user: User?) {

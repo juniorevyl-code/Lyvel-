@@ -27,12 +27,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import com.example.model.Post
 import com.example.model.User
 import com.example.ui.components.LyvelAvatar
+import com.example.ui.components.OfflineConnectionBanner
 import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.viewmodel.LyvelViewModel
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExploreScreen(
     viewModel: LyvelViewModel,
@@ -80,6 +83,11 @@ fun ExploreScreen(
             .statusBarsPadding()
             .testTag("explore_screen")
     ) {
+        OfflineConnectionBanner(
+            connectionStatus = state.connectionStatus,
+            onRetryClick = { viewModel.refreshFromServer() }
+        )
+
         // Search Input Bar
         OutlinedTextField(
             value = searchText,
@@ -250,53 +258,64 @@ fun ExploreScreen(
             Spacer(modifier = Modifier.height(4.dp))
         }
 
-        // Explore Media Grid (Mosaic)
-        if (filteredPosts.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "No posts yet. Tap + on Home to upload a photo or video!",
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                contentPadding = PaddingValues(bottom = 80.dp),
-                modifier = Modifier
-                    .fillMaxSize()
-                    .testTag("explore_grid")
-            ) {
-                itemsIndexed(filteredPosts, key = { _, post -> post.id }) { _, post ->
-                    val isVideo = post.type == "video" || !post.videoUrl.isNullOrBlank()
-                    Box(
-                        modifier = Modifier
-                            .aspectRatio(1f)
-                            .padding(1.dp)
-                            .clickable { onPostClick(post) }
-                    ) {
-                        AsyncImage(
-                            model = post.mediaUrl,
-                            contentDescription = if (isVideo) "Explore video" else "Explore photo",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-
-                        if (isVideo) {
-                            Icon(
-                                imageVector = Icons.Default.PlayArrow,
-                                contentDescription = "Video",
-                                tint = Color.White,
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(6.dp)
-                                    .size(18.dp)
+        // Explore Media Grid (Mosaic) with Pull-to-Refresh
+        PullToRefreshBox(
+            isRefreshing = state.connectionStatus.isRefreshing,
+            onRefresh = { viewModel.refreshFromServer() },
+            modifier = Modifier.fillMaxSize()
+        ) {
+            if (filteredPosts.isEmpty()) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(24.dp)
+                ) {
+                    item {
+                        Box(
+                            modifier = Modifier.fillParentMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No posts yet. Tap + on Home to upload a photo or video!",
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    }
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    contentPadding = PaddingValues(bottom = 80.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("explore_grid")
+                ) {
+                    itemsIndexed(filteredPosts, key = { _, post -> post.id }) { _, post ->
+                        val isVideo = post.type == "video" || !post.videoUrl.isNullOrBlank()
+                        Box(
+                            modifier = Modifier
+                                .aspectRatio(1f)
+                                .padding(1.dp)
+                                .clickable { onPostClick(post) }
+                        ) {
+                            AsyncImage(
+                                model = post.mediaUrl,
+                                contentDescription = if (isVideo) "Explore video" else "Explore photo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+
+                            if (isVideo) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = "Video",
+                                    tint = Color.White,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(6.dp)
+                                        .size(18.dp)
+                                )
+                            }
                         }
                     }
                 }

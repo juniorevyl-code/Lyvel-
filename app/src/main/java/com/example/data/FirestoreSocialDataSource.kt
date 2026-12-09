@@ -14,8 +14,12 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.MemoryCacheSettings
+import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.ServerTimestamp
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -27,6 +31,39 @@ import kotlinx.coroutines.tasks.await
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+
+object LyvelFirestoreProvider {
+    private val configured = AtomicBoolean(false)
+
+    /**
+     * Initializes the configured named Firestore database with memory-only cache
+     * (disabling stale persistent disk cache) and enables Firestore networking.
+     */
+    fun getOnlineDatabase(context: Context): FirebaseFirestore {
+        val db = FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+        if (configured.compareAndSet(false, true)) {
+            runCatching {
+                val settings = FirebaseFirestoreSettings.Builder()
+                    .setLocalCacheSettings(MemoryCacheSettings.newBuilder().build())
+                    .build()
+                db.firestoreSettings = settings
+            }.onFailure { e ->
+                Log.w("LyvelFirestore", "Firestore settings already initialized: ${e.message}")
+            }
+        }
+        db.enableNetwork()
+        return db
+    }
+}
+
+data class ServerSnapshotResult<T>(
+    val items: List<T>,
+    val isFromCache: Boolean,
+    val hasPendingWrites: Boolean
+)
 
 enum class OperationType(val value: String) {
     CREATE("create"),
@@ -284,10 +321,20 @@ class FirestoreSocialDataSource(
     private val auth: FirebaseAuth = Firebase.auth
 ) {
     constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        LyvelFirestoreProvider.getOnlineDatabase(context)
     )
+
+    suspend fun ensureNetworkEnabled(): Result<Unit> {
+        return try {
+            db.enableNetwork().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("LyvelFirestore", "Failed to enable Firestore network: ${e.message}")
+            Result.failure(e)
+        }
+    }
 
     private fun requireUserId(): String {
         return auth.currentUser?.uid
@@ -306,17 +353,22 @@ class FirestoreSocialDataSource(
         return firestoreError ?: error
     }
 
-    fun observePublicPosts(): Flow<List<FirestorePost>> = flow {
+    fun observePublicPosts(): Flow<ServerSnapshotResult<FirestorePost>> = flow {
         val uid = requireUserId()
         val path = "posts"
+        db.enableNetwork()
         emitAll(
             db.collection(path)
                 .whereEqualTo("visibility", "public")
                 .limit(50)
-                .snapshots()
+                .snapshots(MetadataChanges.INCLUDE)
                 .map { snap ->
-                    snap.toObjects(FirestorePost::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                    ServerSnapshotResult(
+                        items = snap.toObjects(FirestorePost::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            .sortedByDescending { it.createdAt ?: Timestamp(0, 0) },
+                        isFromCache = snap.metadata.isFromCache,
+                        hasPendingWrites = snap.metadata.hasPendingWrites()
+                    )
                 }
                 .catch { error ->
                     val unwrapped = unwrapSnapshotError(error, OperationType.LIST, path, uid)
@@ -326,17 +378,43 @@ class FirestoreSocialDataSource(
         )
     }
 
-    fun observeActiveLiveSessions(): Flow<List<FirestoreLiveSession>> = flow {
+    suspend fun fetchPublicPostsFromServer(): Result<List<FirestorePost>> {
+        val path = "posts"
+        return try {
+            requireUserId()
+            db.enableNetwork().await()
+            val snap = db.collection(path)
+                .whereEqualTo("visibility", "public")
+                .limit(50)
+                .get(Source.SERVER)
+                .await()
+            val list = snap.toObjects(FirestorePost::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeActiveLiveSessions(): Flow<ServerSnapshotResult<FirestoreLiveSession>> = flow {
         val uid = requireUserId()
         val path = "live_sessions"
+        db.enableNetwork()
         emitAll(
             db.collection(path)
                 .whereEqualTo("active", true)
                 .limit(10)
-                .snapshots()
+                .snapshots(MetadataChanges.INCLUDE)
                 .map { snap ->
-                    snap.toObjects(FirestoreLiveSession::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                    ServerSnapshotResult(
+                        items = snap.toObjects(FirestoreLiveSession::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            .sortedByDescending { it.createdAt ?: Timestamp(0, 0) },
+                        isFromCache = snap.metadata.isFromCache,
+                        hasPendingWrites = snap.metadata.hasPendingWrites()
+                    )
                 }
                 .catch { error ->
                     val unwrapped = unwrapSnapshotError(error, OperationType.LIST, path, uid)
@@ -344,6 +422,27 @@ class FirestoreSocialDataSource(
                     throw unwrapped
                 }
         )
+    }
+
+    suspend fun fetchActiveLiveSessionsFromServer(): Result<List<FirestoreLiveSession>> {
+        val path = "live_sessions"
+        return try {
+            requireUserId()
+            db.enableNetwork().await()
+            val snap = db.collection(path)
+                .whereEqualTo("active", true)
+                .limit(10)
+                .get(Source.SERVER)
+                .await()
+            val list = snap.toObjects(FirestoreLiveSession::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
     }
 
     fun observeLiveComments(sessionId: String): Flow<List<LiveComment>> = flow {
@@ -353,7 +452,7 @@ class FirestoreSocialDataSource(
             db.collection("live_sessions").document(sessionId).collection("comments")
                 .whereEqualTo("sessionActive", true)
                 .limit(100)
-                .snapshots()
+                .snapshots(MetadataChanges.INCLUDE)
                 .map { snap ->
                     snap.toObjects(FirestoreLiveComment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedBy { it.createdAt ?: Timestamp(0, 0) }
@@ -374,7 +473,7 @@ class FirestoreSocialDataSource(
             db.collection("posts").document(postId).collection("comments")
                 .whereEqualTo("postVisibility", "public")
                 .limit(100)
-                .snapshots()
+                .snapshots(MetadataChanges.INCLUDE)
                 .map { snap ->
                     snap.toObjects(FirestorePostComment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
@@ -388,16 +487,21 @@ class FirestoreSocialDataSource(
         )
     }
 
-    fun observeUserChats(): Flow<List<ChatThread>> = flow {
+    fun observeUserChats(): Flow<ServerSnapshotResult<ChatThread>> = flow {
         val uid = requireUserId()
         val path = "users/$uid/chats"
+        db.enableNetwork()
         emitAll(
             db.collection("users").document(uid).collection("chats")
-                .snapshots()
+                .snapshots(MetadataChanges.INCLUDE)
                 .map { snap ->
-                    snap.toObjects(FirestoreChatThread::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedByDescending { it.lastTimestampMs }
-                        .map { it.toDomain() }
+                    ServerSnapshotResult(
+                        items = snap.toObjects(FirestoreChatThread::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            .sortedByDescending { it.lastTimestampMs }
+                            .map { it.toDomain() },
+                        isFromCache = snap.metadata.isFromCache,
+                        hasPendingWrites = snap.metadata.hasPendingWrites()
+                    )
                 }
                 .catch { error ->
                     val unwrapped = unwrapSnapshotError(error, OperationType.LIST, path, uid)
@@ -407,12 +511,36 @@ class FirestoreSocialDataSource(
         )
     }
 
+    suspend fun fetchUserChatsFromServer(): Result<List<ChatThread>> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "users/$uid/chats"
+        return try {
+            db.enableNetwork().await()
+            val snap = db.collection("users").document(uid).collection("chats")
+                .get(Source.SERVER)
+                .await()
+            val list = snap.toObjects(FirestoreChatThread::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedByDescending { it.lastTimestampMs }
+                .map { it.toDomain() }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
     fun observeChatMessages(chatId: String): Flow<List<DirectMessage>> = flow {
         val uid = requireUserId()
         val path = "users/$uid/chats/$chatId/messages"
         emitAll(
             db.collection("users").document(uid).collection("chats").document(chatId).collection("messages")
-                .snapshots()
+                .snapshots(MetadataChanges.INCLUDE)
                 .map { snap ->
                     snap.toObjects(FirestoreDirectMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedBy { it.createdAt ?: Timestamp(0, 0) }
@@ -424,6 +552,32 @@ class FirestoreSocialDataSource(
                     throw unwrapped
                 }
         )
+    }
+
+    suspend fun fetchChatMessagesFromServer(chatId: String): Result<List<DirectMessage>> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "users/$uid/chats/$chatId/messages"
+        return try {
+            db.enableNetwork().await()
+            val snap = db.collection("users").document(uid)
+                .collection("chats").document(chatId)
+                .collection("messages")
+                .get(Source.SERVER)
+                .await()
+            val list = snap.toObjects(FirestoreDirectMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedBy { it.createdAt ?: Timestamp(0, 0) }
+                .map { it.toDomain() }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
     }
 
     suspend fun createPost(
@@ -442,6 +596,7 @@ class FirestoreSocialDataSource(
         return try {
             val uid = requireUserId()
             require(postId.matches(Regex("^[a-zA-Z0-9_\\-]+$"))) { "Invalid post ID" }
+            db.enableNetwork().await()
             val cleanType = if (type == "video") "video" else "image"
             val docRef = db.collection("posts").document(postId)
             docPath = docRef.path
@@ -480,6 +635,7 @@ class FirestoreSocialDataSource(
         return try {
             requireUserId()
             require(postId.isNotBlank()) { "Post ID must not be blank" }
+            db.enableNetwork().await()
             db.collection("posts").document(postId).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -565,6 +721,7 @@ class FirestoreSocialDataSource(
         val docPath = "live_sessions/$sessionId"
         return try {
             val uid = requireUserId()
+            db.enableNetwork().await()
             val payload = mapOf(
                 "hostId" to uid,
                 "hostUsername" to hostUsername.take(64).ifBlank { "lyvel_user" },
@@ -673,8 +830,9 @@ class FirestoreSocialDataSource(
         }
         val chatPath = "users/$uid/chats/${thread.id}"
         return try {
+            db.enableNetwork().await()
             val chatRef = db.collection("users").document(uid).collection("chats").document(thread.id)
-            val existingChat = chatRef.get().await()
+            val existingChat = chatRef.get(Source.SERVER).await()
             val nowMs = System.currentTimeMillis()
             val preview = if (text.isNotBlank()) text.take(1000) else "Shared media"
             if (!existingChat.exists()) {
@@ -740,7 +898,7 @@ class FirestoreSocialDataSource(
         val chatPath = "users/$uid/chats/$chatId"
         return try {
             val chatRef = db.collection("users").document(uid).collection("chats").document(chatId)
-            val chatSnap = chatRef.get().await()
+            val chatSnap = chatRef.get(Source.SERVER).await()
             if (!chatSnap.exists()) return Result.success(Unit)
 
             val batch = db.batch()
