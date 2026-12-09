@@ -1,3 +1,4 @@
+
 {
   "project_info": {
     "project_number": "381026126013",
@@ -13,6 +14,14 @@
         }
       },
       "oauth_client": [
+        {
+          "client_id": "381026126013-21q4vnc86kkq9o9s643ibg8o0905hcfg.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.lyricpulse.krvwpm",
+            "certificate_hash": "16df738624b62120f1f03df38a401d4ad89eb2df"
+          }
+        },
         {
           "client_id": "381026126013-5pc4d8gtuhh5ki8vf3m34kvtkb1ag5h5.apps.googleusercontent.com",
           "client_type": 1,
@@ -56,6 +65,14 @@
           "android_info": {
             "package_name": "com.aistudio.lyvelsocial.zpqw",
             "certificate_hash": "7663ee2097afa52d243b16a9cf37c083ee9d69d7"
+          }
+        },
+        {
+          "client_id": "381026126013-qro472khe0bpcsk9ofbpkbv2ci1v8vsr.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.lyvelsocial.zpqw",
+            "certificate_hash": "16df738624b62120f1f03df38a401d4ad89eb2df"
           }
         },
         {
