@@ -10,6 +10,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import androidx.compose.ui.test.performClick
 
 class LyvelSocialRepositoryTest {
 
@@ -191,3 +192,29 @@ class LyvelSocialRepositoryTest {
         assertNull(repo.state.value.connectionStatus.syncError)
     }
 }
+
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+class MainActivityRobolectricTest {
+    @get:org.junit.Rule
+    val composeTestRule = androidx.compose.ui.test.junit4.createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun testClickLoginButtonOpensLoginScreen() {
+        // Fast-forward splash screen
+        composeTestRule.mainClock.advanceTimeBy(3000L)
+        composeTestRule.onNode(androidx.compose.ui.test.hasTestTag("welcome_login_btn")).assertExists()
+        composeTestRule.onNode(androidx.compose.ui.test.hasTestTag("welcome_login_btn")).performClick()
+        composeTestRule.onNode(androidx.compose.ui.test.hasTestTag("login_auth_screen")).assertExists()
+    }
+
+    @Test
+    fun testClickCreateAccountButtonOpensSignUpScreen() {
+        composeTestRule.mainClock.advanceTimeBy(3000L)
+        composeTestRule.onNode(androidx.compose.ui.test.hasTestTag("welcome_create_account_btn")).assertExists()
+        composeTestRule.onNode(androidx.compose.ui.test.hasTestTag("welcome_create_account_btn")).performClick()
+        composeTestRule.onNode(androidx.compose.ui.test.hasTestTag("signup_auth_screen")).assertExists()
+    }
+}
+
+
+
