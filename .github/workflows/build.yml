@@ -24,7 +24,7 @@ jobs:
         run: chmod +x gradlew
 
       - name: Create debug keystore
-        run: keytool -genkey -keystore debug.keystore -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -d "CN=AndroidDebug,O=Android,C=US"
+        run: keytool -genkeypair -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=AndroidDebug, O=Android, C=US" -noprompt
 
       - name: Build APK
         run: ./gradlew assembleDebug
