@@ -44,6 +44,7 @@ fun CreateContentModal(
     viewModel: LyvelViewModel,
     onDismiss: () -> Unit,
     onStartLive: () -> Unit,
+    initialTab: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -53,7 +54,7 @@ fun CreateContentModal(
     val uploadError = state.uploadError
     val isUploading = uploadState !is UploadProgressState.Idle
 
-    var selectedType by remember { mutableIntStateOf(0) } // 0: Post, 1: Story, 2: Short Video, 3: Live
+    var selectedType by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 3)) } // 0: Post, 1: Story, 2: Short Video, 3: Live
 
     val defaultPhotoUrl =
         "https://images.unsplash.com/photo-1534447677768-be436bb09401?w=800&auto=format&fit=crop&q=80"
@@ -64,6 +65,8 @@ fun CreateContentModal(
     var captionText by remember { mutableStateOf("") }
     var locationText by remember { mutableStateOf("") }
     var hashtagsText by remember { mutableStateOf("#lyvel #moment #vibes") }
+    var selectedLearnCategory by remember { mutableStateOf<String?>(null) }
+    var isAgeRestricted by remember { mutableStateOf(false) }
     var liveTitle by remember { mutableStateOf("Live broadcast ✨ Ask me anything!") }
 
     DisposableEffect(Unit) {
@@ -317,6 +320,53 @@ fun CreateContentModal(
                         modifier = Modifier.fillMaxWidth()
                     )
 
+                    // Optional LYVEL School Topic
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "LYVEL School Topic (Optional)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        val learnOptions = listOf(
+                            null to "Regular Post",
+                            "school" to "School",
+                            "business" to "Business",
+                            "farming" to "Farming",
+                            "tech" to "Tech"
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(learnOptions) { (key, label) ->
+                                FilterChip(
+                                    selected = selectedLearnCategory == key,
+                                    onClick = { selectedLearnCategory = key },
+                                    label = { Text(label, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
+
+                    if (!state.currentUser.isUnder18) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("18+ Age Restricted", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "Hide this post from Under-18 Youth Safe accounts",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = isAgeRestricted,
+                                onCheckedChange = { isAgeRestricted = it }
+                            )
+                        }
+                    }
+
                     Button(
                         onClick = {
                             val tags = hashtagsText.split(" ").filter { it.isNotBlank() }
@@ -328,7 +378,9 @@ fun CreateContentModal(
                                     caption = captionText,
                                     hashtags = tags,
                                     location = locationText.ifBlank { null },
-                                    alsoAddReel = isSelectedVideo
+                                    alsoAddReel = isSelectedVideo,
+                                    learnCategory = selectedLearnCategory,
+                                    isAgeRestricted = if (state.currentUser.isUnder18) false else isAgeRestricted
                                 )
                                 if (result.isSuccess) {
                                     Toast.makeText(
@@ -356,35 +408,47 @@ fun CreateContentModal(
                     }
                 }
                 1 -> {
-                    // New Story View
+                    // New Story View (Photo or Video, disappears in 24 hours)
                     MediaPreviewBox(
                         mediaUrl = selectedMediaUrl,
                         isVideo = isSelectedVideo,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(200.dp)
+                            .height(210.dp)
                     )
 
                     OutlinedTextField(
                         value = captionText,
                         onValueChange = { captionText = it },
                         enabled = !isUploading,
-                        label = { Text("Add text or sticker to story...") },
+                        label = { Text("Add text or caption to 24h story...") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("story_caption_input")
                     )
 
                     Button(
                         onClick = {
-                            viewModel.createStory(
-                                mediaUrl = selectedMediaUrl,
-                                caption = captionText.ifBlank { "Daily vibes on Lyvel ✨" },
-                                stickers = listOf("✨ New Story", "🔥 Lyvel Vibe"),
-                                musicTrack = "Golden Hour Sound"
-                            )
-                            Toast.makeText(context, "Story published! Disappears in 24 hours.", Toast.LENGTH_SHORT).show()
-                            onDismiss()
+                            scope.launch {
+                                val result = viewModel.publishStory(
+                                    context = context,
+                                    mediaUriString = selectedMediaUrl,
+                                    isVideo = isSelectedVideo,
+                                    caption = captionText.ifBlank { "Daily vibes on Lyvel ✨" },
+                                    stickers = listOf("✨ 24h Story", "🔥 Lyvel Vibe"),
+                                    musicTrack = "Golden Hour Sound"
+                                )
+                                if (result.isSuccess) {
+                                    Toast.makeText(
+                                        context,
+                                        "Story published! Disappears in 24 hours.",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    onDismiss()
+                                }
+                            }
                         },
                         enabled = !isUploading,
                         colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
@@ -392,8 +456,13 @@ fun CreateContentModal(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
+                            .testTag("publish_story_button")
                     ) {
-                        Text("Publish Story (24h)", fontWeight = FontWeight.Bold, color = Color.White)
+                        Text(
+                            text = if (isUploading) "Publishing Story..." else "Publish Story (24h)",
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
                     }
                 }
                 2 -> {
@@ -437,6 +506,31 @@ fun CreateContentModal(
                         modifier = Modifier.fillMaxWidth()
                     )
 
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "LYVEL School Topic (Optional)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        val learnOptions = listOf(
+                            null to "Entertainment",
+                            "school" to "School",
+                            "business" to "Business",
+                            "farming" to "Farming",
+                            "tech" to "Tech"
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(learnOptions) { (key, label) ->
+                                FilterChip(
+                                    selected = selectedLearnCategory == key,
+                                    onClick = { selectedLearnCategory = key },
+                                    label = { Text(label, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
+
                     Button(
                         onClick = {
                             if (!isSelectedVideo) {
@@ -451,7 +545,9 @@ fun CreateContentModal(
                                     caption = captionText.ifBlank { "Fresh short video clip! Feel the energy ⚡" },
                                     hashtags = listOf("#lyvelshorts", "#trending", "#explore"),
                                     location = null,
-                                    alsoAddReel = true
+                                    alsoAddReel = true,
+                                    learnCategory = selectedLearnCategory,
+                                    isAgeRestricted = if (state.currentUser.isUnder18) false else isAgeRestricted
                                 )
                                 if (result.isSuccess) {
                                     Toast.makeText(context, "Short video published!", Toast.LENGTH_SHORT).show()

@@ -114,6 +114,23 @@ test("Posts: valid video and image creates succeed; missing videoUrl or ghost fi
     })
   );
 
+  // Valid image post with learnCategory and ageRestricted
+  await assertSucceeds(
+    aliceDb.collection("posts").doc("post_learn_1").set({
+      ...baseVideoPost(ALICE_UID, past),
+      learnCategory: "farming",
+      ageRestricted: false,
+    })
+  );
+
+  // Reject invalid learnCategory enum
+  await assertFails(
+    aliceDb.collection("posts").doc("post_bad_learn").set({
+      ...baseImagePost(ALICE_UID, "public", past),
+      learnCategory: "invalid_topic",
+    })
+  );
+
   // Reject future client timestamp
   await assertFails(
     aliceDb.collection("posts").doc("post_future").set(
@@ -274,3 +291,126 @@ test("User chats and messages enforce strict owner isolation and read/unread tog
     bobDb.collection("users").doc(ALICE_UID).collection("chats").doc("chat_1").collection("messages").get()
   );
 });
+
+test("Stories: 24h photo & video stories enforce schema, public visibility query, reactions, and delete ownership", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const past = new Date(Date.now() - 4000);
+  const expiresAtMs = Date.now() + 86400000;
+
+  await assertFails(unauthDb.collection("stories").where("visibility", "==", "public").get());
+
+  // Valid photo story
+  await assertSucceeds(
+    aliceDb.collection("stories").doc("story_photo_1").set({
+      authorId: ALICE_UID,
+      authorName: "alice",
+      authorAvatar: "https://example.com/a.jpg",
+      authorVerified: false,
+      mediaType: "image",
+      mediaUrl: "https://example.com/story.jpg",
+      caption: "24h moment",
+      stickers: ["New Story"],
+      musicTrack: "Golden Hour",
+      visibility: "public",
+      likesCount: 0,
+      viewsCount: 0,
+      expiresAtMs,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Valid video story
+  await assertSucceeds(
+    aliceDb.collection("stories").doc("story_video_1").set({
+      authorId: ALICE_UID,
+      authorName: "alice",
+      mediaType: "video",
+      mediaUrl: "https://example.com/story.mp4",
+      videoUrl: "https://example.com/story.mp4",
+      caption: "Clip",
+      visibility: "public",
+      likesCount: 0,
+      viewsCount: 0,
+      expiresAtMs,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Reject video story missing videoUrl
+  await assertFails(
+    aliceDb.collection("stories").doc("story_bad_video").set({
+      authorId: ALICE_UID,
+      authorName: "alice",
+      mediaType: "video",
+      mediaUrl: "https://example.com/story.mp4",
+      caption: "Clip",
+      visibility: "public",
+      likesCount: 0,
+      viewsCount: 0,
+      expiresAtMs,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Reject spoofed authorId and @DocumentId 'id' ghost field
+  await assertFails(
+    aliceDb.collection("stories").doc("story_spoof").set({
+      authorId: BOB_UID,
+      authorName: "bob",
+      mediaType: "image",
+      mediaUrl: "https://example.com/story.jpg",
+      caption: "Spoof",
+      visibility: "public",
+      likesCount: 0,
+      viewsCount: 0,
+      expiresAtMs,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("stories").doc("story_ghost").set({
+      id: "story_ghost",
+      authorId: ALICE_UID,
+      authorName: "alice",
+      mediaType: "image",
+      mediaUrl: "https://example.com/story.jpg",
+      caption: "Ghost",
+      visibility: "public",
+      likesCount: 0,
+      viewsCount: 0,
+      expiresAtMs,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Filtered list query succeeds; unfiltered query fails
+  await assertSucceeds(bobDb.collection("stories").where("visibility", "==", "public").get());
+  await assertFails(bobDb.collection("stories").get());
+
+  // Bob can increment likesCount/viewsCount but cannot hijack caption or delete Alice's story
+  await assertSucceeds(
+    bobDb.collection("stories").doc("story_photo_1").update({
+      likesCount: 1,
+      viewsCount: 1,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    bobDb.collection("stories").doc("story_photo_1").update({
+      caption: "Edited",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(bobDb.collection("stories").doc("story_photo_1").delete());
+
+  // Author can delete own story
+  await assertSucceeds(aliceDb.collection("stories").doc("story_photo_1").delete());
+});
+

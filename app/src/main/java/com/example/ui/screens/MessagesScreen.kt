@@ -80,8 +80,19 @@ fun MessagesScreen(
             onReact = { msgId, emoji ->
                 viewModel.reactToMessage(thread.id, msgId, emoji)
             },
-            onDelete = { msgId ->
-                viewModel.deleteMessage(thread.id, msgId)
+            onDelete = { msgId, forEveryone ->
+                viewModel.deleteMessage(thread.id, msgId, forEveryone)
+            },
+            onDeleteChat = {
+                viewModel.deleteChatThread(thread.id)
+                viewModel.setActiveChatThread(null)
+            },
+            onBlockUser = { userId ->
+                viewModel.blockUser(userId)
+                viewModel.setActiveChatThread(null)
+            },
+            onUnblockUser = { userId ->
+                viewModel.unblockUser(userId)
             },
             onReport = { reason ->
                 viewModel.reportEntity(thread.id, "CHAT", "Reported conversation", reason)
@@ -448,7 +459,10 @@ private fun ChatRoomView(
     onToggleMessageRead: (String, Boolean) -> Unit,
     onSendMessage: (String, String?) -> Unit,
     onReact: (String, String) -> Unit,
-    onDelete: (String) -> Unit,
+    onDelete: (String, Boolean) -> Unit,
+    onDeleteChat: () -> Unit,
+    onBlockUser: (String) -> Unit,
+    onUnblockUser: (String) -> Unit,
     onReport: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -476,7 +490,7 @@ private fun ChatRoomView(
     }
 
     val isOwnerBroadcastGroup = thread.id == "chat_group"
-    val isOwner = currentUser.id == "user_me"
+    val isDeveloper = currentUser.isDeveloper
 
     val selectedBgColor = remember(chatAppearance.bgColorId) {
         chatColorBackgrounds.firstOrNull { it.id == chatAppearance.bgColorId }
@@ -498,7 +512,12 @@ private fun ChatRoomView(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = if (isOwnerBroadcastGroup) "Official Owner Broadcast (Private Contacts)" else if (thread.isOnline) "Active now" else "Offline",
+                                text = when {
+                                    isOwnerBroadcastGroup && isDeveloper -> "Developer Controls • ${thread.participants.size} members joined"
+                                    isOwnerBroadcastGroup -> "Official LYVEL Updates (Read-Only)"
+                                    thread.isOnline -> "Active now"
+                                    else -> "Offline"
+                                },
                                 fontSize = 11.sp,
                                 color = if (thread.isOnline) LyvelGreen else MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -540,15 +559,16 @@ private fun ChatRoomView(
                     .fillMaxWidth()
                     .navigationBarsPadding()
             ) {
-                if (isOwnerBroadcastGroup && !isOwner) {
+                if (isOwnerBroadcastGroup && !isDeveloper) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
+                            .padding(16.dp)
+                            .testTag("developer_channel_readonly_banner"),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "🔒 Owner Broadcast Only. Engage by liking & commenting under permission.",
+                            text = "🔒 Official LYVEL Developer Channel — Read-only updates. Member list & replies are private.",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -576,7 +596,7 @@ private fun ChatRoomView(
                         OutlinedTextField(
                             value = inputText,
                             onValueChange = { inputText = it },
-                            placeholder = { Text(if (isOwnerBroadcastGroup) "Broadcast announcement..." else "Message...", fontSize = 14.sp) },
+                            placeholder = { Text(if (isOwnerBroadcastGroup) "Post developer update..." else "Message...", fontSize = 14.sp) },
                             singleLine = true,
                             shape = CircleShape,
                             colors = OutlinedTextFieldDefaults.colors(
@@ -669,14 +689,18 @@ private fun ChatRoomView(
                         ) {
                             Column(modifier = Modifier.padding(12.dp)) {
                                 Text(
-                                    text = "📢 Official Owner Broadcast Channel",
+                                    text = "📢 Official LYVEL Developer Channel",
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 14.sp,
                                     color = LyvelSunsetCoral
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "Member contacts are strictly isolated for privacy. Only the developer/owner can broadcast announcements. You can engage via likes and comments.",
+                                    text = if (isDeveloper) {
+                                        "Developer mode active (${thread.participants.size} members joined). Only you can post updates here."
+                                    } else {
+                                        "Official app updates from the LYVEL developer. Member contacts and counts are kept private."
+                                    },
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -762,25 +786,54 @@ private fun ChatRoomView(
                                 }
                             }
 
-                            // Read / Unread indicator + optional reaction
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.padding(top = 2.dp, start = 4.dp, end = 4.dp)
-                            ) {
-                                Text(
-                                    text = if (msg.isRead) "Read ✓✓" else "Unread",
-                                    fontSize = 10.sp,
-                                    color = if (msg.isRead) LyvelGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.testTag("message_read_status_${msg.id}")
-                                )
+                            // Read / Unread / Delivered indicator for sent messages only (zero status label for received messages)
+                            if (isMe) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(top = 2.dp, start = 4.dp, end = 4.dp)
+                                ) {
+                                    val statusText = when {
+                                        msg.isRead -> "Read ✓✓"
+                                        msg.isDelivered -> "Delivered ✓"
+                                        else -> "Sending..."
+                                    }
+                                    val statusColor = when {
+                                        msg.isRead -> LyvelGreen
+                                        msg.isDelivered -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                    }
 
-                                if (msg.reactionEmoji != null) {
+                                    Text(
+                                        text = statusText,
+                                        fontSize = 10.sp,
+                                        color = statusColor,
+                                        modifier = Modifier.testTag("message_read_status_${msg.id}")
+                                    )
+
+                                    if (msg.reactionEmoji != null) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                            modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                                        ) {
+                                            Text(
+                                                text = msg.reactionEmoji,
+                                                fontSize = 12.sp,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            } else if (msg.reactionEmoji != null) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(top = 2.dp, start = 4.dp, end = 4.dp)
+                                ) {
                                     Surface(
                                         shape = CircleShape,
                                         color = MaterialTheme.colorScheme.surfaceVariant,
-                                        modifier = Modifier
-                                            .border(1.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                                        modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.surface, CircleShape)
                                     ) {
                                         Text(
                                             text = msg.reactionEmoji,
@@ -846,18 +899,31 @@ private fun ChatRoomView(
                         Text(if (targetMsg.isRead) "Mark as Unread" else "Mark as Read")
                     }
 
-                    if (targetMsg.senderId == currentUser.id || targetMsg.senderId == "user_me" || isOwner) {
-                        Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Button(
+                        onClick = {
+                            onDelete(targetMsg.id, false)
+                            selectedMessageForOptions = null
+                            Toast.makeText(context, "Deleted for me", Toast.LENGTH_SHORT).show()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Delete for Me")
+                    }
+
+                    if (targetMsg.senderId == currentUser.id || targetMsg.senderId == "user_me" || isDeveloper) {
+                        Spacer(modifier = Modifier.height(6.dp))
                         Button(
                             onClick = {
-                                onDelete(targetMsg.id)
+                                onDelete(targetMsg.id, true)
                                 selectedMessageForOptions = null
-                                Toast.makeText(context, "Message deleted", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Deleted for everyone", Toast.LENGTH_SHORT).show()
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Delete Message")
+                            Text("Delete for Everyone")
                         }
                     }
                 }
@@ -866,6 +932,7 @@ private fun ChatRoomView(
 
         // Chat Background & Theme Customization Sheet
         if (showChatOptions) {
+            val isUserBlocked = currentUser.blockedUserIds.contains(thread.otherUser.id)
             ChatCustomizationSheet(
                 chatId = thread.id,
                 currentSettings = chatAppearance,
@@ -881,6 +948,19 @@ private fun ChatRoomView(
                 onReportChat = {
                     onReport("Reported content")
                     Toast.makeText(context, "Report submitted", Toast.LENGTH_SHORT).show()
+                },
+                isBlocked = isUserBlocked,
+                onBlockUser = {
+                    onBlockUser(thread.otherUser.id)
+                    Toast.makeText(context, "User blocked", Toast.LENGTH_SHORT).show()
+                },
+                onUnblockUser = {
+                    onUnblockUser(thread.otherUser.id)
+                    Toast.makeText(context, "User unblocked", Toast.LENGTH_SHORT).show()
+                },
+                onDeleteChat = {
+                    onDeleteChat()
+                    Toast.makeText(context, "Chat deleted", Toast.LENGTH_SHORT).show()
                 },
                 onDismiss = { showChatOptions = false }
             )

@@ -126,6 +126,8 @@ data class FirestorePost(
     val hashtags: List<String> = emptyList(),
     val location: String? = null,
     val visibility: String = "public",
+    val learnCategory: String? = null,
+    val ageRestricted: Boolean = false,
     val likesCount: Long = 0L,
     val commentsCount: Long = 0L,
     val sharesCount: Long = 0L,
@@ -162,7 +164,60 @@ data class FirestorePost(
             isReposted = repostedPostIds.contains(id),
             isSaved = savedPostIds.contains(id),
             viewsCount = viewsCount,
+            learnCategory = learnCategory,
+            isAgeRestricted = ageRestricted,
             createdAt = createdAt?.toDate()?.time ?: System.currentTimeMillis()
+        )
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class FirestoreStory(
+    @DocumentId val id: String = "",
+    val authorId: String = "",
+    val authorName: String = "",
+    val authorAvatar: String = "",
+    val authorVerified: Boolean = false,
+    val mediaType: String = "image",
+    val mediaUrl: String = "",
+    val videoUrl: String? = null,
+    val caption: String = "",
+    val stickers: List<String> = emptyList(),
+    val musicTrack: String? = null,
+    val visibility: String = "public",
+    val likesCount: Long = 0L,
+    val viewsCount: Long = 0L,
+    val expiresAtMs: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toDomain(
+        likedStoryIds: Set<String> = emptySet(),
+        viewedStoryIds: Set<String> = emptySet()
+    ): Story {
+        val resolvedType = if (mediaType == "video" || !videoUrl.isNullOrBlank()) "video" else "image"
+        val resolvedMedia = mediaUrl.ifBlank { videoUrl.orEmpty() }
+        val resolvedCreated = createdAt?.toDate()?.time ?: System.currentTimeMillis()
+        val resolvedExpires = if (expiresAtMs > 0L) expiresAtMs else resolvedCreated + 86_400_000L
+        return Story(
+            id = id,
+            authorId = authorId,
+            authorName = authorName,
+            authorAvatar = authorAvatar,
+            isAuthorVerified = authorVerified,
+            mediaType = resolvedType,
+            mediaUrl = resolvedMedia,
+            videoUrl = videoUrl ?: if (resolvedType == "video") resolvedMedia else null,
+            caption = caption,
+            stickers = stickers,
+            musicTrack = musicTrack,
+            likesCount = likesCount.toInt(),
+            isLiked = likedStoryIds.contains(id),
+            viewsCount = viewsCount.toInt(),
+            timestamp = resolvedCreated,
+            expiresAt = resolvedExpires,
+            isViewed = viewedStoryIds.contains(id)
         )
     }
 }
@@ -299,6 +354,7 @@ data class FirestoreDirectMessage(
     val text: String = "",
     val mediaUrl: String? = null,
     val read: Boolean = false,
+    val delivered: Boolean = true,
     val reactionEmoji: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -312,6 +368,7 @@ data class FirestoreDirectMessage(
         mediaUrl = mediaUrl,
         timestamp = createdAt?.toDate()?.time ?: System.currentTimeMillis(),
         isRead = read,
+        isDelivered = delivered,
         reactionEmoji = reactionEmoji
     )
 }
@@ -389,6 +446,56 @@ class FirestoreSocialDataSource(
                 .get(Source.SERVER)
                 .await()
             val list = snap.toObjects(FirestorePost::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observePublicStories(): Flow<ServerSnapshotResult<FirestoreStory>> = flow {
+        val uid = requireUserId()
+        val path = "stories"
+        db.enableNetwork()
+        emitAll(
+            db.collection(path)
+                .whereEqualTo("visibility", "public")
+                .limit(50)
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snap ->
+                    val nowMs = System.currentTimeMillis()
+                    ServerSnapshotResult(
+                        items = snap.toObjects(FirestoreStory::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            .filter { it.expiresAtMs > nowMs }
+                            .sortedByDescending { it.createdAt ?: Timestamp(0, 0) },
+                        isFromCache = snap.metadata.isFromCache,
+                        hasPendingWrites = snap.metadata.hasPendingWrites()
+                    )
+                }
+                .catch { error ->
+                    val unwrapped = unwrapSnapshotError(error, OperationType.LIST, path, uid)
+                    if (unwrapped is CancellationException) throw unwrapped
+                    throw unwrapped
+                }
+        )
+    }
+
+    suspend fun fetchPublicStoriesFromServer(): Result<List<FirestoreStory>> {
+        val path = "stories"
+        return try {
+            requireUserId()
+            db.enableNetwork().await()
+            val snap = db.collection(path)
+                .whereEqualTo("visibility", "public")
+                .limit(50)
+                .get(Source.SERVER)
+                .await()
+            val nowMs = System.currentTimeMillis()
+            val list = snap.toObjects(FirestoreStory::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .filter { it.expiresAtMs > nowMs }
                 .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
             Result.success(list)
         } catch (e: CancellationException) {
@@ -590,7 +697,9 @@ class FirestoreSocialDataSource(
         videoUrl: String?,
         caption: String,
         hashtags: List<String>,
-        location: String?
+        location: String?,
+        learnCategory: String? = null,
+        ageRestricted: Boolean = false
     ): Result<Unit> {
         var docPath = "posts/$postId"
         return try {
@@ -598,6 +707,8 @@ class FirestoreSocialDataSource(
             require(postId.matches(Regex("^[a-zA-Z0-9_\\-]+$"))) { "Invalid post ID" }
             db.enableNetwork().await()
             val cleanType = if (type == "video") "video" else "image"
+            val validLearnCategory = learnCategory?.trim()?.lowercase()
+                ?.takeIf { it in setOf("school", "business", "farming", "tech") }
             val docRef = db.collection("posts").document(postId)
             docPath = docRef.path
             val payload = mapOf(
@@ -612,6 +723,8 @@ class FirestoreSocialDataSource(
                 "hashtags" to hashtags.take(30),
                 "location" to location?.takeIf { it.isNotBlank() }?.take(120),
                 "visibility" to "public",
+                "learnCategory" to validLearnCategory,
+                "ageRestricted" to ageRestricted,
                 "likesCount" to 0L,
                 "commentsCount" to 0L,
                 "sharesCount" to 0L,
@@ -651,6 +764,74 @@ class FirestoreSocialDataSource(
         return try {
             requireUserId()
             db.collection("posts").document(postId).update(
+                mapOf(
+                    field to FieldValue.increment(delta),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createStory(
+        storyId: String,
+        authorName: String,
+        authorAvatar: String,
+        authorVerified: Boolean,
+        mediaType: String,
+        mediaUrl: String,
+        videoUrl: String?,
+        caption: String,
+        stickers: List<String>,
+        musicTrack: String?,
+        expiresAtMs: Long
+    ): Result<Unit> {
+        var docPath = "stories/$storyId"
+        return try {
+            val uid = requireUserId()
+            require(storyId.matches(Regex("^[a-zA-Z0-9_\\-]+$"))) { "Invalid story ID" }
+            db.enableNetwork().await()
+            val cleanType = if (mediaType == "video") "video" else "image"
+            val docRef = db.collection("stories").document(storyId)
+            docPath = docRef.path
+            val payload = mapOf(
+                "authorId" to uid,
+                "authorName" to authorName.take(64).ifBlank { "lyvel_user" },
+                "authorAvatar" to authorAvatar.take(2048),
+                "authorVerified" to authorVerified,
+                "mediaType" to cleanType,
+                "mediaUrl" to mediaUrl.take(2048),
+                "videoUrl" to if (cleanType == "video") (videoUrl ?: mediaUrl).take(2048) else null,
+                "caption" to caption.take(500),
+                "stickers" to stickers.take(10),
+                "musicTrack" to musicTrack?.takeIf { it.isNotBlank() }?.take(120),
+                "visibility" to "public",
+                "likesCount" to 0L,
+                "viewsCount" to 0L,
+                "expiresAtMs" to expiresAtMs,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            docRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun incrementStoryCounter(storyId: String, field: String, delta: Long = 1L): Result<Unit> {
+        val docPath = "stories/$storyId"
+        return try {
+            requireUserId()
+            db.collection("stories").document(storyId).update(
                 mapOf(
                     field to FieldValue.increment(delta),
                     "updatedAt" to FieldValue.serverTimestamp()

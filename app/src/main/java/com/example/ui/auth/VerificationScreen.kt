@@ -1,9 +1,9 @@
 package com.example.ui.auth
 
+import android.app.Activity
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -40,24 +40,61 @@ fun VerificationScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val activity = context as? Activity
     var codeInput by remember(target, isEmail) { mutableStateOf("") }
     var errorMessage by remember(target, isEmail) { mutableStateOf<String?>(null) }
-    var activeCode by remember(target, isEmail) { mutableStateOf(viewModel.currentVerificationCode) }
-    var countdown by remember(target, isEmail) { mutableIntStateOf(60) }
+    var smsStatusMessage by remember(target, isEmail) { mutableStateOf<String?>(null) }
+    var smsStatusIsWarning by remember(target, isEmail) { mutableStateOf(false) }
+    var attemptsLeft by remember(target, isEmail) { mutableIntStateOf(viewModel.verificationAttemptsLeft) }
+    var countdown by remember(target, isEmail) { mutableIntStateOf(120) } // 2 minutes (120s)
+    var timerSession by remember(target, isEmail) { mutableIntStateOf(0) }
     var canResend by remember(target, isEmail) { mutableStateOf(false) }
+    var isVerifying by remember(target, isEmail) { mutableStateOf(false) }
 
     BackHandler { onBack() }
 
-    // 60 seconds countdown timer
-    LaunchedEffect(key1 = countdown, key2 = target, key3 = isEmail) {
-        if (countdown > 0) {
-            delay(1000L)
-            countdown--
-            if (countdown == 0) {
-                canResend = true
+    val triggerSmsVerification: (Boolean, Boolean) -> Unit = { isResend, forceAttempt ->
+        viewModel.sendPhoneVerificationSms(
+            activity = activity,
+            phoneNumber = target,
+            isResend = isResend,
+            forceAttempt = forceAttempt,
+            onCodeSent = {
+                smsStatusIsWarning = false
+                smsStatusMessage = "SMS code sent to $target via Firebase Auth."
+            },
+            onAutoVerified = { nextState ->
+                Toast.makeText(context, "Phone verified automatically!", Toast.LENGTH_SHORT).show()
+                onVerified(nextState)
+            },
+            onFallbackInfo = { info, isWarning ->
+                smsStatusIsWarning = isWarning
+                smsStatusMessage = info
             }
+        )
+    }
+
+    // Trigger Firebase Phone Auth SMS OTP when verifying a phone number
+    LaunchedEffect(target, isEmail) {
+        if (!isEmail) {
+            triggerSmsVerification(false, false)
         }
     }
+
+    // 120 seconds (2-minute) expiration timer
+    LaunchedEffect(target, isEmail, timerSession) {
+        countdown = 120
+        canResend = false
+        while (countdown > 0) {
+            delay(1000L)
+            countdown--
+        }
+        canResend = true
+    }
+
+    val mins = countdown / 60
+    val secs = countdown % 60
+    val timerFormatted = "%02d:%02d".format(mins, secs)
 
     Box(
         modifier = modifier
@@ -118,43 +155,23 @@ fun VerificationScreen(
 
             Text(
                 text = if (isEmail) {
-                    "Enter the 6-digit verification code sent to:\n$target"
+                    "Enter the 6-digit verification code sent to $target."
                 } else {
-                    "Enter the 6-digit SMS OTP code sent to:\n$target"
+                    "Firebase sent an SMS code to $target.\nCode expires in $timerFormatted • $attemptsLeft tries remaining."
                 },
                 fontSize = 13.sp,
-                color = Color.White.copy(alpha = 0.75f),
+                color = Color.White.copy(alpha = 0.78f),
                 textAlign = TextAlign.Center
             )
 
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Delivered Code Preview Banner (ensures the user can inspect the dispatched 6-digit code)
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = LyvelGreen.copy(alpha = 0.12f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, LyvelGreen.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = if (isEmail) "Verification Email Dispatched" else "SMS OTP Dispatched",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = LyvelGreen
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "Your 6-digit code: $activeCode  (or 123456)",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White
-                    )
-                }
+            smsStatusMessage?.let { info ->
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = info,
+                    fontSize = 11.sp,
+                    color = if (smsStatusIsWarning) Color(0xFFFBBF24) else LyvelGreen,
+                    textAlign = TextAlign.Center
+                )
             }
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -167,9 +184,9 @@ fun VerificationScreen(
                         errorMessage = null
                     }
                 },
-                label = { Text(if (isEmail) "6-Digit Email Code" else "6-Digit SMS OTP") },
+                label = { Text("6-Digit Verification Code") },
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = Color(0xFF1A1C28),
@@ -185,12 +202,13 @@ fun VerificationScreen(
             )
 
             if (errorMessage != null) {
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = errorMessage!!,
                     color = MaterialTheme.colorScheme.error,
                     fontSize = 13.sp,
-                    textAlign = TextAlign.Center
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.testTag("verification_error_text")
                 )
             }
 
@@ -198,65 +216,91 @@ fun VerificationScreen(
 
             Button(
                 onClick = {
-                    val res = viewModel.verifyCode(codeInput, isEmail)
-                    if (res.isSuccess) {
-                        val next = res.getOrThrow()
-                        Toast.makeText(
-                            context,
-                            if (isEmail) "Email verified & saved!" else "Phone OTP verified & saved!",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        activeCode = viewModel.currentVerificationCode
-                        onVerified(next)
+                    if (isVerifying) return@Button
+                    isVerifying = true
+                    if (isEmail) {
+                        val res = viewModel.verifyCode(codeInput, isEmail = true)
+                        attemptsLeft = viewModel.verificationAttemptsLeft
+                        isVerifying = false
+                        if (res.isSuccess) {
+                            Toast.makeText(context, "Verified successfully!", Toast.LENGTH_SHORT).show()
+                            onVerified(res.getOrNull() ?: AuthScreenState.ProfileSetup)
+                        } else {
+                            errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Invalid verification code."
+                        }
                     } else {
-                        errorMessage = res.exceptionOrNull()?.message ?: "Invalid code"
+                        viewModel.verifyPhoneOtp(codeInput) { res ->
+                            attemptsLeft = viewModel.verificationAttemptsLeft
+                            isVerifying = false
+                            if (res.isSuccess) {
+                                Toast.makeText(context, "Phone verified!", Toast.LENGTH_SHORT).show()
+                                onVerified(res.getOrNull() ?: AuthScreenState.ProfileSetup)
+                            } else {
+                                errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Invalid SMS code."
+                            }
+                        }
                     }
                 },
+                enabled = !isVerifying,
                 colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
-                shape = RoundedCornerShape(28.dp),
+                shape = RoundedCornerShape(26.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
-                    .testTag("verify_submit_btn")
+                    .height(50.dp)
+                    .testTag("verification_submit_btn")
             ) {
-                Text(
-                    text = if (isEmail) "Verify Email" else "Verify OTP",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
-                )
+                if (isVerifying) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(20.dp)
+                    )
+                } else {
+                    Text("Verify Code", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                }
             }
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Resend Code / Resend OTP button with 60s countdown
-            OutlinedButton(
+            TextButton(
                 onClick = {
-                    if (canResend) {
-                        val newCode = viewModel.resendCode()
-                        activeCode = newCode
-                        Toast.makeText(
-                            context,
-                            if (isEmail) "New verification code sent: $newCode" else "New SMS OTP sent: $newCode",
-                            Toast.LENGTH_LONG
-                        ).show()
-                        countdown = 60
-                        canResend = false
+                    if (canResend || countdown == 0 || attemptsLeft == 0) {
+                        viewModel.resendCode()
+                        attemptsLeft = viewModel.verificationAttemptsLeft
+                        timerSession++
+                        errorMessage = null
+                        if (!isEmail) {
+                            triggerSmsVerification(true, false)
+                        }
+                        Toast.makeText(context, "New verification code sent to $target", Toast.LENGTH_SHORT).show()
                     }
                 },
-                enabled = canResend,
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier.testTag("verify_resend_btn")
+                enabled = canResend || countdown == 0 || attemptsLeft == 0
             ) {
                 Text(
-                    text = if (canResend) {
-                        if (isEmail) "Resend Code" else "Resend OTP"
+                    text = if (canResend || countdown == 0 || attemptsLeft == 0) {
+                        "Resend Code"
                     } else {
-                        if (isEmail) "Resend Code in ${countdown}s" else "Resend OTP in ${countdown}s"
+                        "Expires in $timerFormatted"
                     },
-                    color = if (canResend) LyvelSunsetCoral else Color.White.copy(alpha = 0.55f),
+                    color = if (canResend || countdown == 0 || attemptsLeft == 0) LyvelSunsetCoral else Color.White.copy(alpha = 0.55f),
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold
                 )
+            }
+
+            if (!isEmail && smsStatusIsWarning && viewModel.canUseLiveFirebaseSms(context)) {
+                Spacer(modifier = Modifier.height(4.dp))
+                TextButton(
+                    onClick = { triggerSmsVerification(false, true) },
+                    modifier = Modifier.testTag("verification_send_live_sms_btn")
+                ) {
+                    Text(
+                        text = "Try Sending Live Firebase SMS",
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 12.sp
+                    )
+                }
             }
         }
     }

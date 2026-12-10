@@ -1,13 +1,18 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -21,8 +26,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.HomeFeedMode
+import com.example.model.LearnTopic
 import com.example.ui.components.LyvelTopAppBar
 import com.example.ui.components.OfflineConnectionBanner
+import com.example.ui.theme.LyvelCyan
 import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.viewmodel.LyvelViewModel
 
@@ -32,6 +40,7 @@ fun HomeScreen(
     viewModel: LyvelViewModel,
     onNavigateToLive: () -> Unit,
     onCreatePostClick: () -> Unit,
+    onAddStoryClick: () -> Unit = onCreatePostClick,
     onNotificationsClick: () -> Unit,
     onAppearanceClick: () -> Unit = {},
     onUserClick: (String) -> Unit,
@@ -41,13 +50,32 @@ fun HomeScreen(
     val context = LocalContext.current
     val unreadNotifs = remember(state.notifications) { state.notifications.count { !it.isRead } }
 
+    val activeStories = remember(state.stories) {
+        state.stories.filterNot { it.isExpired() }
+    }
+
+    val safePosts = remember(state.posts, state.currentUser.isUnder18) {
+        state.posts.filter { viewModel.isSafeForCurrentUser(it) }
+    }
+
+    val displayedPosts = remember(safePosts, state.homeFeedMode, state.selectedLearnTopic) {
+        if (state.homeFeedMode == HomeFeedMode.FEED) {
+            safePosts
+        } else {
+            safePosts.filter { post ->
+                val cat = post.resolvedLearnCategory()
+                cat != null && (state.selectedLearnTopic.key == null || cat == state.selectedLearnTopic.key)
+            }
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Header Top Bar with live Online pill
+            // Header Top Bar with live Online pill & Ghost Mode badge
             LyvelTopAppBar(
                 onLiveClick = onNavigateToLive,
                 onCreateClick = onCreatePostClick,
@@ -55,7 +83,9 @@ fun HomeScreen(
                 onAppearanceClick = onAppearanceClick,
                 unreadNotificationsCount = unreadNotifs,
                 connectionStatus = state.connectionStatus,
-                onStatusClick = { viewModel.refreshFromServer() }
+                onStatusClick = { viewModel.refreshFromServer() },
+                ghostModeEnabled = state.ghostModeEnabled,
+                activeLiveViewers = state.activeLiveStream?.takeIf { it.isBroadcasting }?.viewersCount
             )
 
             // Offline / Reconnect Banner
@@ -63,6 +93,101 @@ fun HomeScreen(
                 connectionStatus = state.connectionStatus,
                 onRetryClick = { viewModel.refreshFromServer() }
             )
+
+            // Top Switcher: Feed | LYVEL Learn (+ Under-18 Safe Mode indicator)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier.weight(1f)
+                ) {
+                    SegmentedButton(
+                        selected = state.homeFeedMode == HomeFeedMode.FEED,
+                        onClick = { viewModel.setHomeFeedMode(HomeFeedMode.FEED) },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                        modifier = Modifier.testTag("home_mode_feed_tab")
+                    ) {
+                        Text("Feed", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    SegmentedButton(
+                        selected = state.homeFeedMode == HomeFeedMode.LEARN,
+                        onClick = { viewModel.setHomeFeedMode(HomeFeedMode.LEARN) },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Default.School,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        modifier = Modifier.testTag("home_mode_learn_tab")
+                    ) {
+                        Text("LYVEL Learn", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                if (state.currentUser.isUnder18) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        color = LyvelCyan.copy(alpha = 0.14f),
+                        shape = CircleShape,
+                        modifier = Modifier.testTag("under18_safe_badge")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Shield,
+                                contentDescription = "Youth Safe Mode",
+                                tint = LyvelCyan,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "Safe",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = LyvelCyan
+                            )
+                        }
+                    }
+                }
+            }
+
+            // LYVEL School / Learn Topic Filter Chips
+            if (state.homeFeedMode == HomeFeedMode.LEARN) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(LearnTopic.entries) { topic ->
+                        val selected = state.selectedLearnTopic == topic
+                        FilterChip(
+                            selected = selected,
+                            onClick = { viewModel.setLearnTopic(topic) },
+                            label = {
+                                Text(
+                                    text = topic.label,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = LyvelSunsetCoral,
+                                selectedLabelColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.testTag("learn_topic_${topic.name.lowercase()}")
+                        )
+                    }
+                }
+            }
 
             // Pull-to-refresh Server-First Feed
             PullToRefreshBox(
@@ -76,31 +201,36 @@ fun HomeScreen(
                         .testTag("home_feed_list"),
                     contentPadding = PaddingValues(bottom = 80.dp)
                 ) {
-                    // Stories Row
-                    item {
-                        StoriesTray(
-                            currentUser = state.currentUser,
-                            stories = state.stories,
-                            onStoryClick = { story ->
-                                viewModel.viewStory(story.id)
-                                viewModel.setSelectedStory(story)
-                            },
-                            onAddStoryClick = onCreatePostClick
-                        )
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f),
-                            modifier = Modifier.padding(vertical = 4.dp)
-                        )
+                    // Stories Row (shown in main Feed mode)
+                    if (state.homeFeedMode == HomeFeedMode.FEED) {
+                        item {
+                            StoriesTray(
+                                currentUser = state.currentUser,
+                                stories = activeStories,
+                                activeLiveStream = state.activeLiveStream,
+                                onStoryClick = { story ->
+                                    viewModel.viewStory(story.id)
+                                    viewModel.setSelectedStory(story)
+                                },
+                                onAddStoryClick = onAddStoryClick,
+                                onLiveClick = onNavigateToLive
+                            )
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f),
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            )
+                        }
                     }
 
-                    if (state.posts.isEmpty()) {
+                    if (displayedPosts.isEmpty()) {
                         item {
+                            val isLearnMode = state.homeFeedMode == HomeFeedMode.LEARN
                             ElevatedCard(
                                 shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 20.dp, vertical = 28.dp)
-                                    .testTag("empty_feed_card")
+                                    .testTag(if (isLearnMode) "empty_learn_card" else "empty_feed_card")
                             ) {
                                 Column(
                                     modifier = Modifier
@@ -110,19 +240,27 @@ fun HomeScreen(
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Videocam,
+                                        imageVector = if (isLearnMode) Icons.Default.School else Icons.Default.Videocam,
                                         contentDescription = null,
-                                        tint = LyvelSunsetCoral,
+                                        tint = if (isLearnMode) LyvelCyan else LyvelSunsetCoral,
                                         modifier = Modifier.size(42.dp)
                                     )
                                     Text(
-                                        text = "No Posts Yet",
+                                        text = if (isLearnMode) {
+                                            "LYVEL School • ${state.selectedLearnTopic.label}"
+                                        } else {
+                                            "No Posts Yet"
+                                        },
                                         fontSize = 18.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = "Share your first photo or video with the Lyvel community.",
+                                        text = if (isLearnMode) {
+                                            "Watch or publish short educational videos for school, business, farming, and tech."
+                                        } else {
+                                            "Share your first photo or video with the Lyvel community."
+                                        },
                                         fontSize = 13.sp,
                                         textAlign = TextAlign.Center,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -136,14 +274,23 @@ fun HomeScreen(
                                     ) {
                                         Icon(Icons.Default.AddCircleOutline, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Create Post", color = Color.White, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            text = if (isLearnMode) "Share Learning Video" else "Create Post",
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    if (isLearnMode) {
+                                        TextButton(onClick = { viewModel.setHomeFeedMode(HomeFeedMode.FEED) }) {
+                                            Text("Back to Main Feed", color = LyvelCyan, fontWeight = FontWeight.SemiBold)
+                                        }
                                     }
                                 }
                             }
                         }
                     } else {
                         // Feed Posts
-                        items(state.posts, key = { it.id }) { post ->
+                        items(displayedPosts, key = { it.id }) { post ->
                             PostCard(
                                 post = post,
                                 currentUserId = state.currentUser.id,
@@ -157,11 +304,23 @@ fun HomeScreen(
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 },
+                                onShareClick = {
+                                    viewModel.sharePost(post.id)
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(
+                                            Intent.EXTRA_TEXT,
+                                            "${post.authorName} on LYVEL: ${post.caption}"
+                                        )
+                                    }
+                                    context.startActivity(Intent.createChooser(shareIntent, "Share via LYVEL"))
+                                },
                                 onSaveClick = {
-                                    viewModel.toggleSavePost(post.id)
+                                    val wasSaved = post.isSaved
+                                    viewModel.toggleSavePostOffline(context, post)
                                     Toast.makeText(
                                         context,
-                                        if (!post.isSaved) "Saved to your bookmarks" else "Removed from bookmarks",
+                                        if (!wasSaved) "Saving post for offline viewing..." else "Removed from Saved & Offline",
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 },
@@ -199,20 +358,26 @@ fun HomeScreen(
 
         // Active Story Viewer Modal
         state.selectedStory?.let { activeStory ->
-            val storyIndex = state.stories.indexOfFirst { it.id == activeStory.id }
+            val storyIndex = activeStories.indexOfFirst { it.id == activeStory.id }
             StoryViewerModal(
                 story = activeStory,
+                ghostModeEnabled = state.ghostModeEnabled,
                 onClose = { viewModel.setSelectedStory(null) },
+                onLikeStory = { viewModel.toggleLikeStory(activeStory.id) },
                 onReaction = { emoji ->
-                    Toast.makeText(context, "Reacted $emoji to story", Toast.LENGTH_SHORT).show()
+                    if (emoji == "❤️" && !activeStory.isLiked) {
+                        viewModel.toggleLikeStory(activeStory.id)
+                    }
+                    viewModel.replyToStory(activeStory.id, "Reacted $emoji")
+                    Toast.makeText(context, "Reacted $emoji to ${activeStory.authorName}'s story", Toast.LENGTH_SHORT).show()
                 },
                 onReply = { reply ->
-                    viewModel.sendMessage("chat_1", "Replied to story: $reply")
-                    Toast.makeText(context, "Sent reply via Direct Message", Toast.LENGTH_SHORT).show()
+                    viewModel.replyToStory(activeStory.id, reply)
+                    Toast.makeText(context, "Sent reply to ${activeStory.authorName}", Toast.LENGTH_SHORT).show()
                 },
                 onNextStory = {
-                    if (storyIndex < state.stories.size - 1) {
-                        val next = state.stories[storyIndex + 1]
+                    if (storyIndex >= 0 && storyIndex < activeStories.size - 1) {
+                        val next = activeStories[storyIndex + 1]
                         viewModel.viewStory(next.id)
                         viewModel.setSelectedStory(next)
                     } else {
@@ -221,7 +386,7 @@ fun HomeScreen(
                 },
                 onPrevStory = {
                     if (storyIndex > 0) {
-                        val prev = state.stories[storyIndex - 1]
+                        val prev = activeStories[storyIndex - 1]
                         viewModel.setSelectedStory(prev)
                     }
                 }

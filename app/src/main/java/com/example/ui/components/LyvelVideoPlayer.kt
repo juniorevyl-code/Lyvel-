@@ -62,6 +62,18 @@ fun LyvelVideoPlayer(
         }
     }
 
+    LaunchedEffect(exoPlayer, autoPlay) {
+        if (autoPlay) {
+            exoPlayer.playWhenReady = true
+            if (!exoPlayer.isPlaying) {
+                exoPlayer.play()
+            }
+        } else {
+            exoPlayer.playWhenReady = false
+            exoPlayer.pause()
+        }
+    }
+
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {

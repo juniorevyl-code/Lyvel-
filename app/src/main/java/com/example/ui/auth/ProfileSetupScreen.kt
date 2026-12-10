@@ -70,7 +70,14 @@ fun ProfileSetupScreen(
         "Togo", "Tonga", "Trinidad and Tobago", "Tunisia", "Turkey", "Turkmenistan", "Tuvalu", "Uganda", "Ukraine", "United Arab Emirates",
         "United Kingdom", "United States", "Uruguay", "Uzbekistan", "Vanuatu", "Vatican City", "Venezuela", "Vietnam", "Yemen", "Zambia", "Zimbabwe"
     )
-    var selectedCountry by remember { mutableStateOf("United States") }
+    val currentYear = remember { java.util.Calendar.getInstance().get(java.util.Calendar.YEAR) }
+    val yearOptions = remember(currentYear) { ((currentYear - 10) downTo 1940).toList() }
+    var selectedBirthYear by remember { mutableIntStateOf(2000) }
+    var expandedBirthYear by remember { mutableStateOf(false) }
+    val genderOptions = listOf("Male", "Female", "Prefer not to say")
+    var selectedGender by remember { mutableStateOf("Prefer not to say") }
+
+    var selectedCountry by remember { mutableStateOf("Kenya") }
     var expandedCountry by remember { mutableStateOf(false) }
 
     val interests = listOf("Photography", "Fashion", "Tech & AI", "Music", "Travel", "Cuisine", "Gaming", "Art")
@@ -204,6 +211,85 @@ fun ProfileSetupScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
+            // Year Born / Date of Birth
+            ExposedDropdownMenuBox(
+                expanded = expandedBirthYear,
+                onExpandedChange = { expandedBirthYear = !expandedBirthYear },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                val computedAge = (currentYear - selectedBirthYear).coerceAtLeast(0)
+                OutlinedTextField(
+                    value = "$selectedBirthYear (Age $computedAge)",
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text("Year Born / Date of Birth") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expandedBirthYear) },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = textFieldColors(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .menuAnchor()
+                        .testTag("setup_birth_year_field")
+                )
+
+                ExposedDropdownMenu(
+                    expanded = expandedBirthYear,
+                    onDismissRequest = { expandedBirthYear = false }
+                ) {
+                    yearOptions.forEach { yr ->
+                        DropdownMenuItem(
+                            text = { Text("$yr") },
+                            onClick = {
+                                selectedBirthYear = yr
+                                expandedBirthYear = false
+                            }
+                        )
+                    }
+                }
+            }
+
+            if ((currentYear - selectedBirthYear) < 18) {
+                Text(
+                    text = "Safe Youth Mode active: Only age-appropriate, kid-friendly videos & posts will be shown.",
+                    fontSize = 11.sp,
+                    color = com.example.ui.theme.LyvelGreen,
+                    modifier = Modifier
+                        .align(Alignment.Start)
+                        .padding(top = 4.dp, start = 4.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Text(
+                text = "Gender",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                modifier = Modifier.align(Alignment.Start)
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                genderOptions.forEach { gender ->
+                    val isSelected = selectedGender == gender
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { selectedGender = gender },
+                        label = { Text(gender, fontSize = 12.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = LyvelSunsetCoral,
+                            selectedLabelColor = Color.White
+                        ),
+                        modifier = Modifier.testTag("setup_gender_${gender.lowercase().replace(" ", "_")}")
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
             OutlinedTextField(
                 value = bio,
                 onValueChange = { bio = it },
@@ -255,7 +341,13 @@ fun ProfileSetupScreen(
             Button(
                 onClick = {
                     Toast.makeText(context, "Welcome to Lyvel from $selectedCountry!", Toast.LENGTH_SHORT).show()
-                    viewModel.completeProfileSetup(selectedCountry, selectedAvatar, bio)
+                    viewModel.completeProfileSetup(
+                        country = selectedCountry,
+                        avatarUrl = selectedAvatar,
+                        bio = bio,
+                        birthYear = selectedBirthYear,
+                        gender = selectedGender
+                    )
                     onCompleteSetup()
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),

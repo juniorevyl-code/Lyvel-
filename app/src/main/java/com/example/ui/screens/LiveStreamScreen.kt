@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.ui.components.HeartBurstAnimation
 import com.example.ui.components.LyvelAvatar
 import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.viewmodel.LyvelViewModel
@@ -45,6 +46,7 @@ fun LiveStreamScreen(
     val context = LocalContext.current
     var commentText by remember { mutableStateOf("") }
     var newLiveTitle by remember { mutableStateOf("Live with ${state.currentUser.fullName} ✨") }
+    var showHeartBurst by remember { mutableStateOf(false) }
     val commentsListState = rememberLazyListState()
 
     BackHandler {
@@ -294,19 +296,38 @@ fun LiveStreamScreen(
                     }
                 }
 
-                IconButton(
-                    onClick = {
-                        if (state.isLiveStreamingHost) {
+                if (state.isLiveStreamingHost) {
+                    Button(
+                        onClick = {
                             viewModel.endBroadcast()
                             Toast.makeText(context, "Broadcast ended", Toast.LENGTH_SHORT).show()
-                        }
-                        onClose()
+                            onClose()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.Red),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .height(30.dp)
+                            .testTag("end_live_button")
+                    ) {
+                        Text("End Live", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
-                ) {
-                    Icon(Icons.Default.Close, contentDescription = "Close Live", tint = Color.White)
+                } else {
+                    IconButton(
+                        onClick = { onClose() },
+                        modifier = Modifier.testTag("leave_live_button")
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Leave Live", tint = Color.White)
+                    }
                 }
             }
         }
+
+        HeartBurstAnimation(
+            visible = showHeartBurst,
+            onAnimationEnd = { showHeartBurst = false },
+            modifier = Modifier.align(Alignment.Center)
+        )
 
         // Live Chat Comments Ticker
         Column(
@@ -395,7 +416,10 @@ fun LiveStreamScreen(
 
             // Floating Heart Reaction Trigger
             IconButton(
-                onClick = { viewModel.incrementLiveReactions() },
+                onClick = {
+                    viewModel.incrementLiveReactions()
+                    showHeartBurst = true
+                },
                 modifier = Modifier
                     .size(42.dp)
                     .clip(CircleShape)

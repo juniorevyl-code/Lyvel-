@@ -36,14 +36,17 @@ class LyvelViewModel(
     fun addCommentReply(postId: String, commentId: String, text: String) = repository.addCommentReply(postId, commentId, text)
     fun toggleSavePost(postId: String) = repository.toggleSavePost(postId)
     fun toggleRepost(postId: String) = repository.toggleRepost(postId)
+    fun sharePost(postId: String) = repository.sharePost(postId)
     fun createPost(
         caption: String,
         mediaUrl: String,
         hashtags: List<String>,
         location: String?,
         type: String = "image",
-        videoUrl: String? = null
-    ) = repository.createPost(caption, mediaUrl, hashtags, location, type, videoUrl)
+        videoUrl: String? = null,
+        learnCategory: String? = null,
+        isAgeRestricted: Boolean = false
+    ) = repository.createPost(caption, mediaUrl, hashtags, location, type, videoUrl, learnCategory, isAgeRestricted)
 
     suspend fun publishMediaPost(
         context: Context,
@@ -52,7 +55,9 @@ class LyvelViewModel(
         caption: String,
         hashtags: List<String>,
         location: String?,
-        alsoAddReel: Boolean = false
+        alsoAddReel: Boolean = false,
+        learnCategory: String? = null,
+        isAgeRestricted: Boolean = false
     ): Result<Post> = repository.publishMediaPost(
         context = context,
         mediaUriString = mediaUriString,
@@ -60,7 +65,9 @@ class LyvelViewModel(
         caption = caption,
         hashtags = hashtags,
         location = location,
-        alsoAddReel = alsoAddReel
+        alsoAddReel = alsoAddReel,
+        learnCategory = learnCategory,
+        isAgeRestricted = isAgeRestricted
     )
 
     fun clearUploadError() = repository.clearUploadError()
@@ -68,21 +75,60 @@ class LyvelViewModel(
     fun reportEntity(entityId: String, entityType: String, preview: String, reason: String) =
         repository.reportEntity(entityId, entityType, preview, reason)
 
-    // Story Interactions
+    // Story & Privacy Interactions
+    fun loadPrivacyPreferences(context: Context) = repository.loadPrivacyPreferences(context)
+    fun setGhostMode(context: Context? = null, enabled: Boolean) = repository.setGhostMode(context, enabled)
+    fun setPrivateAccount(context: Context? = null, isPrivate: Boolean) = repository.setPrivateAccount(context, isPrivate)
+    fun pruneExpiredStories() = repository.pruneExpiredStories()
     fun viewStory(storyId: String) = repository.viewStory(storyId)
-    fun createStory(mediaUrl: String, caption: String, stickers: List<String>, musicTrack: String?) =
-        repository.createStory(mediaUrl, caption, stickers, musicTrack)
+    fun toggleLikeStory(storyId: String) = repository.toggleLikeStory(storyId)
+    fun replyToStory(storyId: String, replyText: String) = repository.replyToStory(storyId, replyText)
+    fun createStory(
+        mediaUrl: String,
+        caption: String,
+        stickers: List<String>,
+        musicTrack: String?,
+        mediaType: String = "image",
+        videoUrl: String? = null
+    ) = repository.createStory(mediaUrl, caption, stickers, musicTrack, mediaType, videoUrl)
 
-    // Reel Interactions
+    suspend fun publishStory(
+        context: Context,
+        mediaUriString: String,
+        isVideo: Boolean,
+        caption: String,
+        stickers: List<String>,
+        musicTrack: String?
+    ): Result<Story> = repository.publishStory(
+        context = context,
+        mediaUriString = mediaUriString,
+        isVideo = isVideo,
+        caption = caption,
+        stickers = stickers,
+        musicTrack = musicTrack
+    )
+
+    // Reel & Offline Save Interactions
+    fun loadOfflineSaves(context: Context) = repository.loadOfflineSaves(context)
+    fun toggleSavePostOffline(context: Context, post: Post) = repository.toggleSavePostOffline(context, post)
+    fun toggleSaveReelOffline(context: Context, reel: Reel) = repository.toggleSaveReelOffline(context, reel)
     fun toggleLikeReel(reelId: String) = repository.toggleLikeReel(reelId)
+    fun toggleRepostReel(reelId: String) = repository.toggleRepostReel(reelId)
+    fun shareReel(reelId: String) = repository.shareReel(reelId)
+    fun recordReelView(reelId: String) = repository.recordReelView(reelId)
+    fun addReelComment(reelId: String, text: String) = repository.addReelComment(reelId, text)
+    fun addReelCommentReply(reelId: String, commentId: String, text: String) =
+        repository.addReelCommentReply(reelId, commentId, text)
     fun toggleFollowCreator(creatorId: String) = repository.toggleFollowCreator(creatorId)
     fun createReel(
         thumbnailUrl: String,
         description: String,
         hashtags: List<String>,
         musicTitle: String,
-        videoUrl: String? = null
-    ) = repository.createReel(thumbnailUrl, description, hashtags, musicTitle, videoUrl)
+        videoUrl: String? = null,
+        learnCategory: String? = null,
+        isAgeRestricted: Boolean = false
+    ) = repository.createReel(thumbnailUrl, description, hashtags, musicTitle, videoUrl, learnCategory, isAgeRestricted)
 
     // Messaging & Read/Unread Interactions
     fun sendMessage(chatId: String, text: String, mediaUrl: String? = null) =
@@ -94,8 +140,11 @@ class LyvelViewModel(
     fun markAllChatsRead() = repository.markAllChatsRead()
     fun reactToMessage(chatId: String, messageId: String, emoji: String) =
         repository.reactToMessage(chatId, messageId, emoji)
-    fun deleteMessage(chatId: String, messageId: String) =
-        repository.deleteMessage(chatId, messageId)
+    fun deleteMessage(chatId: String, messageId: String, forEveryone: Boolean = false) =
+        repository.deleteMessage(chatId, messageId, forEveryone)
+    fun deleteChatThread(chatId: String) = repository.deleteChatThread(chatId)
+    fun blockUser(userId: String) = repository.blockUser(userId)
+    fun unblockUser(userId: String) = repository.unblockUser(userId)
 
     // Live Stream
     fun joinLiveSession(sessionId: String) = repository.joinLiveSession(sessionId)
@@ -115,8 +164,23 @@ class LyvelViewModel(
         avatarUrl: String,
         bio: String,
         country: String,
-        userId: String = ""
-    ) = repository.syncAuthenticatedUser(fullName, username, avatarUrl, bio, country, userId)
+        userId: String = "",
+        isDeveloper: Boolean = false,
+        birthYear: Int = 2000,
+        gender: String = "Prefer not to say",
+        isUnder18: Boolean = false
+    ) = repository.syncAuthenticatedUser(
+        fullName = fullName,
+        username = username,
+        avatarUrl = avatarUrl,
+        bio = bio,
+        country = country,
+        userId = userId,
+        isDeveloper = isDeveloper,
+        birthYear = birthYear,
+        gender = gender,
+        isUnder18 = isUnder18
+    )
 
     // Admin Dashboard
     fun resolveReport(reportId: String) = repository.resolveReport(reportId)
@@ -125,12 +189,18 @@ class LyvelViewModel(
 
     // Navigation & Modals State
     fun setSelectedPostComments(post: Post?) = repository.setSelectedPostComments(post)
+    fun setSelectedReelComments(reel: Reel?) = repository.setSelectedReelComments(reel)
     fun setSelectedPostDetail(post: Post?) = repository.setSelectedPostDetail(post)
     fun setSelectedStory(story: Story?) = repository.setSelectedStory(story)
     fun setActiveChatThread(thread: ChatThread?) = repository.setActiveChatThread(thread)
+    fun openChatWithUser(user: UserSummary): ChatThread = repository.getOrCreateChatWithUser(user)
     fun setViewingUserProfile(user: User?) = repository.setViewingUserProfile(user)
     fun setSearchQuery(query: String) = repository.setSearchQuery(query)
     fun setSearchCategory(category: String) = repository.setSearchCategory(category)
+    fun setHomeFeedMode(mode: HomeFeedMode) = repository.setHomeFeedMode(mode)
+    fun setLearnTopic(topic: LearnTopic) = repository.setLearnTopic(topic)
+    fun isSafeForCurrentUser(post: Post): Boolean = repository.isSafeForCurrentUser(post)
+    fun isSafeForCurrentUser(reel: Reel): Boolean = repository.isSafeForCurrentUser(reel)
     fun markNotificationAsRead(id: String) = repository.markNotificationAsRead(id)
     fun markAllNotificationsRead() = repository.markAllNotificationsRead()
 }

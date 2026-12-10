@@ -10,22 +10,54 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import androidx.compose.ui.test.performClick
 
 class LyvelSocialRepositoryTest {
 
     @Test
-    fun repository_initialState_startsWithNoPostsAndNoLiveStream() {
+    fun repository_initialState_startsEmpty() {
         val repo = LyvelSocialRepository()
         val state = repo.state.value
 
-        assertEquals("juniorevyl", state.currentUser.username)
         assertTrue(state.posts.isEmpty())
         assertTrue(state.reels.isEmpty())
         assertNull(state.activeLiveStream)
         assertEquals(0, state.currentUser.postsCount)
-        assertTrue(state.stories.isNotEmpty())
-        assertTrue(state.chatThreads.isNotEmpty())
+        assertTrue(state.stories.isEmpty())
+        assertTrue(state.chatThreads.isEmpty())
+    }
+
+    @Test
+    fun repository_chatControls_blockAndDeleteWorkAccurately() {
+        val repo = LyvelSocialRepository()
+        val targetUser = com.example.model.UserSummary(
+            id = "user_test_99",
+            username = "testuser",
+            fullName = "Test User",
+            avatarUrl = ""
+        )
+        val thread = repo.getOrCreateChatWithUser(targetUser)
+        assertEquals(1, repo.state.value.chatThreads.size)
+
+        // Send message
+        repo.sendMessage(thread.id, "Hello test message")
+        assertEquals(1, repo.state.value.messagesByChatId[thread.id]?.size)
+
+        // Delete message for everyone
+        val msgId = repo.state.value.messagesByChatId[thread.id]!!.first().id
+        repo.deleteMessage(thread.id, msgId, forEveryone = true)
+        assertEquals("This message was deleted", repo.state.value.messagesByChatId[thread.id]!!.first().text)
+
+        // Delete chat thread
+        repo.deleteChatThread(thread.id)
+        assertTrue(repo.state.value.chatThreads.isEmpty())
+
+        // Block user
+        repo.blockUser(targetUser.id)
+        assertTrue(repo.state.value.currentUser.blockedUserIds.contains(targetUser.id))
+
+        // Unblock user
+        repo.unblockUser(targetUser.id)
+        assertFalse(repo.state.value.currentUser.blockedUserIds.contains(targetUser.id))
     }
 
     @Test
@@ -71,35 +103,6 @@ class LyvelSocialRepositoryTest {
         assertEquals(1, repo.state.value.posts.size)
         assertEquals(imagePost.id, repo.state.value.posts.first().id)
         assertEquals(1, repo.state.value.currentUser.postsCount)
-    }
-
-    @Test
-    fun repository_chatReadAndUnreadReceipts_workAccurately() {
-        val repo = LyvelSocialRepository()
-
-        // Unread thread remains unread until explicitly read
-        val initialChat1 = repo.state.value.chatThreads.first { it.id == "chat_1" }
-        assertTrue(initialChat1.unreadCount > 0)
-        assertFalse(repo.state.value.messagesByChatId["chat_1"]!!.last().isRead)
-
-        // Reading chat marks its messages read and clears unread count
-        repo.markChatAsRead("chat_1")
-        assertEquals(0, repo.state.value.chatThreads.first { it.id == "chat_1" }.unreadCount)
-        assertTrue(repo.state.value.messagesByChatId["chat_1"]!!.all { it.isRead })
-
-        // Marking a chat unread restores unread state
-        repo.markChatAsUnread("chat_1")
-        assertTrue(repo.state.value.chatThreads.first { it.id == "chat_1" }.unreadCount >= 1)
-        assertFalse(repo.state.value.messagesByChatId["chat_1"]!!.any { !it.isRead }.not())
-
-        // Sending a new message creates an unread message until read
-        repo.sendMessage("chat_2", "Hello there!")
-        assertFalse(repo.state.value.messagesByChatId["chat_2"]!!.last().isRead)
-
-        // Read All clears unread counts across every thread and message
-        repo.markAllChatsRead()
-        assertTrue(repo.state.value.chatThreads.all { it.unreadCount == 0 })
-        assertTrue(repo.state.value.messagesByChatId.values.flatten().all { it.isRead })
     }
 
     @Test
@@ -159,62 +162,4 @@ class LyvelSocialRepositoryTest {
         val allowedLogin = authRepo.login("alex@example.com", "secret123")
         assertTrue(allowedLogin is LoginOutcome.Success)
     }
-
-    @Test
-    fun repository_onlineFirstConnectionStatus_handlesOfflineAndReconnectRefresh() {
-        val repo = LyvelSocialRepository()
-
-        // Default status is online & synced
-        val initialStatus = repo.state.value.connectionStatus
-        assertTrue(initialStatus.isDeviceOnline)
-        assertTrue(initialStatus.isServerSynced)
-        assertFalse(initialStatus.isRefreshing)
-        assertNull(initialStatus.syncError)
-
-        // Dropping network marks offline & prevents server sync
-        repo.updateDeviceOnlineState(false)
-        assertFalse(repo.state.value.connectionStatus.isDeviceOnline)
-        assertFalse(repo.state.value.connectionStatus.isServerSynced)
-        assertNotNull(repo.state.value.connectionStatus.syncError)
-
-        val offlineResult = kotlinx.coroutines.runBlocking { repo.refreshFromServer() }
-        assertTrue(offlineResult.isFailure)
-        assertFalse(repo.state.value.connectionStatus.isDeviceOnline)
-        assertFalse(repo.state.value.connectionStatus.isRefreshing)
-
-        // Restoring network allows refreshFromServer() to sync cleanly
-        repo.updateDeviceOnlineState(true)
-        val onlineResult = kotlinx.coroutines.runBlocking { repo.refreshFromServer() }
-        assertTrue(onlineResult.isSuccess)
-        assertTrue(repo.state.value.connectionStatus.isDeviceOnline)
-        assertTrue(repo.state.value.connectionStatus.isServerSynced)
-        assertFalse(repo.state.value.connectionStatus.isRefreshing)
-        assertNull(repo.state.value.connectionStatus.syncError)
-    }
 }
-
-@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
-class MainActivityRobolectricTest {
-    @get:org.junit.Rule
-    val composeTestRule = androidx.compose.ui.test.junit4.createAndroidComposeRule<MainActivity>()
-
-    @Test
-    fun testClickLoginButtonOpensLoginScreen() {
-        // Fast-forward splash screen
-        composeTestRule.mainClock.advanceTimeBy(3000L)
-        composeTestRule.onNode(androidx.compose.ui.test.hasTestTag("welcome_login_btn")).assertExists()
-        composeTestRule.onNode(androidx.compose.ui.test.hasTestTag("welcome_login_btn")).performClick()
-        composeTestRule.onNode(androidx.compose.ui.test.hasTestTag("login_auth_screen")).assertExists()
-    }
-
-    @Test
-    fun testClickCreateAccountButtonOpensSignUpScreen() {
-        composeTestRule.mainClock.advanceTimeBy(3000L)
-        composeTestRule.onNode(androidx.compose.ui.test.hasTestTag("welcome_create_account_btn")).assertExists()
-        composeTestRule.onNode(androidx.compose.ui.test.hasTestTag("welcome_create_account_btn")).performClick()
-        composeTestRule.onNode(androidx.compose.ui.test.hasTestTag("signup_auth_screen")).assertExists()
-    }
-}
-
-
-

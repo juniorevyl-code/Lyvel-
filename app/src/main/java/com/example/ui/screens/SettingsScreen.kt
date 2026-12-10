@@ -31,12 +31,16 @@ fun SettingsScreen(
     onToggleDarkTheme: (Boolean) -> Unit,
     onBack: () -> Unit,
     onLogout: (() -> Unit)? = null,
+    initialTwoFactorEnabled: Boolean = false,
+    onToggleTwoFactor: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var isPrivateAccount by remember { mutableStateOf(false) }
+    val state by viewModel.state.collectAsState()
+    val isPrivateAccount = state.currentUser.isPrivate
+    val ghostModeEnabled = state.ghostModeEnabled
     var notificationsEnabled by remember { mutableStateOf(true) }
-    var twoFactorAuth by remember { mutableStateOf(false) }
+    var twoFactorAuth by remember(initialTwoFactorEnabled) { mutableStateOf(initialTwoFactorEnabled) }
     var showAppearanceSheet by remember { mutableStateOf(false) }
     val appearance = LocalLyvelAppearance.current
 
@@ -130,6 +134,37 @@ fun SettingsScreen(
                 )
             }
 
+            // LYVEL Ghost Mode
+            item {
+                ListItem(
+                    headlineContent = { Text("LYVEL Ghost Mode") },
+                    supportingContent = {
+                        Text("Watch Stories and stay online privately without sending Seen receipts")
+                    },
+                    leadingContent = {
+                        Icon(
+                            imageVector = Icons.Default.VisibilityOff,
+                            contentDescription = "Ghost Mode",
+                            tint = if (ghostModeEnabled) MaterialTheme.colorScheme.primary else LyvelSunsetCoral
+                        )
+                    },
+                    trailingContent = {
+                        Switch(
+                            checked = ghostModeEnabled,
+                            onCheckedChange = { enabled ->
+                                viewModel.setGhostMode(context, enabled)
+                                Toast.makeText(
+                                    context,
+                                    if (enabled) "Ghost Mode ON — Views & Seen hidden" else "Ghost Mode OFF",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            modifier = Modifier.testTag("settings_ghost_mode_switch")
+                        )
+                    }
+                )
+            }
+
             // Private Account
             item {
                 ListItem(
@@ -140,7 +175,7 @@ fun SettingsScreen(
                         Switch(
                             checked = isPrivateAccount,
                             onCheckedChange = {
-                                isPrivateAccount = it
+                                viewModel.setPrivateAccount(context, it)
                                 Toast.makeText(context, if (it) "Account set to private" else "Account is now public", Toast.LENGTH_SHORT).show()
                             }
                         )
@@ -159,7 +194,8 @@ fun SettingsScreen(
                             checked = twoFactorAuth,
                             onCheckedChange = {
                                 twoFactorAuth = it
-                                Toast.makeText(context, if (it) "Two-factor authentication enabled" else "2FA disabled", Toast.LENGTH_SHORT).show()
+                                onToggleTwoFactor?.invoke(it)
+                                Toast.makeText(context, if (it) "Two-step SMS verification enabled" else "2-step verification disabled", Toast.LENGTH_SHORT).show()
                             }
                         )
                     }

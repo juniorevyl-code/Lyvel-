@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import com.example.media.MediaUploadHelper
+import com.example.media.OfflineMediaStore
+import com.example.media.OfflineSavedItem
 import com.example.media.UploadProgressState
 import com.example.model.*
 import com.example.network.NetworkConnectivityObserver
@@ -43,6 +45,7 @@ data class LyvelSocialState(
     val activeLiveStream: LiveStreamSession? = SampleData.activeLiveStream,
     val reports: List<ReportItem> = SampleData.initialReports,
     val selectedPostComments: Post? = null,
+    val selectedReelComments: Reel? = null,
     val selectedPostDetail: Post? = null,
     val selectedStory: Story? = null,
     val activeChatThread: ChatThread? = null,
@@ -50,6 +53,11 @@ data class LyvelSocialState(
     val isLiveStreamingHost: Boolean = false,
     val searchQuery: String = "",
     val searchCategory: String = "All",
+    val homeFeedMode: HomeFeedMode = HomeFeedMode.FEED,
+    val selectedLearnTopic: LearnTopic = LearnTopic.ALL,
+    val offlineSavedItems: List<OfflineSavedItem> = emptyList(),
+    val offlineSavingIds: Set<String> = emptySet(),
+    val ghostModeEnabled: Boolean = false,
     val uploadState: UploadProgressState = UploadProgressState.Idle,
     val uploadError: String? = null,
     val connectionStatus: ConnectionStatus = ConnectionStatus()
@@ -72,12 +80,21 @@ class LyvelSocialRepository(
     val state: StateFlow<LyvelSocialState> = _state.asStateFlow()
 
     private val viewedPostIdsInSession = mutableSetOf<String>()
+    private val viewedReelIdsInSession = mutableSetOf<String>()
+    private val viewedStoryIdsInSession = mutableSetOf<String>()
     private val likedPostIds = mutableSetOf<String>()
+    private val likedReelIds = mutableSetOf<String>()
+    private val likedStoryIds = mutableSetOf<String>()
     private val repostedPostIds = mutableSetOf<String>()
+    private val repostedReelIds = mutableSetOf<String>()
     private val savedPostIds = mutableSetOf<String>()
+    private val savedReelIds = mutableSetOf<String>()
+    private val locallyReadChatIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val locallyReadMessageIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     private var connectivityJob: Job? = null
     private var postsSyncJob: Job? = null
+    private var storiesSyncJob: Job? = null
     private var liveSyncJob: Job? = null
     private var liveCommentsJob: Job? = null
     private var postCommentsJob: Job? = null
@@ -205,6 +222,13 @@ class LyvelSocialRepository(
             applyRemotePosts(postsResult.getOrDefault(emptyList()), isFromCache = false)
         }
 
+        val storiesResult = ds.fetchPublicStoriesFromServer()
+        if (storiesResult.isSuccess) {
+            applyRemoteStories(storiesResult.getOrDefault(emptyList()))
+        } else {
+            pruneExpiredStories()
+        }
+
         val liveResult = ds.fetchActiveLiveSessionsFromServer()
         if (liveResult.isSuccess) {
             applyRemoteLiveSessions(liveResult.getOrDefault(emptyList()))
@@ -219,7 +243,11 @@ class LyvelSocialRepository(
         if (activeChatId != null) {
             val msgsResult = ds.fetchChatMessagesFromServer(activeChatId)
             if (msgsResult.isSuccess) {
-                val remoteMsgs = msgsResult.getOrDefault(emptyList())
+                val remoteMsgs = msgsResult.getOrDefault(emptyList()).map { msg ->
+                    if (locallyReadChatIds.contains(activeChatId) || locallyReadMessageIds.contains(msg.id)) {
+                        msg.copy(isRead = true)
+                    } else msg
+                }
                 if (remoteMsgs.isNotEmpty()) {
                     _state.update { current ->
                         current.copy(
@@ -271,6 +299,15 @@ class LyvelSocialRepository(
                 }
         }
 
+        storiesSyncJob?.cancel()
+        storiesSyncJob = scope.launch {
+            ds.observePublicStories()
+                .catch { e -> Log.w("LyvelRepo", "Stories sync error: ${e.message}") }
+                .collect { snapshotResult ->
+                    applyRemoteStories(snapshotResult.items)
+                }
+        }
+
         liveSyncJob?.cancel()
         liveSyncJob = scope.launch {
             ds.observeActiveLiveSessions()
@@ -290,46 +327,113 @@ class LyvelSocialRepository(
         }
     }
 
+    private fun applyRemoteStories(remoteStories: List<FirestoreStory>) {
+        val nowMs = System.currentTimeMillis()
+        _state.update { current ->
+            val existingById = current.stories.associateBy { it.id }
+            val mappedServer = remoteStories
+                .filter { it.expiresAtMs > nowMs }
+                .map { fs ->
+                    val existing = existingById[fs.id]
+                    val domain = fs.toDomain(
+                        likedStoryIds = likedStoryIds,
+                        viewedStoryIds = viewedStoryIdsInSession
+                    )
+                    domain.copy(
+                        viewers = existing?.viewers ?: emptyList(),
+                        isViewed = domain.isViewed || (existing?.isViewed == true)
+                    )
+                }
+            val serverIds = mappedServer.map { it.id }.toSet()
+            val localActive = current.stories.filter { it.id !in serverIds && !it.isExpired(nowMs) }
+            val merged = (mappedServer + localActive).sortedByDescending { it.timestamp }
+            val updatedSelected = current.selectedStory?.let { sel ->
+                merged.firstOrNull { it.id == sel.id }
+            }
+            current.copy(
+                stories = merged,
+                selectedStory = updatedSelected
+            )
+        }
+    }
+
     private fun applyRemotePosts(remotePosts: List<FirestorePost>, isFromCache: Boolean) {
         _state.update { current ->
             val existingCommentsByPost = current.posts.associate { it.id to it.comments }
-            val mappedPosts = remotePosts.map { fp ->
-                fp.toDomain(
+            val existingPostsById = current.posts.associateBy { it.id }
+            val existingReelsById = current.reels.associateBy { it.id }
+            val savedById = current.offlineSavedItems.associateBy { it.id }
+
+            val mappedFromServer = remotePosts.map { fp ->
+                val savedPost = savedById[fp.id]
+                val savedReel = savedById["reel_${fp.id}"]
+                val existingPost = existingPostsById[fp.id]
+                val domain = fp.toDomain(
                     likedPostIds = likedPostIds,
                     repostedPostIds = repostedPostIds,
                     savedPostIds = savedPostIds
-                ).copy(
-                    comments = existingCommentsByPost[fp.id] ?: emptyList()
+                )
+                domain.copy(
+                    comments = existingCommentsByPost[fp.id] ?: emptyList(),
+                    localMediaPath = savedPost?.localMediaPath ?: existingPost?.localMediaPath,
+                    localVideoPath = savedPost?.localVideoPath ?: savedReel?.localVideoPath ?: existingPost?.localVideoPath,
+                    isSaved = domain.isSaved || savedPost != null
                 )
             }
-            val videoReelsFromServer = mappedPosts
+            val serverPostIds = mappedFromServer.map { it.id }.toSet()
+            val offlineOnlyPosts = current.offlineSavedItems
+                .filter { it.itemType == "POST" && it.id !in serverPostIds }
+                .map { item -> hydrateOfflinePost(item, existingPostsById[item.id]) }
+            val mappedPosts = mappedFromServer + offlineOnlyPosts
+
+            val videoReelsFromServer = mappedFromServer
                 .filter { it.type == "video" && !it.videoUrl.isNullOrBlank() }
                 .map { vp ->
+                    val reelId = "reel_${vp.id}"
+                    val existingReel = existingReelsById[reelId]
+                    val savedReel = savedById[reelId]
+                    val savedPost = savedById[vp.id]
                     Reel(
-                        id = "reel_${vp.id}",
+                        id = reelId,
                         creatorId = vp.authorId,
                         creatorName = vp.authorName,
                         creatorAvatar = vp.authorAvatar,
                         isCreatorVerified = vp.isAuthorVerified,
                         videoThumbnailUrl = vp.mediaUrl,
                         videoUrl = vp.videoUrl,
+                        localVideoPath = savedReel?.localVideoPath ?: savedPost?.localVideoPath ?: existingReel?.localVideoPath ?: vp.localVideoPath,
+                        localThumbnailPath = savedReel?.localMediaPath ?: savedPost?.localMediaPath ?: existingReel?.localThumbnailPath,
                         description = vp.caption,
                         hashtags = vp.hashtags,
-                        musicTitle = "Lyvel Original Audio",
+                        musicTitle = existingReel?.musicTitle ?: "Lyvel Original Audio",
                         likesCount = vp.likesCount,
-                        isLiked = vp.isLiked,
-                        commentsCount = vp.commentsCount,
-                        viewsCount = vp.viewsCount.toInt()
+                        isLiked = vp.isLiked || likedReelIds.contains(reelId),
+                        commentsCount = maxOf(vp.commentsCount, existingReel?.comments?.size ?: 0),
+                        sharesCount = vp.sharesCount,
+                        repostsCount = vp.repostsCount,
+                        isReposted = vp.isReposted || repostedReelIds.contains(reelId),
+                        isSaved = savedReel != null || savedPost != null || savedReelIds.contains(reelId),
+                        viewsCount = vp.viewsCount.toInt(),
+                        isFollowing = current.creators.firstOrNull { it.id == vp.authorId }?.isFollowing == true,
+                        learnCategory = vp.resolvedLearnCategory(),
+                        isAgeRestricted = vp.isAgeRestricted,
+                        comments = existingReel?.comments?.takeIf { it.isNotEmpty() } ?: vp.comments
                     )
                 }
-            val mergedReels = if (videoReelsFromServer.isNotEmpty()) {
-                val serverIds = videoReelsFromServer.map { it.id }.toSet()
-                videoReelsFromServer + current.reels.filterNot { it.id in serverIds }
-            } else current.reels
+            val serverReelIds = videoReelsFromServer.map { it.id }.toSet()
+            val remainingReels = current.reels.filterNot { it.id in serverReelIds }
+            val existingRemainingIds = remainingReels.map { it.id }.toSet()
+            val offlineOnlyReels = current.offlineSavedItems
+                .filter { it.itemType == "REEL" && it.id !in serverReelIds && it.id !in existingRemainingIds }
+                .map { item -> hydrateOfflineReel(item) }
+            val mergedReels = videoReelsFromServer + remainingReels + offlineOnlyReels
 
             val myPostsCount = mappedPosts.count { it.authorId == current.currentUser.id }
             val selectedCommentsPost = current.selectedPostComments?.let { sel ->
                 mappedPosts.firstOrNull { it.id == sel.id } ?: sel
+            }
+            val selectedCommentsReel = current.selectedReelComments?.let { sel ->
+                mergedReels.firstOrNull { it.id == sel.id } ?: sel
             }
             val selectedDetailPost = current.selectedPostDetail?.let { sel ->
                 mappedPosts.firstOrNull { it.id == sel.id }
@@ -339,6 +443,7 @@ class LyvelSocialRepository(
                 reels = mergedReels,
                 currentUser = current.currentUser.copy(postsCount = myPostsCount),
                 selectedPostComments = selectedCommentsPost,
+                selectedReelComments = selectedCommentsReel,
                 selectedPostDetail = selectedDetailPost,
                 connectionStatus = current.connectionStatus.copy(
                     isServerSynced = !isFromCache,
@@ -385,8 +490,15 @@ class LyvelSocialRepository(
         _state.update { current ->
             val remoteById = remoteThreads.associateBy { it.id }
             val merged = current.chatThreads.map { local ->
-                remoteById[local.id] ?: local
-            } + remoteThreads.filter { r -> current.chatThreads.none { it.id == r.id } }
+                val remote = remoteById[local.id]
+                if (remote != null) {
+                    if (locallyReadChatIds.contains(local.id) || local.unreadCount == 0) {
+                        remote.copy(unreadCount = 0)
+                    } else remote
+                } else local
+            } + remoteThreads.filter { r -> current.chatThreads.none { it.id == r.id } }.map { newRemote ->
+                if (locallyReadChatIds.contains(newRemote.id)) newRemote.copy(unreadCount = 0) else newRemote
+            }
             val sorted = merged.sortedByDescending { it.lastTimestamp }
             val updatedActive = current.activeChatThread?.let { active ->
                 sorted.firstOrNull { it.id == active.id } ?: active
@@ -432,12 +544,26 @@ class LyvelSocialRepository(
                                 )
                             } else post
                         }
-                        val updatedSelected = if (current.selectedPostComments?.id == postId) {
+                        val targetReelId = "reel_$postId"
+                        val updatedReels = current.reels.map { reel ->
+                            if (reel.id == targetReelId) {
+                                reel.copy(
+                                    comments = remoteComments,
+                                    commentsCount = maxOf(reel.commentsCount, remoteComments.size)
+                                )
+                            } else reel
+                        }
+                        val updatedSelectedPost = if (current.selectedPostComments?.id == postId) {
                             updatedPosts.firstOrNull { it.id == postId }
                         } else current.selectedPostComments
+                        val updatedSelectedReel = if (current.selectedReelComments?.id == targetReelId) {
+                            updatedReels.firstOrNull { it.id == targetReelId }
+                        } else current.selectedReelComments
                         current.copy(
                             posts = updatedPosts,
-                            selectedPostComments = updatedSelected
+                            reels = updatedReels,
+                            selectedPostComments = updatedSelectedPost,
+                            selectedReelComments = updatedSelectedReel
                         )
                     }
                 }
@@ -454,10 +580,13 @@ class LyvelSocialRepository(
                 .collect { remoteMessages ->
                     if (remoteMessages.isNotEmpty()) {
                         _state.update { current ->
-                            val local = current.messagesByChatId[chatId] ?: emptyList()
-                            val merged = if (local.isEmpty()) remoteMessages else remoteMessages
+                            val resolved = remoteMessages.map { msg ->
+                                if (locallyReadChatIds.contains(chatId) || locallyReadMessageIds.contains(msg.id)) {
+                                    msg.copy(isRead = true)
+                                } else msg
+                            }
                             current.copy(
-                                messagesByChatId = current.messagesByChatId + (chatId to merged)
+                                messagesByChatId = current.messagesByChatId + (chatId to resolved)
                             )
                         }
                     }
@@ -471,6 +600,44 @@ class LyvelSocialRepository(
         _state.update { it.copy(uploadError = null) }
     }
 
+    internal fun checkSafetyAndApplyStrikes(caption: String, hashtags: List<String>): Result<Unit> {
+        val me = _state.value.currentUser
+        val nowMs = System.currentTimeMillis()
+        if (me.isAccountBlocked || nowMs < me.postingBlockedUntil) {
+            val msg = if (me.isAccountBlocked) {
+                "Account blocked due to 3 safety violations."
+            } else {
+                val hours = (me.postingBlockedUntil - nowMs) / 3_600_000L
+                "Posting suspended for safety violation. Try again in ${hours.coerceAtLeast(1L)} hours."
+            }
+            _state.update { it.copy(uploadState = UploadProgressState.Idle, uploadError = msg) }
+            return Result.failure(IllegalStateException(msg))
+        }
+
+        val safety = com.example.util.LyvelSafetyInspector.checkContent(caption, hashtags)
+        if (!safety.isSafe) {
+            val newStrikes = me.safetyStrikesCount + 1
+            val (blockedUntil, blockedAccount, strikeMessage) = when (newStrikes) {
+                1 -> Triple(0L, false, "This post is not safe for LYVEL. Please change it. (Strike 1: Warning)")
+                2 -> Triple(nowMs + 86_400_000L, false, "This post is not safe for LYVEL. Please change it. (Strike 2: Posting suspended for 1 day)")
+                else -> Triple(0L, true, "This post is not safe for LYVEL. Please change it. (Strike 3: Account blocked)")
+            }
+            _state.update { current ->
+                current.copy(
+                    currentUser = current.currentUser.copy(
+                        safetyStrikesCount = newStrikes,
+                        postingBlockedUntil = blockedUntil,
+                        isAccountBlocked = blockedAccount
+                    ),
+                    uploadState = UploadProgressState.Idle,
+                    uploadError = strikeMessage
+                )
+            }
+            return Result.failure(IllegalStateException(strikeMessage))
+        }
+        return Result.success(Unit)
+    }
+
     suspend fun publishMediaPost(
         context: Context,
         mediaUriString: String,
@@ -478,12 +645,20 @@ class LyvelSocialRepository(
         caption: String,
         hashtags: List<String>,
         location: String?,
-        alsoAddReel: Boolean = false
+        alsoAddReel: Boolean = false,
+        learnCategory: String? = null,
+        isAgeRestricted: Boolean = false
     ): Result<Post> {
+        val safetyCheck = checkSafetyAndApplyStrikes(caption, hashtags)
+        if (safetyCheck.isFailure) {
+            return Result.failure(safetyCheck.exceptionOrNull()!!)
+        }
         val me = _state.value.currentUser
         val cleanCaption = caption.ifBlank {
             if (isVideo) "New video on Lyvel 🎬" else "Sharing a moment with the Lyvel community! ✨"
         }
+        val validLearnCategory = learnCategory?.trim()?.lowercase()
+            ?.takeIf { it in setOf("school", "business", "farming", "tech") }
         val cleanPostId = "post_${UUID.randomUUID().toString().replace("-", "").take(16)}"
 
         val parsedUri = Uri.parse(mediaUriString)
@@ -530,7 +705,9 @@ class LyvelSocialRepository(
                     videoUrl = downloadUrl,
                     caption = cleanCaption,
                     hashtags = hashtags,
-                    location = location
+                    location = location,
+                    learnCategory = validLearnCategory,
+                    ageRestricted = isAgeRestricted
                 )
                 createResult.getOrThrow()
 
@@ -547,6 +724,8 @@ class LyvelSocialRepository(
                     hashtags = hashtags,
                     location = location,
                     viewsCount = 0L,
+                    learnCategory = validLearnCategory,
+                    isAgeRestricted = isAgeRestricted,
                     createdAt = System.currentTimeMillis()
                 )
 
@@ -565,7 +744,9 @@ class LyvelSocialRepository(
                             hashtags = hashtags,
                             musicTitle = "Lyvel Original Audio",
                             likesCount = 0,
-                            viewsCount = 0
+                            viewsCount = 0,
+                            learnCategory = validLearnCategory ?: createdPost.resolvedLearnCategory(),
+                            isAgeRestricted = isAgeRestricted
                         )
                         listOf(newReel) + current.reels.filterNot { it.id == newReel.id }
                     } else current.reels
@@ -622,7 +803,9 @@ class LyvelSocialRepository(
                         videoUrl = null,
                         caption = cleanCaption,
                         hashtags = hashtags,
-                        location = location
+                        location = location,
+                        learnCategory = validLearnCategory,
+                        ageRestricted = isAgeRestricted
                     ).getOrThrow()
                 }
 
@@ -639,6 +822,8 @@ class LyvelSocialRepository(
                     hashtags = hashtags,
                     location = location,
                     viewsCount = 0L,
+                    learnCategory = validLearnCategory,
+                    isAgeRestricted = isAgeRestricted,
                     createdAt = System.currentTimeMillis()
                 )
 
@@ -842,16 +1027,37 @@ class LyvelSocialRepository(
         }
     }
 
+    fun sharePost(postId: String) {
+        _state.update { current ->
+            val updatedPosts = current.posts.map { post ->
+                if (post.id == postId) post.copy(sharesCount = post.sharesCount + 1) else post
+            }
+            val updatedDetail = current.selectedPostDetail?.let { sel ->
+                if (sel.id == postId) updatedPosts.firstOrNull { it.id == postId } ?: sel else sel
+            }
+            current.copy(posts = updatedPosts, selectedPostDetail = updatedDetail)
+        }
+        if (isCloudAuthenticated()) {
+            repoScope.launch {
+                firestoreDataSource?.incrementPostCounter(postId, "sharesCount", 1L)
+            }
+        }
+    }
+
     fun createPost(
         caption: String,
         mediaUrl: String,
         hashtags: List<String> = emptyList(),
         location: String? = null,
         type: String = "image",
-        videoUrl: String? = null
+        videoUrl: String? = null,
+        learnCategory: String? = null,
+        isAgeRestricted: Boolean = false
     ): Post {
         val me = _state.value.currentUser
         val resolvedType = if (type == "video" || !videoUrl.isNullOrBlank()) "video" else "image"
+        val validLearnCategory = learnCategory?.trim()?.lowercase()
+            ?.takeIf { it in setOf("school", "business", "farming", "tech") }
         val postId = "post_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val newPost = Post(
             id = postId,
@@ -866,6 +1072,8 @@ class LyvelSocialRepository(
             hashtags = hashtags,
             location = location,
             viewsCount = 0L,
+            learnCategory = validLearnCategory,
+            isAgeRestricted = isAgeRestricted,
             createdAt = System.currentTimeMillis()
         )
         _state.update { current ->
@@ -886,7 +1094,9 @@ class LyvelSocialRepository(
                     videoUrl = newPost.videoUrl,
                     caption = caption,
                     hashtags = hashtags,
-                    location = location
+                    location = location,
+                    learnCategory = validLearnCategory,
+                    ageRestricted = isAgeRestricted
                 )
             }
         }
@@ -938,58 +1148,877 @@ class LyvelSocialRepository(
         }
     }
 
+    // --- Privacy & Ghost Mode ---
+
+    fun loadPrivacyPreferences(context: Context) {
+        val prefs = context.applicationContext.getSharedPreferences("lyvel_privacy_prefs", Context.MODE_PRIVATE)
+        val ghostEnabled = prefs.getBoolean("ghost_mode_enabled", false)
+        val privateAccount = prefs.getBoolean("private_account_enabled", false)
+        _state.update { current ->
+            current.copy(
+                ghostModeEnabled = ghostEnabled,
+                currentUser = current.currentUser.copy(isPrivate = privateAccount)
+            )
+        }
+    }
+
+    fun setGhostMode(context: Context? = null, enabled: Boolean) {
+        context?.applicationContext
+            ?.getSharedPreferences("lyvel_privacy_prefs", Context.MODE_PRIVATE)
+            ?.edit()
+            ?.putBoolean("ghost_mode_enabled", enabled)
+            ?.apply()
+        _state.update { it.copy(ghostModeEnabled = enabled) }
+    }
+
+    fun setPrivateAccount(context: Context? = null, isPrivate: Boolean) {
+        context?.applicationContext
+            ?.getSharedPreferences("lyvel_privacy_prefs", Context.MODE_PRIVATE)
+            ?.edit()
+            ?.putBoolean("private_account_enabled", isPrivate)
+            ?.apply()
+        _state.update { current ->
+            current.copy(currentUser = current.currentUser.copy(isPrivate = isPrivate))
+        }
+    }
+
     // --- Story Operations ---
 
+    fun pruneExpiredStories(nowMs: Long = System.currentTimeMillis()) {
+        _state.update { current ->
+            val activeStories = current.stories.filterNot { it.isExpired(nowMs) }
+            val updatedSelected = current.selectedStory?.takeUnless { it.isExpired(nowMs) }
+            if (activeStories.size == current.stories.size && updatedSelected == current.selectedStory) {
+                current
+            } else {
+                current.copy(stories = activeStories, selectedStory = updatedSelected)
+            }
+        }
+    }
+
     fun viewStory(storyId: String) {
+        val currentState = _state.value
+        if (currentState.ghostModeEnabled) {
+            // LYVEL Ghost Mode ON: watch stories with zero Seen / viewer trace
+            return
+        }
+        val target = currentState.stories.firstOrNull { it.id == storyId } ?: return
+        if (target.isExpired()) return
+        val meSummary = currentState.currentUser.toSummary()
+        val firstViewInSession = viewedStoryIdsInSession.add(storyId) && !target.isViewed
         _state.update { current ->
             val updatedStories = current.stories.map { story ->
-                if (story.id == storyId && !story.isViewed) {
-                    story.copy(isViewed = true, viewsCount = story.viewsCount + 1)
+                if (story.id == storyId) {
+                    val alreadyListed = story.viewers.any { it.id == meSummary.id }
+                    val updatedViewers = if (alreadyListed) story.viewers else listOf(meSummary) + story.viewers
+                    story.copy(
+                        isViewed = true,
+                        viewsCount = if (firstViewInSession) story.viewsCount + 1 else story.viewsCount,
+                        viewers = updatedViewers
+                    )
                 } else story
             }
-            current.copy(stories = updatedStories)
+            val updatedSelected = current.selectedStory?.let { sel ->
+                if (sel.id == storyId) updatedStories.firstOrNull { it.id == storyId } ?: sel else sel
+            }
+            current.copy(stories = updatedStories, selectedStory = updatedSelected)
         }
+        if (firstViewInSession && isCloudAuthenticated()) {
+            repoScope.launch {
+                firestoreDataSource?.incrementStoryCounter(storyId, "viewsCount", 1L)
+            }
+        }
+    }
+
+    fun toggleLikeStory(storyId: String) {
+        var delta = 0L
+        _state.update { current ->
+            val updatedStories = current.stories.map { story ->
+                if (story.id == storyId) {
+                    val newLiked = !story.isLiked
+                    if (newLiked) {
+                        likedStoryIds.add(storyId)
+                        delta = 1L
+                    } else {
+                        likedStoryIds.remove(storyId)
+                        delta = -1L
+                    }
+                    val newCount = if (newLiked) story.likesCount + 1 else maxOf(0, story.likesCount - 1)
+                    story.copy(isLiked = newLiked, likesCount = newCount)
+                } else story
+            }
+            val updatedSelected = current.selectedStory?.let { sel ->
+                if (sel.id == storyId) updatedStories.firstOrNull { it.id == storyId } ?: sel else sel
+            }
+            current.copy(stories = updatedStories, selectedStory = updatedSelected)
+        }
+        if (delta != 0L && isCloudAuthenticated()) {
+            repoScope.launch {
+                firestoreDataSource?.incrementStoryCounter(storyId, "likesCount", delta)
+            }
+        }
+    }
+
+    fun replyToStory(storyId: String, replyText: String) {
+        val cleanReply = replyText.trim()
+        if (cleanReply.isEmpty()) return
+        val story = _state.value.stories.firstOrNull { it.id == storyId } ?: return
+        val targetAuthor = _state.value.creators.firstOrNull { it.id == story.authorId }?.toSummary()
+            ?: UserSummary(
+                id = story.authorId,
+                username = story.authorName,
+                fullName = story.authorName,
+                avatarUrl = story.authorAvatar,
+                isVerified = story.isAuthorVerified
+            )
+        val thread = getOrCreateChatThreadSilently(targetAuthor)
+        sendMessage(thread.id, "Replied to story: $cleanReply")
+    }
+
+    private fun getOrCreateChatThreadSilently(user: UserSummary): ChatThread {
+        val existing = _state.value.chatThreads.firstOrNull {
+            !it.isGroup && it.otherUser.id == user.id
+        }
+        if (existing != null) return existing
+        val newThread = ChatThread(
+            id = "chat_${user.id}",
+            otherUser = user,
+            isGroup = false,
+            lastMessage = "Started a conversation",
+            lastTimestamp = System.currentTimeMillis(),
+            unreadCount = 0,
+            isOnline = true
+        )
+        _state.update { current ->
+            current.copy(chatThreads = listOf(newThread) + current.chatThreads)
+        }
+        return newThread
     }
 
     fun createStory(
         mediaUrl: String,
         caption: String = "",
         stickers: List<String> = emptyList(),
-        musicTrack: String? = null
+        musicTrack: String? = null,
+        mediaType: String = "image",
+        videoUrl: String? = null
     ): Story {
         val me = _state.value.currentUser
+        val nowMs = System.currentTimeMillis()
+        val storyId = "story_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val resolvedType = if (mediaType == "video" || !videoUrl.isNullOrBlank()) "video" else "image"
         val newStory = Story(
-            id = "story_${UUID.randomUUID()}",
+            id = storyId,
             authorId = me.id,
             authorName = me.username,
             authorAvatar = me.avatarUrl,
             isAuthorVerified = me.isVerified,
+            mediaType = resolvedType,
             mediaUrl = mediaUrl,
+            videoUrl = videoUrl ?: if (resolvedType == "video") mediaUrl else null,
             caption = caption,
             stickers = stickers,
             musicTrack = musicTrack,
-            viewsCount = 1,
+            likesCount = 0,
+            viewsCount = 0,
+            timestamp = nowMs,
+            expiresAt = nowMs + 86_400_000L,
             isViewed = false
         )
         _state.update { current ->
-            current.copy(stories = listOf(newStory) + current.stories)
+            val active = current.stories.filterNot { it.isExpired(nowMs) }
+            current.copy(stories = listOf(newStory) + active)
+        }
+        if (isCloudAuthenticated()) {
+            repoScope.launch {
+                firestoreDataSource?.createStory(
+                    storyId = storyId,
+                    authorName = me.username,
+                    authorAvatar = me.avatarUrl,
+                    authorVerified = me.isVerified,
+                    mediaType = resolvedType,
+                    mediaUrl = mediaUrl,
+                    videoUrl = newStory.videoUrl,
+                    caption = caption,
+                    stickers = stickers,
+                    musicTrack = musicTrack,
+                    expiresAtMs = newStory.expiresAt
+                )
+            }
         }
         return newStory
     }
 
-    // --- Reel Operations ---
+    suspend fun publishStory(
+        context: Context,
+        mediaUriString: String,
+        isVideo: Boolean,
+        caption: String,
+        stickers: List<String>,
+        musicTrack: String?
+    ): Result<Story> {
+        val me = _state.value.currentUser
+        val nowMs = System.currentTimeMillis()
+        val expiresAtMs = nowMs + 86_400_000L
+        val storyId = "story_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val cleanCaption = caption.ifBlank { if (isVideo) "Video story on Lyvel ✨" else "Daily vibes on Lyvel ✨" }
+        val parsedUri = Uri.parse(mediaUriString)
+        val isLocalMedia = parsedUri.scheme == "content" || parsedUri.scheme == "file"
+
+        var compressedFile: java.io.File? = null
+        return try {
+            var finalMediaUrl = mediaUriString
+            var finalVideoUrl: String? = if (isVideo) mediaUriString else null
+            if (isLocalMedia && isCloudAuthenticated()) {
+                if (isVideo) {
+                    _state.update { it.copy(uploadState = UploadProgressState.Compressing(0f), uploadError = null) }
+                    compressedFile = MediaUploadHelper.compressVideoToMp4(context, parsedUri) { pct ->
+                        _state.update { it.copy(uploadState = UploadProgressState.Compressing(pct)) }
+                    }
+                    _state.update { it.copy(uploadState = UploadProgressState.Uploading(0f)) }
+                    val uploadedUrl = MediaUploadHelper.uploadVideoToFirebaseStorage(
+                        context = context,
+                        localVideoFile = compressedFile,
+                        postId = storyId
+                    ) { pct ->
+                        _state.update { it.copy(uploadState = UploadProgressState.Uploading(pct)) }
+                    }
+                    finalMediaUrl = uploadedUrl
+                    finalVideoUrl = uploadedUrl
+                } else {
+                    _state.update { it.copy(uploadState = UploadProgressState.Compressing(0.5f), uploadError = null) }
+                    compressedFile = MediaUploadHelper.compressImageToJpeg(context, parsedUri)
+                    _state.update { it.copy(uploadState = UploadProgressState.Uploading(0f)) }
+                    finalMediaUrl = MediaUploadHelper.uploadImageToFirebaseStorage(
+                        context = context,
+                        localImageFile = compressedFile,
+                        postId = storyId
+                    ) { pct ->
+                        _state.update { it.copy(uploadState = UploadProgressState.Uploading(pct)) }
+                    }
+                }
+            }
+
+            if (isCloudAuthenticated()) {
+                _state.update { it.copy(uploadState = UploadProgressState.SavingPost) }
+                firestoreDataSource?.createStory(
+                    storyId = storyId,
+                    authorName = me.username,
+                    authorAvatar = me.avatarUrl,
+                    authorVerified = me.isVerified,
+                    mediaType = if (isVideo) "video" else "image",
+                    mediaUrl = finalMediaUrl,
+                    videoUrl = finalVideoUrl,
+                    caption = cleanCaption,
+                    stickers = stickers,
+                    musicTrack = musicTrack,
+                    expiresAtMs = expiresAtMs
+                )?.getOrThrow()
+            }
+
+            val createdStory = Story(
+                id = storyId,
+                authorId = me.id,
+                authorName = me.username,
+                authorAvatar = me.avatarUrl,
+                isAuthorVerified = me.isVerified,
+                mediaType = if (isVideo) "video" else "image",
+                mediaUrl = finalMediaUrl,
+                videoUrl = finalVideoUrl,
+                caption = cleanCaption,
+                stickers = stickers,
+                musicTrack = musicTrack,
+                likesCount = 0,
+                viewsCount = 0,
+                timestamp = nowMs,
+                expiresAt = expiresAtMs,
+                isViewed = false
+            )
+            _state.update { current ->
+                val active = current.stories.filterNot { it.isExpired(nowMs) || it.id == storyId }
+                current.copy(
+                    stories = listOf(createdStory) + active,
+                    uploadState = UploadProgressState.Idle,
+                    uploadError = null
+                )
+            }
+            Result.success(createdStory)
+        } catch (e: Exception) {
+            Log.e("LyvelRepo", "Story publish failed", e)
+            val msg = e.localizedMessage ?: "Failed to publish story."
+            _state.update { it.copy(uploadState = UploadProgressState.Idle, uploadError = msg) }
+            Result.failure(e)
+        } finally {
+            runCatching { compressedFile?.delete() }
+        }
+    }
+
+    // --- Reel & Offline Save Operations ---
+
+    private fun hydrateOfflinePost(item: OfflineSavedItem, existing: Post? = null): Post {
+        val isVideo = !item.remoteVideoUrl.isNullOrBlank() || item.hasOfflineVideo
+        return existing?.copy(
+            isSaved = true,
+            localMediaPath = item.localMediaPath ?: existing.localMediaPath,
+            localVideoPath = item.localVideoPath ?: existing.localVideoPath
+        ) ?: Post(
+            id = item.id,
+            authorId = item.authorId,
+            authorName = item.authorName,
+            authorAvatar = item.authorAvatar,
+            isAuthorVerified = item.isVerified,
+            type = if (isVideo) "video" else "image",
+            mediaUrl = item.remoteMediaUrl,
+            videoUrl = item.remoteVideoUrl,
+            caption = item.caption,
+            hashtags = item.hashtags,
+            likesCount = item.likesCount,
+            isLiked = likedPostIds.contains(item.id),
+            commentsCount = item.commentsCount,
+            sharesCount = item.sharesCount,
+            repostsCount = item.repostsCount,
+            isReposted = repostedPostIds.contains(item.id),
+            isSaved = true,
+            viewsCount = item.viewsCount.toLong(),
+            learnCategory = item.learnCategory,
+            isAgeRestricted = item.isAgeRestricted,
+            localMediaPath = item.localMediaPath,
+            localVideoPath = item.localVideoPath,
+            createdAt = item.savedAt
+        )
+    }
+
+    private fun hydrateOfflineReel(item: OfflineSavedItem, existing: Reel? = null): Reel {
+        return existing?.copy(
+            isSaved = true,
+            localVideoPath = item.localVideoPath ?: existing.localVideoPath,
+            localThumbnailPath = item.localMediaPath ?: existing.localThumbnailPath
+        ) ?: Reel(
+            id = item.id,
+            creatorId = item.authorId,
+            creatorName = item.authorName,
+            creatorAvatar = item.authorAvatar,
+            isCreatorVerified = item.isVerified,
+            videoThumbnailUrl = item.remoteMediaUrl,
+            videoUrl = item.remoteVideoUrl,
+            localVideoPath = item.localVideoPath,
+            localThumbnailPath = item.localMediaPath,
+            description = item.caption,
+            hashtags = item.hashtags,
+            musicTitle = item.musicTitle,
+            musicArtist = item.musicArtist,
+            likesCount = item.likesCount,
+            isLiked = likedReelIds.contains(item.id),
+            commentsCount = item.commentsCount,
+            sharesCount = item.sharesCount,
+            repostsCount = item.repostsCount,
+            isReposted = repostedReelIds.contains(item.id),
+            isSaved = true,
+            viewsCount = item.viewsCount,
+            learnCategory = item.learnCategory,
+            isAgeRestricted = item.isAgeRestricted
+        )
+    }
+
+    fun loadOfflineSaves(context: Context) {
+        repoScope.launch(Dispatchers.IO) {
+            val savedItems = OfflineMediaStore.loadSavedItems(context)
+            applyLoadedOfflineSaves(savedItems)
+        }
+    }
+
+    internal fun applyLoadedOfflineSaves(savedItems: List<OfflineSavedItem>) {
+        val savedById = savedItems.associateBy { it.id }
+        savedItems.forEach { item ->
+            if (item.itemType == "REEL") savedReelIds.add(item.id)
+            else savedPostIds.add(item.id)
+        }
+        _state.update { current ->
+            val updatedPosts = current.posts.map { post ->
+                val saved = savedById[post.id] ?: savedById["reel_${post.id}"]
+                if (saved != null) {
+                    post.copy(
+                        isSaved = post.isSaved || savedById.containsKey(post.id),
+                        localMediaPath = saved.localMediaPath ?: post.localMediaPath,
+                        localVideoPath = saved.localVideoPath ?: post.localVideoPath
+                    )
+                } else post
+            }
+            val existingPostIds = updatedPosts.map { it.id }.toSet()
+            val hydratedPosts = savedItems
+                .filter { it.itemType == "POST" && it.id !in existingPostIds }
+                .map { hydrateOfflinePost(it) }
+            val mergedPosts = updatedPosts + hydratedPosts
+
+            val updatedReels = current.reels.map { reel ->
+                val saved = savedById[reel.id] ?: savedById[reel.id.removePrefix("reel_")]
+                if (saved != null) {
+                    reel.copy(
+                        isSaved = true,
+                        localVideoPath = saved.localVideoPath ?: reel.localVideoPath,
+                        localThumbnailPath = saved.localMediaPath ?: reel.localThumbnailPath
+                    )
+                } else reel
+            }
+            val existingReelIds = updatedReels.map { it.id }.toSet()
+            val hydratedReels = savedItems
+                .filter { item ->
+                    val targetReelId = if (item.itemType == "REEL") item.id else "reel_${item.id}"
+                    (item.itemType == "REEL" || !item.remoteVideoUrl.isNullOrBlank() || item.hasOfflineVideo) &&
+                        targetReelId !in existingReelIds && item.id !in existingReelIds
+                }
+                .map { item ->
+                    val reelItem = if (item.itemType == "REEL") item else item.copy(id = "reel_${item.id}")
+                    hydrateOfflineReel(reelItem)
+                }
+            val mergedReels = updatedReels + hydratedReels
+
+            current.copy(
+                offlineSavedItems = savedItems,
+                posts = mergedPosts,
+                reels = mergedReels,
+                currentUser = current.currentUser.copy(
+                    savedPostIds = current.currentUser.savedPostIds + savedPostIds
+                ),
+                selectedPostDetail = current.selectedPostDetail?.let { sel ->
+                    mergedPosts.firstOrNull { it.id == sel.id } ?: sel
+                },
+                selectedReelComments = current.selectedReelComments?.let { sel ->
+                    mergedReels.firstOrNull { it.id == sel.id } ?: sel
+                }
+            )
+        }
+    }
+
+    fun toggleSavePostOffline(context: Context, post: Post) {
+        val isCurrentlySaved = post.isSaved ||
+            savedPostIds.contains(post.id) ||
+            _state.value.offlineSavedItems.any { it.id == post.id }
+        if (isCurrentlySaved) {
+            savedPostIds.remove(post.id)
+            _state.update { current ->
+                val updatedPosts = current.posts.map { p ->
+                    if (p.id == post.id) p.copy(isSaved = false, localMediaPath = null, localVideoPath = null) else p
+                }
+                current.copy(
+                    posts = updatedPosts,
+                    currentUser = current.currentUser.copy(savedPostIds = current.currentUser.savedPostIds - post.id),
+                    selectedPostDetail = current.selectedPostDetail?.let { sel ->
+                        if (sel.id == post.id) updatedPosts.firstOrNull { it.id == post.id } ?: sel else sel
+                    }
+                )
+            }
+            repoScope.launch(Dispatchers.IO) {
+                val updatedOffline = OfflineMediaStore.removeSavedItem(context, post.id)
+                _state.update { it.copy(offlineSavedItems = updatedOffline) }
+            }
+            return
+        }
+
+        savedPostIds.add(post.id)
+        _state.update { current ->
+            val updatedPosts = current.posts.map { p ->
+                if (p.id == post.id) p.copy(isSaved = true) else p
+            }
+            current.copy(
+                posts = updatedPosts,
+                offlineSavingIds = current.offlineSavingIds + post.id,
+                currentUser = current.currentUser.copy(savedPostIds = current.currentUser.savedPostIds + post.id),
+                selectedPostDetail = current.selectedPostDetail?.let { sel ->
+                    if (sel.id == post.id) updatedPosts.firstOrNull { it.id == post.id } ?: sel else sel
+                }
+            )
+        }
+        repoScope.launch {
+            val item = OfflineSavedItem(
+                id = post.id,
+                itemType = "POST",
+                authorId = post.authorId,
+                authorName = post.authorName,
+                authorAvatar = post.authorAvatar,
+                isVerified = post.isAuthorVerified,
+                caption = post.caption,
+                hashtags = post.hashtags,
+                remoteMediaUrl = post.mediaUrl,
+                remoteVideoUrl = post.videoUrl,
+                learnCategory = post.learnCategory,
+                isAgeRestricted = post.isAgeRestricted,
+                likesCount = post.likesCount,
+                commentsCount = post.commentsCount,
+                sharesCount = post.sharesCount,
+                repostsCount = post.repostsCount,
+                viewsCount = post.viewsCount.toInt()
+            )
+            val saved = OfflineMediaStore.saveItemOffline(context, item)
+            _state.update { current ->
+                val updatedPosts = current.posts.map { p ->
+                    if (p.id == post.id) {
+                        p.copy(
+                            isSaved = true,
+                            localMediaPath = saved.localMediaPath ?: p.localMediaPath,
+                            localVideoPath = saved.localVideoPath ?: p.localVideoPath
+                        )
+                    } else p
+                }
+                val linkedReelId = "reel_${post.id}"
+                val updatedReels = current.reels.map { r ->
+                    if (r.id == linkedReelId) {
+                        r.copy(
+                            localVideoPath = saved.localVideoPath ?: r.localVideoPath,
+                            localThumbnailPath = saved.localMediaPath ?: r.localThumbnailPath
+                        )
+                    } else r
+                }
+                current.copy(
+                    posts = updatedPosts,
+                    reels = updatedReels,
+                    offlineSavingIds = current.offlineSavingIds - post.id,
+                    offlineSavedItems = listOf(saved) + current.offlineSavedItems.filterNot { it.id == saved.id },
+                    selectedPostDetail = current.selectedPostDetail?.let { sel ->
+                        if (sel.id == post.id) updatedPosts.firstOrNull { it.id == post.id } ?: sel else sel
+                    }
+                )
+            }
+        }
+    }
+
+    fun toggleSaveReelOffline(context: Context, reel: Reel) {
+        val isCurrentlySaved = reel.isSaved ||
+            savedReelIds.contains(reel.id) ||
+            _state.value.offlineSavedItems.any { it.id == reel.id }
+        if (isCurrentlySaved) {
+            savedReelIds.remove(reel.id)
+            _state.update { current ->
+                val updatedReels = current.reels.map { r ->
+                    if (r.id == reel.id) r.copy(isSaved = false, localVideoPath = null, localThumbnailPath = null) else r
+                }
+                current.copy(
+                    reels = updatedReels,
+                    selectedReelComments = current.selectedReelComments?.let { sel ->
+                        if (sel.id == reel.id) updatedReels.firstOrNull { it.id == reel.id } ?: sel else sel
+                    }
+                )
+            }
+            repoScope.launch(Dispatchers.IO) {
+                val updatedOffline = OfflineMediaStore.removeSavedItem(context, reel.id)
+                _state.update { it.copy(offlineSavedItems = updatedOffline) }
+            }
+            return
+        }
+
+        savedReelIds.add(reel.id)
+        _state.update { current ->
+            val updatedReels = current.reels.map { r ->
+                if (r.id == reel.id) r.copy(isSaved = true) else r
+            }
+            current.copy(
+                reels = updatedReels,
+                offlineSavingIds = current.offlineSavingIds + reel.id,
+                selectedReelComments = current.selectedReelComments?.let { sel ->
+                    if (sel.id == reel.id) updatedReels.firstOrNull { it.id == reel.id } ?: sel else sel
+                }
+            )
+        }
+        repoScope.launch {
+            val item = OfflineSavedItem(
+                id = reel.id,
+                itemType = "REEL",
+                authorId = reel.creatorId,
+                authorName = reel.creatorName,
+                authorAvatar = reel.creatorAvatar,
+                isVerified = reel.isCreatorVerified,
+                caption = reel.description,
+                hashtags = reel.hashtags,
+                remoteMediaUrl = reel.videoThumbnailUrl,
+                remoteVideoUrl = reel.videoUrl,
+                musicTitle = reel.musicTitle,
+                musicArtist = reel.musicArtist,
+                learnCategory = reel.learnCategory,
+                isAgeRestricted = reel.isAgeRestricted,
+                likesCount = reel.likesCount,
+                commentsCount = reel.commentsCount,
+                sharesCount = reel.sharesCount,
+                repostsCount = reel.repostsCount,
+                viewsCount = reel.viewsCount
+            )
+            val saved = OfflineMediaStore.saveItemOffline(context, item)
+            _state.update { current ->
+                val updatedReels = current.reels.map { r ->
+                    if (r.id == reel.id) {
+                        r.copy(
+                            isSaved = true,
+                            localVideoPath = saved.localVideoPath ?: r.localVideoPath,
+                            localThumbnailPath = saved.localMediaPath ?: r.localThumbnailPath
+                        )
+                    } else r
+                }
+                val linkedPostId = reel.id.removePrefix("reel_")
+                val updatedPosts = if (reel.id.startsWith("reel_")) {
+                    current.posts.map { p ->
+                        if (p.id == linkedPostId) {
+                            p.copy(
+                                localVideoPath = saved.localVideoPath ?: p.localVideoPath,
+                                localMediaPath = saved.localMediaPath ?: p.localMediaPath
+                            )
+                        } else p
+                    }
+                } else current.posts
+                current.copy(
+                    reels = updatedReels,
+                    posts = updatedPosts,
+                    offlineSavingIds = current.offlineSavingIds - reel.id,
+                    offlineSavedItems = listOf(saved) + current.offlineSavedItems.filterNot { it.id == saved.id },
+                    selectedReelComments = current.selectedReelComments?.let { sel ->
+                        if (sel.id == reel.id) updatedReels.firstOrNull { it.id == reel.id } ?: sel else sel
+                    }
+                )
+            }
+        }
+    }
 
     fun toggleLikeReel(reelId: String) {
+        var delta = 0L
+        val linkedPostId = reelId.removePrefix("reel_").takeIf { reelId.startsWith("reel_") }
         _state.update { current ->
             val updatedReels = current.reels.map { reel ->
                 if (reel.id == reelId) {
                     val newLiked = !reel.isLiked
+                    if (newLiked) {
+                        likedReelIds.add(reelId)
+                        delta = 1L
+                    } else {
+                        likedReelIds.remove(reelId)
+                        delta = -1L
+                    }
                     val newCount = if (newLiked) reel.likesCount + 1 else maxOf(0, reel.likesCount - 1)
                     reel.copy(isLiked = newLiked, likesCount = newCount)
                 } else reel
             }
-            current.copy(reels = updatedReels)
+            val updatedPosts = if (linkedPostId != null && delta != 0L) {
+                if (delta > 0) likedPostIds.add(linkedPostId) else likedPostIds.remove(linkedPostId)
+                current.posts.map { post ->
+                    if (post.id == linkedPostId) {
+                        val newLiked = delta > 0
+                        val newCount = if (newLiked) post.likesCount + 1 else maxOf(0, post.likesCount - 1)
+                        post.copy(isLiked = newLiked, likesCount = newCount)
+                    } else post
+                }
+            } else current.posts
+            current.copy(
+                reels = updatedReels,
+                posts = updatedPosts,
+                selectedReelComments = current.selectedReelComments?.let { sel ->
+                    if (sel.id == reelId) updatedReels.firstOrNull { it.id == reelId } ?: sel else sel
+                },
+                selectedPostDetail = current.selectedPostDetail?.let { sel ->
+                    if (linkedPostId != null && sel.id == linkedPostId) updatedPosts.firstOrNull { it.id == linkedPostId } ?: sel else sel
+                }
+            )
         }
+        if (delta != 0L && linkedPostId != null && isCloudAuthenticated()) {
+            repoScope.launch {
+                firestoreDataSource?.incrementPostCounter(linkedPostId, "likesCount", delta)
+            }
+        }
+    }
+
+    fun toggleRepostReel(reelId: String) {
+        var delta = 0L
+        val linkedPostId = reelId.removePrefix("reel_").takeIf { reelId.startsWith("reel_") }
+        _state.update { current ->
+            val updatedReels = current.reels.map { reel ->
+                if (reel.id == reelId) {
+                    val newReposted = !reel.isReposted
+                    if (newReposted) {
+                        repostedReelIds.add(reelId)
+                        delta = 1L
+                    } else {
+                        repostedReelIds.remove(reelId)
+                        delta = -1L
+                    }
+                    val newCount = if (newReposted) reel.repostsCount + 1 else maxOf(0, reel.repostsCount - 1)
+                    reel.copy(isReposted = newReposted, repostsCount = newCount)
+                } else reel
+            }
+            val updatedPosts = if (linkedPostId != null && delta != 0L) {
+                if (delta > 0) repostedPostIds.add(linkedPostId) else repostedPostIds.remove(linkedPostId)
+                current.posts.map { post ->
+                    if (post.id == linkedPostId) {
+                        val newReposted = delta > 0
+                        val newCount = if (newReposted) post.repostsCount + 1 else maxOf(0, post.repostsCount - 1)
+                        post.copy(isReposted = newReposted, repostsCount = newCount)
+                    } else post
+                }
+            } else current.posts
+            current.copy(
+                reels = updatedReels,
+                posts = updatedPosts,
+                selectedReelComments = current.selectedReelComments?.let { sel ->
+                    if (sel.id == reelId) updatedReels.firstOrNull { it.id == reelId } ?: sel else sel
+                }
+            )
+        }
+        if (delta != 0L && linkedPostId != null && isCloudAuthenticated()) {
+            repoScope.launch {
+                firestoreDataSource?.incrementPostCounter(linkedPostId, "repostsCount", delta)
+            }
+        }
+    }
+
+    fun shareReel(reelId: String) {
+        val linkedPostId = reelId.removePrefix("reel_").takeIf { reelId.startsWith("reel_") }
+        _state.update { current ->
+            val updatedReels = current.reels.map { reel ->
+                if (reel.id == reelId) reel.copy(sharesCount = reel.sharesCount + 1) else reel
+            }
+            val updatedPosts = if (linkedPostId != null) {
+                current.posts.map { post ->
+                    if (post.id == linkedPostId) post.copy(sharesCount = post.sharesCount + 1) else post
+                }
+            } else current.posts
+            current.copy(
+                reels = updatedReels,
+                posts = updatedPosts,
+                selectedReelComments = current.selectedReelComments?.let { sel ->
+                    if (sel.id == reelId) updatedReels.firstOrNull { it.id == reelId } ?: sel else sel
+                }
+            )
+        }
+        if (linkedPostId != null && isCloudAuthenticated()) {
+            repoScope.launch {
+                firestoreDataSource?.incrementPostCounter(linkedPostId, "sharesCount", 1L)
+            }
+        }
+    }
+
+    fun recordReelView(reelId: String) {
+        if (!viewedReelIdsInSession.add(reelId)) return
+        val linkedPostId = reelId.removePrefix("reel_").takeIf { reelId.startsWith("reel_") }
+        val shouldIncrementLinkedPost = linkedPostId != null && viewedPostIdsInSession.add(linkedPostId)
+        _state.update { current ->
+            val updatedReels = current.reels.map { reel ->
+                if (reel.id == reelId) reel.copy(viewsCount = reel.viewsCount + 1) else reel
+            }
+            val updatedPosts = if (shouldIncrementLinkedPost && linkedPostId != null) {
+                current.posts.map { post ->
+                    if (post.id == linkedPostId) post.copy(viewsCount = post.viewsCount + 1L) else post
+                }
+            } else current.posts
+            current.copy(
+                reels = updatedReels,
+                posts = updatedPosts,
+                selectedReelComments = current.selectedReelComments?.let { sel ->
+                    if (sel.id == reelId) updatedReels.firstOrNull { it.id == reelId } ?: sel else sel
+                }
+            )
+        }
+        if (shouldIncrementLinkedPost && linkedPostId != null && isCloudAuthenticated()) {
+            repoScope.launch {
+                firestoreDataSource?.incrementPostCounter(linkedPostId, "viewsCount", 1L)
+            }
+        }
+    }
+
+    fun addReelComment(reelId: String, text: String): Comment? {
+        if (text.isBlank()) return null
+        val currentMe = _state.value.currentUser
+        val cleanText = text.trim()
+        val linkedPostId = reelId.removePrefix("reel_").takeIf { reelId.startsWith("reel_") }
+        val targetPost = linkedPostId?.let { pid -> _state.value.posts.firstOrNull { it.id == pid } }
+        val newComment = Comment(
+            id = "c_${UUID.randomUUID()}",
+            postId = linkedPostId ?: reelId,
+            authorId = currentMe.id,
+            authorName = currentMe.username,
+            authorAvatar = currentMe.avatarUrl,
+            text = cleanText
+        )
+        _state.update { current ->
+            val updatedReels = current.reels.map { reel ->
+                if (reel.id == reelId) {
+                    reel.copy(
+                        comments = listOf(newComment) + reel.comments,
+                        commentsCount = reel.commentsCount + 1
+                    )
+                } else reel
+            }
+            val updatedPosts = if (linkedPostId != null) {
+                current.posts.map { post ->
+                    if (post.id == linkedPostId) {
+                        post.copy(
+                            comments = listOf(newComment) + post.comments,
+                            commentsCount = post.commentsCount + 1
+                        )
+                    } else post
+                }
+            } else current.posts
+            current.copy(
+                reels = updatedReels,
+                posts = updatedPosts,
+                selectedReelComments = current.selectedReelComments?.let { sel ->
+                    if (sel.id == reelId) updatedReels.firstOrNull { it.id == reelId } ?: sel else sel
+                }
+            )
+        }
+        if (linkedPostId != null && targetPost != null && isCloudAuthenticated()) {
+            repoScope.launch {
+                firestoreDataSource?.addPostComment(
+                    postId = linkedPostId,
+                    postAuthorId = targetPost.authorId,
+                    authorName = currentMe.username,
+                    authorAvatar = currentMe.avatarUrl,
+                    text = cleanText
+                )
+            }
+        }
+        return newComment
+    }
+
+    fun addReelCommentReply(reelId: String, commentId: String, text: String): CommentReply? {
+        if (text.isBlank()) return null
+        val currentMe = _state.value.currentUser
+        val cleanText = text.trim()
+        val linkedPostId = reelId.removePrefix("reel_").takeIf { reelId.startsWith("reel_") }
+        val newReply = CommentReply(
+            id = "r_${UUID.randomUUID()}",
+            commentId = commentId,
+            authorId = currentMe.id,
+            authorName = currentMe.username,
+            authorAvatar = currentMe.avatarUrl,
+            text = cleanText
+        )
+        _state.update { current ->
+            val updatedReels = current.reels.map { reel ->
+                if (reel.id == reelId) {
+                    val updatedComments = reel.comments.map { comment ->
+                        if (comment.id == commentId) {
+                            comment.copy(replies = comment.replies + newReply)
+                        } else comment
+                    }
+                    reel.copy(comments = updatedComments)
+                } else reel
+            }
+            val updatedPosts = if (linkedPostId != null) {
+                current.posts.map { post ->
+                    if (post.id == linkedPostId) {
+                        val updatedComments = post.comments.map { comment ->
+                            if (comment.id == commentId) {
+                                comment.copy(replies = comment.replies + newReply)
+                            } else comment
+                        }
+                        post.copy(comments = updatedComments)
+                    } else post
+                }
+            } else current.posts
+            current.copy(
+                reels = updatedReels,
+                posts = updatedPosts,
+                selectedReelComments = current.selectedReelComments?.let { sel ->
+                    if (sel.id == reelId) updatedReels.firstOrNull { it.id == reelId } ?: sel else sel
+                }
+            )
+        }
+        return newReply
     }
 
     fun toggleFollowCreator(creatorId: String) {
@@ -1025,7 +2054,9 @@ class LyvelSocialRepository(
         description: String,
         hashtags: List<String>,
         musicTitle: String,
-        videoUrl: String? = null
+        videoUrl: String? = null,
+        learnCategory: String? = null,
+        isAgeRestricted: Boolean = false
     ): Reel {
         val me = _state.value.currentUser
         val newReel = Reel(
@@ -1040,7 +2071,9 @@ class LyvelSocialRepository(
             hashtags = hashtags,
             musicTitle = musicTitle,
             likesCount = 0,
-            viewsCount = 0
+            viewsCount = 0,
+            learnCategory = learnCategory,
+            isAgeRestricted = isAgeRestricted
         )
         _state.update { current ->
             current.copy(reels = listOf(newReel) + current.reels)
@@ -1054,6 +2087,10 @@ class LyvelSocialRepository(
         if (text.isBlank() && mediaUrl == null) return
         val me = _state.value.currentUser
         val thread = _state.value.chatThreads.firstOrNull { it.id == chatId }
+        if (thread != null && me.blockedUserIds.contains(thread.otherUser.id)) {
+            _state.update { it.copy(uploadError = "Cannot send message to blocked user.") }
+            return
+        }
         val newMsg = DirectMessage(
             id = "msg_${UUID.randomUUID()}",
             chatId = chatId,
@@ -1062,7 +2099,8 @@ class LyvelSocialRepository(
             text = text,
             mediaUrl = mediaUrl,
             timestamp = System.currentTimeMillis(),
-            isRead = false
+            isRead = false,
+            isDelivered = true
         )
         _state.update { current ->
             val existing = current.messagesByChatId[chatId] ?: emptyList()
@@ -1076,9 +2114,28 @@ class LyvelSocialRepository(
                     )
                 } else t
             }
+            val devNotification = if (chatId == "chat_group" && me.isDeveloper && text.isNotBlank()) {
+                NotificationItem(
+                    id = "notif_dev_${UUID.randomUUID().toString().take(8)}",
+                    type = NotificationType.DEVELOPER_UPDATE,
+                    actor = UserSummary(
+                        id = "lyvel_dev",
+                        username = "lyvel_official",
+                        fullName = "LYVEL Developer Channel",
+                        avatarUrl = "https://images.unsplash.com/photo-1522071820081-009f0129c71c?w=400&auto=format&fit=crop&q=80",
+                        isVerified = true
+                    ),
+                    targetChatId = "chat_group",
+                    message = "posted in LYVEL Developer Channel: ${text.take(60)}",
+                    timestamp = System.currentTimeMillis(),
+                    isRead = false
+                )
+            } else null
+
             current.copy(
                 messagesByChatId = updatedMap,
-                chatThreads = updatedThreads
+                chatThreads = updatedThreads,
+                notifications = if (devNotification != null) listOf(devNotification) + current.notifications else current.notifications
             )
         }
         if (isCloudAuthenticated() && thread != null) {
@@ -1095,10 +2152,54 @@ class LyvelSocialRepository(
         }
     }
 
+    fun getOrCreateChatWithUser(user: UserSummary): ChatThread {
+        val existing = _state.value.chatThreads.firstOrNull {
+            !it.isGroup && it.otherUser.id == user.id
+        }
+        if (existing != null) {
+            _state.update { it.copy(activeChatThread = existing) }
+            return existing
+        }
+        val newThread = ChatThread(
+            id = "chat_${user.id}",
+            otherUser = user,
+            isGroup = false,
+            lastMessage = "Started a conversation",
+            lastTimestamp = System.currentTimeMillis(),
+            unreadCount = 0,
+            isOnline = true
+        )
+        _state.update { current ->
+            current.copy(
+                chatThreads = listOf(newThread) + current.chatThreads,
+                activeChatThread = newThread
+            )
+        }
+        return newThread
+    }
+
     fun markChatAsRead(chatId: String) {
+        if (_state.value.ghostModeEnabled) {
+            // LYVEL Ghost Mode ON: read locally without sending Seen receipts remotely
+            _state.update { current ->
+                val updatedThreads = current.chatThreads.map { t ->
+                    if (t.id == chatId) t.copy(unreadCount = 0) else t
+                }
+                val updatedActive = if (current.activeChatThread?.id == chatId) {
+                    updatedThreads.firstOrNull { it.id == chatId }
+                } else current.activeChatThread
+                current.copy(
+                    chatThreads = updatedThreads,
+                    activeChatThread = updatedActive
+                )
+            }
+            return
+        }
+        locallyReadChatIds.add(chatId)
         val updates = mutableMapOf<String, Boolean>()
         _state.update { current ->
             val existing = current.messagesByChatId[chatId] ?: emptyList()
+            existing.forEach { locallyReadMessageIds.add(it.id) }
             val updatedMessages = existing.map { msg ->
                 if (!msg.isRead) {
                     updates[msg.id] = true
@@ -1129,6 +2230,7 @@ class LyvelSocialRepository(
     }
 
     fun markChatAsUnread(chatId: String) {
+        locallyReadChatIds.remove(chatId)
         val updates = mutableMapOf<String, Boolean>()
         var newUnreadCount = 1
         _state.update { current ->
@@ -1194,6 +2296,17 @@ class LyvelSocialRepository(
     }
 
     fun markAllChatsRead() {
+        if (_state.value.ghostModeEnabled) {
+            _state.update { current ->
+                current.copy(
+                    chatThreads = current.chatThreads.map { it.copy(unreadCount = 0) },
+                    activeChatThread = current.activeChatThread?.copy(unreadCount = 0)
+                )
+            }
+            return
+        }
+        _state.value.chatThreads.forEach { locallyReadChatIds.add(it.id) }
+        _state.value.messagesByChatId.values.flatten().forEach { locallyReadMessageIds.add(it.id) }
         val updatesByChat = mutableMapOf<String, Map<String, Boolean>>()
         _state.update { current ->
             val updatedMap = current.messagesByChatId.mapValues { (chatId, messages) ->
@@ -1243,11 +2356,54 @@ class LyvelSocialRepository(
         }
     }
 
-    fun deleteMessage(chatId: String, messageId: String) {
+    fun deleteMessage(chatId: String, messageId: String, forEveryone: Boolean = false) {
         _state.update { current ->
             val existing = current.messagesByChatId[chatId] ?: return@update current
-            val updated = existing.filterNot { it.id == messageId }
+            val updated = if (forEveryone) {
+                existing.map { msg ->
+                    if (msg.id == messageId) {
+                        msg.copy(text = "This message was deleted", mediaUrl = null)
+                    } else msg
+                }
+            } else {
+                existing.filterNot { it.id == messageId }
+            }
             current.copy(messagesByChatId = current.messagesByChatId + (chatId to updated))
+        }
+    }
+
+    fun deleteChatThread(chatId: String) {
+        _state.update { current ->
+            val updatedThreads = current.chatThreads.filterNot { it.id == chatId }
+            val updatedMessages = current.messagesByChatId - chatId
+            val updatedActive = if (current.activeChatThread?.id == chatId) null else current.activeChatThread
+            current.copy(
+                chatThreads = updatedThreads,
+                messagesByChatId = updatedMessages,
+                activeChatThread = updatedActive
+            )
+        }
+    }
+
+    fun blockUser(userId: String) {
+        _state.update { current ->
+            val blocked = current.currentUser.blockedUserIds + userId
+            val updatedUser = current.currentUser.copy(blockedUserIds = blocked)
+            val updatedThreads = current.chatThreads.filterNot { it.otherUser.id == userId }
+            val updatedActive = if (current.activeChatThread?.otherUser?.id == userId) null else current.activeChatThread
+            current.copy(
+                currentUser = updatedUser,
+                chatThreads = updatedThreads,
+                activeChatThread = updatedActive
+            )
+        }
+    }
+
+    fun unblockUser(userId: String) {
+        _state.update { current ->
+            val blocked = current.currentUser.blockedUserIds - userId
+            val updatedUser = current.currentUser.copy(blockedUserIds = blocked)
+            current.copy(currentUser = updatedUser)
         }
     }
 
@@ -1405,9 +2561,13 @@ class LyvelSocialRepository(
         avatarUrl: String,
         bio: String,
         country: String,
-        userId: String = ""
+        userId: String = "",
+        isDeveloper: Boolean = false,
+        birthYear: Int = 2000,
+        gender: String = "Prefer not to say",
+        isUnder18: Boolean = false
     ) {
-        if (fullName.isBlank() && username.isBlank() && avatarUrl.isBlank() && userId.isBlank()) return
+        if (fullName.isBlank() && username.isBlank() && avatarUrl.isBlank() && userId.isBlank() && !isDeveloper) return
         _state.update { current ->
             val currentBio = if (bio.isNotBlank()) {
                 if (country.isNotBlank()) "$bio\n📍 $country" else bio
@@ -1424,6 +2584,10 @@ class LyvelSocialRepository(
                     username = username.ifBlank { current.currentUser.username },
                     avatarUrl = avatarUrl.ifBlank { current.currentUser.avatarUrl },
                     bio = currentBio,
+                    isDeveloper = isDeveloper,
+                    birthYear = birthYear,
+                    gender = gender,
+                    isUnder18 = isUnder18,
                     postsCount = current.posts.count { it.authorId == resolvedUid }
                 )
             )
@@ -1478,6 +2642,15 @@ class LyvelSocialRepository(
         }
     }
 
+    fun setSelectedReelComments(reel: Reel?) {
+        _state.update { it.copy(selectedReelComments = reel) }
+        if (reel != null && reel.id.startsWith("reel_")) {
+            observePostComments(reel.id.removePrefix("reel_"))
+        } else if (reel == null) {
+            postCommentsJob?.cancel()
+        }
+    }
+
     fun setSelectedPostDetail(post: Post?) {
         _state.update { it.copy(selectedPostDetail = post) }
     }
@@ -1505,6 +2678,28 @@ class LyvelSocialRepository(
 
     fun setSearchCategory(category: String) {
         _state.update { it.copy(searchCategory = category) }
+    }
+
+    fun setHomeFeedMode(mode: HomeFeedMode) {
+        _state.update { it.copy(homeFeedMode = mode) }
+    }
+
+    fun setLearnTopic(topic: LearnTopic) {
+        _state.update { it.copy(selectedLearnTopic = topic) }
+    }
+
+    fun isSafeForCurrentUser(post: Post): Boolean {
+        if (!_state.value.currentUser.isUnder18) return true
+        if (post.isAgeRestricted) return false
+        val restrictedTags = setOf("18+", "nsfw", "adult", "explicit", "nightlife", "alcohol")
+        return post.hashtags.none { it.trim().removePrefix("#").lowercase() in restrictedTags }
+    }
+
+    fun isSafeForCurrentUser(reel: Reel): Boolean {
+        if (!_state.value.currentUser.isUnder18) return true
+        if (reel.isAgeRestricted) return false
+        val restrictedTags = setOf("18+", "nsfw", "adult", "explicit", "nightlife", "alcohol")
+        return reel.hashtags.none { it.trim().removePrefix("#").lowercase() in restrictedTags }
     }
 
     fun markNotificationAsRead(id: String) {

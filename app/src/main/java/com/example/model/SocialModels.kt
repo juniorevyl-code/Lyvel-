@@ -21,6 +21,13 @@ data class User(
     val isVerified: Boolean = false,
     val isFollowing: Boolean = false,
     val isPrivate: Boolean = false,
+    val isDeveloper: Boolean = false,
+    val birthYear: Int = 2000,
+    val gender: String = "Prefer not to say",
+    val isUnder18: Boolean = false,
+    val safetyStrikesCount: Int = 0,
+    val postingBlockedUntil: Long = 0L,
+    val isAccountBlocked: Boolean = false,
     val highlights: List<StoryHighlight> = emptyList(),
     val savedPostIds: Set<String> = emptySet(),
     val blockedUserIds: Set<String> = emptySet()
@@ -47,16 +54,33 @@ data class Story(
     val authorName: String,
     val authorAvatar: String,
     val isAuthorVerified: Boolean = false,
+    val mediaType: String = "image",
     val mediaUrl: String,
+    val videoUrl: String? = null,
     val caption: String = "",
     val stickers: List<String> = emptyList(),
     val musicTrack: String? = null,
+    val likesCount: Int = 0,
+    val isLiked: Boolean = false,
     val viewsCount: Int = 0,
     val viewers: List<UserSummary> = emptyList(),
     val timestamp: Long = System.currentTimeMillis(),
-    val expiresAt: Long = System.currentTimeMillis() + 86400000L,
+    val expiresAt: Long = System.currentTimeMillis() + 86_400_000L,
     val isViewed: Boolean = false
-)
+) {
+    fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean = expiresAt <= nowMs
+
+    fun remainingHoursLabel(nowMs: Long = System.currentTimeMillis()): String {
+        val diffMs = (expiresAt - nowMs).coerceAtLeast(0L)
+        val hours = diffMs / 3_600_000L
+        val minutes = (diffMs % 3_600_000L) / 60_000L
+        return when {
+            hours >= 1L -> "${hours}h left"
+            minutes >= 1L -> "${minutes}m left"
+            else -> "Expiring"
+        }
+    }
+}
 
 data class Post(
     val id: String,
@@ -79,9 +103,50 @@ data class Post(
     val isReposted: Boolean = false,
     val isSaved: Boolean = false,
     val viewsCount: Long = 0L,
+    val learnCategory: String? = null,
+    val isAgeRestricted: Boolean = false,
+    val localMediaPath: String? = null,
+    val localVideoPath: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val comments: List<Comment> = emptyList()
-)
+) {
+    fun displayMediaSource(): String {
+        val local = localMediaPath?.takeIf { it.isNotBlank() && java.io.File(it).exists() }
+        return if (local != null) java.io.File(local).toURI().toString() else mediaUrl
+    }
+
+    fun playableVideoSource(): String? {
+        val local = localVideoPath?.takeIf { it.isNotBlank() && java.io.File(it).exists() }
+        return if (local != null) java.io.File(local).toURI().toString() else videoUrl
+    }
+
+    fun resolvedLearnCategory(): String? {
+        val explicit = learnCategory?.trim()?.lowercase()
+        if (explicit in setOf("school", "business", "farming", "tech")) return explicit
+        val tokens = hashtags.map { it.trim().removePrefix("#").lowercase() }
+        return when {
+            tokens.any { it in setOf("school", "study", "math", "science", "education", "exam") } -> "school"
+            tokens.any { it in setOf("business", "entrepreneur", "finance", "marketing", "startup") } -> "business"
+            tokens.any { it in setOf("farming", "agriculture", "agri", "crops", "harvest") } -> "farming"
+            tokens.any { it in setOf("tech", "coding", "cyber", "ai", "programming", "software") } -> "tech"
+            tokens.any { it == "learn" || it == "lyvelschool" } -> "school"
+            else -> null
+        }
+    }
+}
+
+enum class HomeFeedMode {
+    FEED,
+    LEARN
+}
+
+enum class LearnTopic(val label: String, val key: String?) {
+    ALL("All", null),
+    SCHOOL("School", "school"),
+    BUSINESS("Business", "business"),
+    FARMING("Farming", "farming"),
+    TECH("Tech", "tech")
+}
 
 data class Comment(
     val id: String,
@@ -116,6 +181,8 @@ data class Reel(
     val isCreatorVerified: Boolean = false,
     val videoThumbnailUrl: String,
     val videoUrl: String? = null,
+    val localVideoPath: String? = null,
+    val localThumbnailPath: String? = null,
     val description: String,
     val hashtags: List<String> = emptyList(),
     val musicTitle: String = "Original Audio",
@@ -128,8 +195,25 @@ data class Reel(
     val isReposted: Boolean = false,
     val isSaved: Boolean = false,
     val viewsCount: Int = 0,
-    val isFollowing: Boolean = false
-)
+    val isFollowing: Boolean = false,
+    val learnCategory: String? = null,
+    val isAgeRestricted: Boolean = false,
+    val comments: List<Comment> = emptyList()
+) {
+    fun playableVideoSource(): String? {
+        val local = localVideoPath?.takeIf { it.isNotBlank() && java.io.File(it).exists() }
+        return if (local != null) java.io.File(local).toURI().toString() else videoUrl
+    }
+
+    fun displayThumbnailSource(): String {
+        val local = localThumbnailPath?.takeIf { it.isNotBlank() && java.io.File(it).exists() }
+        return if (local != null) java.io.File(local).toURI().toString() else videoThumbnailUrl
+    }
+
+    fun isOfflineReady(): Boolean {
+        return !localVideoPath.isNullOrBlank() && java.io.File(localVideoPath).exists()
+    }
+}
 
 data class DirectMessage(
     val id: String,
@@ -139,7 +223,8 @@ data class DirectMessage(
     val text: String,
     val mediaUrl: String? = null,
     val timestamp: Long = System.currentTimeMillis(),
-    val isRead: Boolean = true,
+    val isRead: Boolean = false,
+    val isDelivered: Boolean = true,
     val reactionEmoji: String? = null
 )
 
@@ -160,10 +245,13 @@ enum class NotificationType {
     LIKE,
     COMMENT,
     FOLLOW,
+    MESSAGE,
     MENTION,
     REPOST,
     STORY_REACTION,
-    LIVE
+    LIVE,
+    CHANNEL_POST,
+    DEVELOPER_UPDATE
 }
 
 data class NotificationItem(
@@ -171,6 +259,8 @@ data class NotificationItem(
     val type: NotificationType,
     val actor: UserSummary,
     val targetPostId: String? = null,
+    val targetChatId: String? = null,
+    val targetUserId: String? = null,
     val targetMediaUrl: String? = null,
     val message: String,
     val timestamp: Long = System.currentTimeMillis(),

@@ -17,6 +17,8 @@
         "hashtags": { "type": "array", "description": "Post hashtags (max 30)." },
         "location": { "type": "string", "description": "Optional location label." },
         "visibility": { "type": "string", "enum": ["public", "private"], "description": "Post visibility scope." },
+        "learnCategory": { "type": "string", "enum": ["school", "business", "farming", "tech"], "description": "Optional LYVEL School learning topic." },
+        "ageRestricted": { "type": "boolean", "description": "Whether the post is restricted to users 18 and older." },
         "likesCount": { "type": "integer", "description": "Total likes count." },
         "commentsCount": { "type": "integer", "description": "Total comments count." },
         "sharesCount": { "type": "integer", "description": "Total shares count." },
@@ -175,6 +177,42 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "Story": {
+      "title": "Story",
+      "description": "A 24-hour ephemeral photo or video story.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string", "description": "Firebase Auth UID of the story author." },
+        "authorName": { "type": "string", "description": "Display handle of the story author." },
+        "authorAvatar": { "type": "string", "description": "Avatar URL of the author." },
+        "authorVerified": { "type": "boolean", "description": "Whether the author is verified." },
+        "mediaType": { "type": "string", "enum": ["image", "video"], "description": "Story media type." },
+        "mediaUrl": { "type": "string", "description": "Primary media URL (image URL or thumbnail/video URL)." },
+        "videoUrl": { "type": "string", "description": "Firebase Storage video URL when mediaType is video." },
+        "caption": { "type": "string", "description": "Story caption text." },
+        "stickers": { "type": "array", "description": "Story sticker labels (max 10)." },
+        "musicTrack": { "type": "string", "description": "Optional music track label." },
+        "visibility": { "type": "string", "enum": ["public", "private"], "description": "Story visibility scope." },
+        "likesCount": { "type": "integer", "description": "Total story likes count." },
+        "viewsCount": { "type": "integer", "description": "Total non-ghost story views count." },
+        "expiresAtMs": { "type": "integer", "description": "Epoch millis when the story expires after 24 hours." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
+      },
+      "required": [
+        "authorId",
+        "authorName",
+        "mediaType",
+        "mediaUrl",
+        "caption",
+        "visibility",
+        "likesCount",
+        "viewsCount",
+        "expiresAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -185,6 +223,10 @@
     "/posts/{postId}/comments/{commentId}": {
       "schema": { "$ref": "#/entities/PostComment" },
       "description": "Comments on a feed post."
+    },
+    "/stories/{storyId}": {
+      "schema": { "$ref": "#/entities/Story" },
+      "description": "24-hour disappearing photo and video stories."
     },
     "/live_sessions/{sessionId}": {
       "schema": { "$ref": "#/entities/LiveSession" },

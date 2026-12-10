@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -51,6 +52,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Defensive Firebase initialization
+        if (com.google.firebase.FirebaseApp.getApps(this).isEmpty()) {
+            runCatching { com.google.firebase.FirebaseApp.initializeApp(applicationContext) }
+        }
         // Configure Firestore memory-only cache and call enableNetwork() on app start
         runCatching { LyvelFirestoreProvider.getOnlineDatabase(applicationContext) }
 
@@ -66,10 +71,13 @@ class MainActivity : ComponentActivity() {
             }
             val appearanceController = remember { LyvelAppearanceController(appContext) }
             val isDarkTheme = appearanceController.config.backgroundPreset.isDark
+            val isOnline by connectivityObserver.isOnline.collectAsState()
 
             LyvelTheme(darkTheme = isDarkTheme, appearanceController = appearanceController) {
                 if (showSplash) {
                     SplashScreen(
+                        isOnline = isOnline,
+                        onRetryConnection = { connectivityObserver.checkNow() },
                         onSplashFinished = { showSplash = false }
                     )
                 } else {
@@ -81,21 +89,21 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                         is AuthScreenState.Login -> {
-                            LoginAuthScreen(
+                            AuthScreen(
+                                initialTab = AuthTab.LOGIN,
+                                viewModel = authViewModel,
                                 onLoginSuccess = { authViewModel.navigateTo(AuthScreenState.Authenticated) },
                                 onForgotPassword = { authViewModel.navigateTo(AuthScreenState.ForgotPassword) },
-                                onNavigateSignUp = { authViewModel.navigateTo(AuthScreenState.SignUp) },
-                                onBack = { authViewModel.navigateTo(AuthScreenState.Welcome) },
-                                viewModel = authViewModel
+                                onBack = { authViewModel.navigateTo(AuthScreenState.Welcome) }
                             )
                         }
                         is AuthScreenState.SignUp -> {
-                            SignUpAuthScreen(
-                                onSignUpSuccess = {
-                                    // Managed inside signup submission
-                                },
-                                onBack = { authViewModel.navigateTo(AuthScreenState.Welcome) },
-                                viewModel = authViewModel
+                            AuthScreen(
+                                initialTab = AuthTab.SIGN_UP,
+                                viewModel = authViewModel,
+                                onLoginSuccess = { authViewModel.navigateTo(AuthScreenState.Authenticated) },
+                                onForgotPassword = { authViewModel.navigateTo(AuthScreenState.ForgotPassword) },
+                                onBack = { authViewModel.navigateTo(AuthScreenState.Welcome) }
                             )
                         }
                         is AuthScreenState.VerifyEmail -> {
@@ -114,6 +122,13 @@ class MainActivity : ComponentActivity() {
                                 onVerified = { nextState -> authViewModel.navigateTo(nextState) },
                                 onBack = { authViewModel.navigateTo(AuthScreenState.Login) },
                                 viewModel = authViewModel
+                            )
+                        }
+                        is AuthScreenState.NewDeviceWarning -> {
+                            NewDeviceWarningScreen(
+                                identifier = state.identifier,
+                                onConfirmYes = { authViewModel.confirmNewDeviceLogin(true) },
+                                onConfirmNo = { authViewModel.confirmNewDeviceLogin(false) }
                             )
                         }
                         is AuthScreenState.ForgotPassword -> {
@@ -148,13 +163,20 @@ class MainActivity : ComponentActivity() {
                                 LaunchedEffect(profile, firebaseUid) {
                                     val resolvedUid = firebaseUid ?: profile.key.ifBlank { "user_me" }
                                     lyvelViewModel.startConnectivityMonitoring()
+                                    lyvelViewModel.loadPrivacyPreferences(appContext)
+                                    lyvelViewModel.pruneExpiredStories()
+                                    lyvelViewModel.loadOfflineSaves(appContext)
                                     lyvelViewModel.syncAuthenticatedUser(
                                         fullName = profile.fullName,
                                         username = profile.username,
                                         avatarUrl = profile.avatarUrl,
                                         bio = profile.bio,
                                         country = profile.country,
-                                        userId = resolvedUid
+                                        userId = resolvedUid,
+                                        isDeveloper = profile.isDeveloper,
+                                        birthYear = profile.birthYear,
+                                        gender = profile.gender,
+                                        isUnder18 = profile.isUnder18
                                     )
                                     if (firebaseUid != null) {
                                         lyvelViewModel.startRealtimeSync()
@@ -164,6 +186,8 @@ class MainActivity : ComponentActivity() {
                                 LyvelAppRoot(
                                     isDarkTheme = isDarkTheme,
                                     onToggleDarkTheme = { appearanceController.setDarkMode(it) },
+                                    twoFactorEnabled = authViewModel.twoFactorEnabled,
+                                    onToggleTwoFactor = { authViewModel.setTwoFactorEnabled(it) },
                                     onLogout = { authViewModel.logout(context) },
                                     viewModel = lyvelViewModel
                                 )
@@ -180,15 +204,19 @@ class MainActivity : ComponentActivity() {
 fun LyvelAppRoot(
     isDarkTheme: Boolean,
     onToggleDarkTheme: (Boolean) -> Unit,
+    twoFactorEnabled: Boolean = false,
+    onToggleTwoFactor: (Boolean) -> Unit = {},
     onLogout: () -> Unit,
     viewModel: LyvelViewModel = viewModel()
 ) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
     var currentTab by remember { mutableStateOf(MainTab.HOME) }
+    var openReelsOffline by remember { mutableStateOf(false) }
 
     var showLiveScreen by remember { mutableStateOf(false) }
     var showCreateModal by remember { mutableStateOf(false) }
+    var initialCreateTab by remember { mutableIntStateOf(0) }
     var showNotificationsScreen by remember { mutableStateOf(false) }
     var showAdminDashboard by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
@@ -217,6 +245,9 @@ fun LyvelAppRoot(
                             onClick = {
                                 if (tab == MainTab.PROFILE) {
                                     viewModel.setViewingUserProfile(null)
+                                }
+                                if (tab == MainTab.SHORT_VIDEOS) {
+                                    openReelsOffline = false
                                 }
                                 currentTab = tab
                             },
@@ -262,7 +293,14 @@ fun LyvelAppRoot(
                     HomeScreen(
                         viewModel = viewModel,
                         onNavigateToLive = { showLiveScreen = true },
-                        onCreatePostClick = { showCreateModal = true },
+                        onCreatePostClick = {
+                            initialCreateTab = 0
+                            showCreateModal = true
+                        },
+                        onAddStoryClick = {
+                            initialCreateTab = 1
+                            showCreateModal = true
+                        },
                         onNotificationsClick = { showNotificationsScreen = true },
                         onAppearanceClick = { showAppearanceSheet = true },
                         onUserClick = { userId ->
@@ -292,6 +330,7 @@ fun LyvelAppRoot(
                 MainTab.SHORT_VIDEOS -> {
                     ReelsScreen(
                         viewModel = viewModel,
+                        initialFilter = if (openReelsOffline) ReelsFeedFilter.OFFLINE else ReelsFeedFilter.FOR_YOU,
                         onUserClick = { userId ->
                             val user = state.creators.firstOrNull { it.id == userId }
                             if (user != null) {
@@ -311,6 +350,27 @@ fun LyvelAppRoot(
                         onSettingsClick = { showSettings = true },
                         onPostClick = { post ->
                             viewModel.setSelectedPostDetail(post)
+                        },
+                        onReelClick = {
+                            openReelsOffline = false
+                            currentTab = MainTab.SHORT_VIDEOS
+                        },
+                        onOpenOfflineItem = { savedItem ->
+                            if (savedItem.itemType == "REEL") {
+                                openReelsOffline = true
+                                currentTab = MainTab.SHORT_VIDEOS
+                            } else {
+                                val matchingPost = state.posts.firstOrNull { it.id == savedItem.id }
+                                if (matchingPost != null) {
+                                    viewModel.setSelectedPostDetail(matchingPost)
+                                } else {
+                                    openReelsOffline = true
+                                    currentTab = MainTab.SHORT_VIDEOS
+                                }
+                            }
+                        },
+                        onNavigateToMessages = {
+                            currentTab = MainTab.MESSAGES
                         }
                     )
                 }
@@ -346,7 +406,26 @@ fun LyvelAppRoot(
                             onLikeClick = { viewModel.toggleLikePost(detailPost.id) },
                             onCommentClick = { viewModel.setSelectedPostComments(detailPost) },
                             onRepostClick = { viewModel.toggleRepost(detailPost.id) },
-                            onSaveClick = { viewModel.toggleSavePost(detailPost.id) },
+                            onShareClick = {
+                                viewModel.sharePost(detailPost.id)
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(
+                                        Intent.EXTRA_TEXT,
+                                        "${detailPost.authorName} on LYVEL: ${detailPost.caption}"
+                                    )
+                                }
+                                context.startActivity(Intent.createChooser(shareIntent, "Share via LYVEL"))
+                            },
+                            onSaveClick = {
+                                val wasSaved = detailPost.isSaved
+                                viewModel.toggleSavePostOffline(context, detailPost)
+                                Toast.makeText(
+                                    context,
+                                    if (!wasSaved) "Saving post for offline viewing..." else "Removed from Saved & Offline",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
                             onUserClick = { userId ->
                                 viewModel.setSelectedPostDetail(null)
                                 val user = state.creators.firstOrNull { it.id == userId }
@@ -370,6 +449,18 @@ fun LyvelAppRoot(
                 }
             }
 
+            if (currentTab != MainTab.HOME) {
+                state.selectedPostComments?.let { activePost ->
+                    CommentsSheet(
+                        post = activePost,
+                        currentUser = state.currentUser,
+                        onDismiss = { viewModel.setSelectedPostComments(null) },
+                        onAddComment = { text -> viewModel.addComment(activePost.id, text) },
+                        onAddReply = { commentId, text -> viewModel.addCommentReply(activePost.id, commentId, text) }
+                    )
+                }
+            }
+
             if (showLiveScreen) {
                 LiveStreamScreen(
                     viewModel = viewModel,
@@ -381,7 +472,58 @@ fun LyvelAppRoot(
                 BackHandler { showNotificationsScreen = false }
                 NotificationsScreen(
                     viewModel = viewModel,
-                    onBack = { showNotificationsScreen = false }
+                    onBack = { showNotificationsScreen = false },
+                    onNotificationClick = { notif ->
+                        showNotificationsScreen = false
+                        when (notif.type) {
+                            com.example.model.NotificationType.MESSAGE,
+                            com.example.model.NotificationType.DEVELOPER_UPDATE,
+                            com.example.model.NotificationType.CHANNEL_POST -> {
+                                val targetChat = notif.targetChatId?.let { cid ->
+                                    state.chatThreads.firstOrNull { it.id == cid }
+                                } ?: viewModel.openChatWithUser(notif.actor)
+                                viewModel.setActiveChatThread(targetChat)
+                                viewModel.markChatAsRead(targetChat.id)
+                                currentTab = MainTab.MESSAGES
+                            }
+                            com.example.model.NotificationType.LIVE -> {
+                                if (state.activeLiveStream != null) {
+                                    showLiveScreen = true
+                                } else {
+                                    val hostUser = state.creators.firstOrNull { it.id == (notif.targetUserId ?: notif.actor.id) }
+                                    if (hostUser != null) {
+                                        viewModel.setViewingUserProfile(hostUser)
+                                        currentTab = MainTab.PROFILE
+                                    } else {
+                                        Toast.makeText(context, "${notif.actor.username}'s live broadcast has ended", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                            com.example.model.NotificationType.FOLLOW -> {
+                                val targetUser = state.creators.firstOrNull { it.id == (notif.targetUserId ?: notif.actor.id) }
+                                if (targetUser != null) {
+                                    viewModel.setViewingUserProfile(targetUser)
+                                    currentTab = MainTab.PROFILE
+                                }
+                            }
+                            else -> {
+                                val targetPost = notif.targetPostId?.let { pid ->
+                                    state.posts.firstOrNull { it.id == pid }
+                                }
+                                if (targetPost != null) {
+                                    viewModel.setSelectedPostDetail(targetPost)
+                                } else {
+                                    val creator = state.creators.firstOrNull { it.id == (notif.targetUserId ?: notif.actor.id) }
+                                    if (creator != null) {
+                                        viewModel.setViewingUserProfile(creator)
+                                        currentTab = MainTab.PROFILE
+                                    } else {
+                                        Toast.makeText(context, "Opening ${notif.actor.username}", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        }
+                    }
                 )
             }
 
@@ -399,6 +541,8 @@ fun LyvelAppRoot(
                     viewModel = viewModel,
                     isDarkTheme = isDarkTheme,
                     onToggleDarkTheme = onToggleDarkTheme,
+                    initialTwoFactorEnabled = twoFactorEnabled,
+                    onToggleTwoFactor = onToggleTwoFactor,
                     onBack = { showSettings = false },
                     onLogout = {
                         showSettings = false
@@ -410,6 +554,7 @@ fun LyvelAppRoot(
             if (showCreateModal) {
                 CreateContentModal(
                     viewModel = viewModel,
+                    initialTab = initialCreateTab,
                     onDismiss = { showCreateModal = false },
                     onStartLive = {
                         showCreateModal = false

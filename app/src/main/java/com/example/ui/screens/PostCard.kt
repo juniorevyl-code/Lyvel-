@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
@@ -60,6 +61,7 @@ fun PostCard(
     onUserClick: (String) -> Unit,
     onReportClick: (String, String) -> Unit,
     onDeleteClick: (String) -> Unit,
+    onShareClick: () -> Unit = {},
     onPostViewed: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -68,7 +70,12 @@ fun PostCard(
     var showOptionsMenu by remember { mutableStateOf(false) }
     val isVideoPost = post.type == "video" || !post.videoUrl.isNullOrBlank()
     val isOwnPost = post.authorId == currentUserId || post.authorId == "user_me"
-    val allMedia = remember(post) { listOf(post.mediaUrl) + post.additionalMediaUrls }
+    val primaryMedia = remember(post.mediaUrl, post.localMediaPath) { post.displayMediaSource() }
+    val allMedia = remember(primaryMedia, post.additionalMediaUrls) { listOf(primaryMedia) + post.additionalMediaUrls }
+    val hasOfflineCache = remember(post.localMediaPath, post.localVideoPath) {
+        (!post.localMediaPath.isNullOrBlank() && java.io.File(post.localMediaPath).exists()) ||
+            (!post.localVideoPath.isNullOrBlank() && java.io.File(post.localVideoPath).exists())
+    }
     val pagerState = rememberPagerState(pageCount = { allMedia.size })
 
     if (!isVideoPost) {
@@ -129,12 +136,67 @@ fun PostCard(
                             )
                         }
                     }
-                    if (post.location != null) {
-                        Text(
-                            text = post.location,
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    val learnBadge = remember(post.learnCategory, post.hashtags) {
+                        when (post.resolvedLearnCategory()) {
+                            "school" -> "School"
+                            "business" -> "Business"
+                            "farming" -> "Farming"
+                            "tech" -> "Tech"
+                            else -> null
+                        }
+                    }
+                    if (learnBadge != null || post.location != null || hasOfflineCache) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (learnBadge != null) {
+                                Surface(
+                                    color = LyvelCyan.copy(alpha = 0.16f),
+                                    shape = CircleShape
+                                ) {
+                                    Text(
+                                        text = "Learn • $learnBadge",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = LyvelCyan,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            if (hasOfflineCache) {
+                                Surface(
+                                    color = Color(0xFF22C55E).copy(alpha = 0.16f),
+                                    shape = CircleShape
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.OfflinePin,
+                                            contentDescription = "Offline Ready",
+                                            tint = Color(0xFF16A34A),
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                        Text(
+                                            text = "Offline",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF16A34A)
+                                        )
+                                    }
+                                }
+                            }
+                            if (post.location != null) {
+                                Text(
+                                    text = post.location,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -181,7 +243,7 @@ fun PostCard(
                 }
         ) {
             if (isVideoPost) {
-                val playableUrl = post.videoUrl?.takeIf { it.isNotBlank() } ?: post.mediaUrl
+                val playableUrl = post.playableVideoSource()?.takeIf { it.isNotBlank() } ?: primaryMedia
                 LyvelVideoPlayer(
                     videoUrl = playableUrl,
                     autoPlay = false,
@@ -286,7 +348,7 @@ fun PostCard(
                 }
 
                 IconButton(
-                    onClick = onCommentClick,
+                    onClick = onShareClick,
                     modifier = Modifier.testTag("post_share_button_${post.id}")
                 ) {
                     Icon(

@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -191,6 +192,8 @@ fun LyvelTopAppBar(
     unreadNotificationsCount: Int = 0,
     connectionStatus: ConnectionStatus = ConnectionStatus(),
     onStatusClick: () -> Unit = {},
+    ghostModeEnabled: Boolean = false,
+    activeLiveViewers: Int? = null,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -206,10 +209,10 @@ fun LyvelTopAppBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // Lyvel Logo + Live Online Status Pill
+            // Lyvel Logo + Live Online Status Pill + Ghost Badge
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.testTag("app_logo_title")
             ) {
                 Text(
@@ -223,6 +226,32 @@ fun LyvelTopAppBar(
                     connectionStatus = connectionStatus,
                     onClick = onStatusClick
                 )
+                if (ghostModeEnabled) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        shape = CircleShape,
+                        modifier = Modifier.testTag("top_bar_ghost_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.VisibilityOff,
+                                contentDescription = "Ghost Mode ON",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = "Ghost",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
             }
 
             // Right Actions
@@ -251,7 +280,7 @@ fun LyvelTopAppBar(
                     )
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        text = "LIVE",
+                        text = if (activeLiveViewers != null) "LIVE • $activeLiveViewers" else "LIVE",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = LyvelSunsetCoral

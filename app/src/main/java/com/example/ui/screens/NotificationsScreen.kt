@@ -10,21 +10,34 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.model.NotificationItem
+import com.example.model.NotificationType
 import com.example.ui.components.LyvelAvatar
+import com.example.ui.theme.LyvelCyan
 import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.viewmodel.LyvelViewModel
 
@@ -33,6 +46,7 @@ import com.example.ui.viewmodel.LyvelViewModel
 fun NotificationsScreen(
     viewModel: LyvelViewModel,
     onBack: () -> Unit,
+    onNotificationClick: (NotificationItem) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.state.collectAsState()
@@ -61,20 +75,47 @@ fun NotificationsScreen(
         },
         modifier = modifier.testTag("notifications_screen")
     ) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(vertical = 8.dp)
-        ) {
-            items(state.notifications, key = { it.id }) { notif ->
-                NotificationRow(
-                    notification = notif,
-                    onClick = {
-                        viewModel.markNotificationAsRead(notif.id)
-                        Toast.makeText(context, "Viewed notification: ${notif.actor.username} ${notif.message}", Toast.LENGTH_SHORT).show()
-                    }
-                )
+        if (state.notifications.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Notifications,
+                        contentDescription = null,
+                        tint = LyvelSunsetCoral,
+                        modifier = Modifier.size(40.dp)
+                    )
+                    Text("You're all caught up!", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text(
+                        "Likes, comments, follows, messages, and Developer Channel updates appear here.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+                contentPadding = PaddingValues(vertical = 8.dp)
+            ) {
+                items(state.notifications, key = { it.id }) { notif ->
+                    NotificationRow(
+                        notification = notif,
+                        onClick = {
+                            viewModel.markNotificationAsRead(notif.id)
+                            onNotificationClick(notif)
+                        }
+                    )
+                }
             }
         }
     }
@@ -85,6 +126,16 @@ private fun NotificationRow(
     notification: NotificationItem,
     onClick: () -> Unit
 ) {
+    val (badgeIcon, badgeColor) = when (notification.type) {
+        NotificationType.LIKE, NotificationType.STORY_REACTION -> Icons.Default.Favorite to LyvelSunsetCoral
+        NotificationType.COMMENT, NotificationType.MENTION -> Icons.Default.ChatBubble to LyvelCyan
+        NotificationType.FOLLOW -> Icons.Default.PersonAdd to Color(0xFF22C55E)
+        NotificationType.MESSAGE -> Icons.Default.ChatBubble to LyvelSunsetCoral
+        NotificationType.REPOST -> Icons.Default.Repeat to LyvelCyan
+        NotificationType.LIVE -> Icons.Default.LiveTv to Color(0xFFEF4444)
+        NotificationType.CHANNEL_POST, NotificationType.DEVELOPER_UPDATE -> Icons.Default.Campaign to LyvelSunsetCoral
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -93,7 +144,8 @@ private fun NotificationRow(
                 if (!notification.isRead) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
                 else MaterialTheme.colorScheme.background
             )
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .testTag("notification_row_${notification.id}"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -102,29 +154,51 @@ private fun NotificationRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.weight(1f)
         ) {
-            LyvelAvatar(avatarUrl = notification.actor.avatarUrl, size = 44.dp)
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = notification.actor.username,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = notification.message,
-                        fontSize = 13.sp
+            Box {
+                LyvelAvatar(
+                    avatarUrl = notification.actor.avatarUrl,
+                    size = 44.dp,
+                    isVerified = notification.actor.isVerified
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(badgeColor),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = badgeIcon,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(11.dp)
                     )
                 }
+            }
+            Column {
                 Text(
-                    text = "Recently",
+                    text = buildAnnotatedString {
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                            append(notification.actor.username)
+                            append(" ")
+                        }
+                        append(notification.message)
+                    },
+                    fontSize = 13.sp,
+                    lineHeight = 17.sp
+                )
+                Text(
+                    text = formatNotificationAge(notification.timestamp),
                     fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (!notification.isRead) LyvelSunsetCoral else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = if (!notification.isRead) FontWeight.SemiBold else FontWeight.Normal
                 )
             }
         }
 
         if (notification.targetMediaUrl != null) {
+            Spacer(modifier = Modifier.width(8.dp))
             AsyncImage(
                 model = notification.targetMediaUrl,
                 contentDescription = null,
@@ -134,5 +208,16 @@ private fun NotificationRow(
                     .clip(RoundedCornerShape(6.dp))
             )
         }
+    }
+}
+
+private fun formatNotificationAge(timestamp: Long): String {
+    val diffMs = (System.currentTimeMillis() - timestamp).coerceAtLeast(0L)
+    val mins = diffMs / 60_000L
+    return when {
+        mins < 1 -> "Just now"
+        mins < 60 -> "${mins}m ago"
+        mins < 1440 -> "${mins / 60}h ago"
+        else -> "${mins / 1440}d ago"
     }
 }

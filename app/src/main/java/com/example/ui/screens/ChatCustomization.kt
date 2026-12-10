@@ -194,6 +194,10 @@ fun ChatCustomizationSheet(
     onUpdateSettings: (ChatAppearanceState) -> Unit,
     onApplyToAllChats: ((ChatAppearanceState) -> Unit)? = null,
     onReportChat: (() -> Unit)? = null,
+    isBlocked: Boolean = false,
+    onBlockUser: (() -> Unit)? = null,
+    onUnblockUser: (() -> Unit)? = null,
+    onDeleteChat: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -484,6 +488,34 @@ fun ChatCustomizationSheet(
                         Text("Apply to All", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
+            }
+
+            if (onBlockUser != null && onUnblockUser != null && onDeleteChat != null) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                if (isBlocked) {
+                    ListItem(
+                        headlineContent = { Text("Unblock User", color = MaterialTheme.colorScheme.primary) },
+                        modifier = Modifier.clickable {
+                            onUnblockUser()
+                            onDismiss()
+                        }
+                    )
+                } else {
+                    ListItem(
+                        headlineContent = { Text("Block User", color = MaterialTheme.colorScheme.error) },
+                        modifier = Modifier.clickable {
+                            onBlockUser()
+                            onDismiss()
+                        }
+                    )
+                }
+                ListItem(
+                    headlineContent = { Text("Delete Chat", color = MaterialTheme.colorScheme.error) },
+                    modifier = Modifier.clickable {
+                        onDeleteChat()
+                        onDismiss()
+                    }
+                )
             }
 
             if (onReportChat != null) {

@@ -1,8 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -14,8 +11,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -31,8 +31,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.model.Story
+import com.example.ui.components.HeartBurstAnimation
 import com.example.ui.components.LyvelAvatar
+import com.example.ui.components.LyvelVideoPlayer
 import com.example.ui.theme.LocalLyvelAppearance
+import com.example.ui.theme.LyvelCyan
 import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.theme.TextBackgroundPreset
 import com.example.ui.theme.lyvelTextBackground
@@ -42,7 +45,9 @@ import kotlinx.coroutines.delay
 @Composable
 fun StoryViewerModal(
     story: Story,
+    ghostModeEnabled: Boolean = false,
     onClose: () -> Unit,
+    onLikeStory: () -> Unit = {},
     onReaction: (String) -> Unit,
     onReply: (String) -> Unit,
     onNextStory: () -> Unit,
@@ -50,17 +55,20 @@ fun StoryViewerModal(
     modifier: Modifier = Modifier
 ) {
     var isPaused by remember { mutableStateOf(false) }
-    var progress by remember { mutableFloatStateOf(0f) }
+    var progress by remember(story.id) { mutableFloatStateOf(0f) }
     var replyText by remember { mutableStateOf("") }
     var showViewersSheet by remember { mutableStateOf(false) }
+    var showHeartBurst by remember { mutableStateOf(false) }
 
-    // Auto advance progress timer (5000 ms)
-    LaunchedEffect(story.id, isPaused) {
-        if (!isPaused) {
-            val startTime = System.currentTimeMillis() - (progress * 5000L).toLong()
-            while (progress < 1f && !isPaused) {
+    val durationMs = if (story.mediaType == "video") 12_000L else 5_000L
+
+    // Auto advance progress timer
+    LaunchedEffect(story.id, isPaused, showViewersSheet) {
+        if (!isPaused && !showViewersSheet) {
+            val startTime = System.currentTimeMillis() - (progress * durationMs).toLong()
+            while (progress < 1f && !isPaused && !showViewersSheet) {
                 val elapsed = System.currentTimeMillis() - startTime
-                progress = (elapsed / 5000f).coerceIn(0f, 1f)
+                progress = (elapsed / durationMs.toFloat()).coerceIn(0f, 1f)
                 if (progress >= 1f) {
                     onNextStory()
                 }
@@ -74,12 +82,18 @@ fun StoryViewerModal(
             .fillMaxSize()
             .background(Color.Black)
             .testTag("story_viewer_modal")
-            .pointerInput(Unit) {
+            .pointerInput(story.id) {
                 detectTapGestures(
                     onPress = {
                         isPaused = true
                         tryAwaitRelease()
                         isPaused = false
+                    },
+                    onDoubleTap = {
+                        if (!story.isLiked) {
+                            onLikeStory()
+                        }
+                        showHeartBurst = true
                     },
                     onTap = { offset ->
                         if (offset.x < size.width * 0.35f) {
@@ -91,22 +105,39 @@ fun StoryViewerModal(
                 )
             }
     ) {
-        // Story Background Media
-        AsyncImage(
-            model = story.mediaUrl,
-            contentDescription = "Story Media",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
+        // Story Background Media (Photo or Video)
+        val playableVideo = story.videoUrl?.takeIf { story.mediaType == "video" && it.isNotBlank() }
+        if (playableVideo != null) {
+            LyvelVideoPlayer(
+                videoUrl = playableVideo,
+                autoPlay = !isPaused && !showViewersSheet,
+                initiallyMuted = false,
+                showNativeController = false,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            AsyncImage(
+                model = story.mediaUrl,
+                contentDescription = "Story Media",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        HeartBurstAnimation(
+            visible = showHeartBurst,
+            onAnimationEnd = { showHeartBurst = false },
+            modifier = Modifier.align(Alignment.Center)
         )
 
         // Top Gradient Shadow
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(140.dp)
+                .height(150.dp)
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color.Black.copy(alpha = 0.75f), Color.Transparent)
+                        listOf(Color.Black.copy(alpha = 0.78f), Color.Transparent)
                     )
                 )
         )
@@ -115,11 +146,11 @@ fun StoryViewerModal(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(180.dp)
+                .height(200.dp)
                 .align(Alignment.BottomCenter)
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))
+                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f))
                     )
                 )
         )
@@ -144,7 +175,7 @@ fun StoryViewerModal(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Author Info & Close
+            // Author Info & Controls
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -152,7 +183,8 @@ fun StoryViewerModal(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     LyvelAvatar(
                         avatarUrl = story.authorAvatar,
@@ -160,12 +192,22 @@ fun StoryViewerModal(
                         isVerified = story.isAuthorVerified
                     )
                     Column {
-                        Text(
-                            text = story.authorName,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = story.authorName,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            Text(
+                                text = "• ${story.remainingHoursLabel()}",
+                                fontSize = 11.sp,
+                                color = Color.White.copy(alpha = 0.78f)
+                            )
+                        }
                         if (story.musicTrack != null) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
@@ -186,13 +228,42 @@ fun StoryViewerModal(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (ghostModeEnabled) {
+                        Surface(
+                            shape = CircleShape,
+                            color = LyvelCyan.copy(alpha = 0.25f),
+                            modifier = Modifier
+                                .padding(end = 6.dp)
+                                .testTag("story_ghost_badge")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.VisibilityOff,
+                                    contentDescription = "Ghost Mode Active",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "Ghost",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+
                     // Viewers count pill
                     if (story.viewers.isNotEmpty() || story.viewsCount > 0) {
                         Surface(
                             shape = CircleShape,
-                            color = Color.Black.copy(alpha = 0.4f),
+                            color = Color.Black.copy(alpha = 0.45f),
                             modifier = Modifier
-                                .padding(end = 8.dp)
+                                .padding(end = 4.dp)
                                 .clickable { showViewersSheet = true }
                                 .testTag("story_viewers_pill")
                         ) {
@@ -202,7 +273,7 @@ fun StoryViewerModal(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Visibility,
-                                    contentDescription = null,
+                                    contentDescription = "Story Views",
                                     tint = Color.White,
                                     modifier = Modifier.size(14.dp)
                                 )
@@ -235,10 +306,9 @@ fun StoryViewerModal(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(horizontal = 16.dp, vertical = 84.dp)
+                .padding(horizontal = 16.dp, vertical = 104.dp)
         ) {
             val appearance = LocalLyvelAppearance.current
-            // Stickers
             story.stickers.forEach { sticker ->
                 val stickerBg = if (appearance.textBackgroundPreset != TextBackgroundPreset.NONE) {
                     appearance.resolvedTextBackgroundColor
@@ -273,7 +343,7 @@ fun StoryViewerModal(
             }
         }
 
-        // Bottom Reaction & Reply Bar
+        // Bottom Reaction, Like & Reply Bar
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -299,7 +369,7 @@ fun StoryViewerModal(
                 }
             }
 
-            // Text input reply
+            // Reply + Like Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -311,7 +381,7 @@ fun StoryViewerModal(
                     placeholder = {
                         Text(
                             "Reply to ${story.authorName}...",
-                            color = Color.White.copy(alpha = 0.6f),
+                            color = Color.White.copy(alpha = 0.65f),
                             fontSize = 13.sp
                         )
                     },
@@ -322,14 +392,48 @@ fun StoryViewerModal(
                         unfocusedTextColor = Color.White,
                         focusedContainerColor = Color.White.copy(alpha = 0.15f),
                         unfocusedContainerColor = Color.White.copy(alpha = 0.15f),
-                        focusedBorderColor = Color.White.copy(alpha = 0.4f),
-                        unfocusedBorderColor = Color.White.copy(alpha = 0.2f)
+                        focusedBorderColor = Color.White.copy(alpha = 0.45f),
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.22f)
                     ),
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
                         .testTag("story_reply_input")
                 )
+
+                // Like Story Heart Button
+                Surface(
+                    shape = CircleShape,
+                    color = if (story.isLiked) LyvelSunsetCoral.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.15f),
+                    modifier = Modifier
+                        .height(46.dp)
+                        .clickable {
+                            onLikeStory()
+                            if (!story.isLiked) showHeartBurst = true
+                        }
+                        .testTag("story_like_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (story.isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                            contentDescription = if (story.isLiked) "Unlike Story" else "Like Story",
+                            tint = if (story.isLiked) LyvelSunsetCoral else Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        if (story.likesCount > 0) {
+                            Text(
+                                text = "${story.likesCount}",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
 
                 IconButton(
                     onClick = {
@@ -339,7 +443,7 @@ fun StoryViewerModal(
                         }
                     },
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(46.dp)
                         .clip(CircleShape)
                         .background(LyvelSunsetCoral)
                         .testTag("story_send_reply_button")
@@ -403,3 +507,4 @@ fun StoryViewerModal(
         }
     }
 }
+

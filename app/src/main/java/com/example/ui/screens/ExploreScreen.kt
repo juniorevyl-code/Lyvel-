@@ -45,10 +45,27 @@ fun ExploreScreen(
 ) {
     val state by viewModel.state.collectAsState()
     var searchText by remember { mutableStateOf(state.searchQuery) }
-    val categories = listOf("All", "Trending 🔥", "Fashion 🪡", "Tech & Cyber 💻", "Wilderness 🏔️", "Audio 🎧", "Cuisine 🍽️")
+    val categories = listOf(
+        "All",
+        "For You ✨",
+        "Trending 🔥",
+        "Learn 🎓",
+        "Tech 💻",
+        "Farming 🌱",
+        "Business 💼",
+        "Fashion 🪡",
+        "Audio 🎧",
+        "Cuisine 🍽️"
+    )
 
-    val filteredPosts = remember(state.posts, searchText, state.searchCategory) {
-        state.posts.filter { post ->
+    val followedAuthorIds = remember(state.creators) {
+        state.creators.filter { it.isFollowing }.map { it.id }.toSet()
+    }
+
+    val filteredPosts = remember(state.posts, searchText, state.searchCategory, state.currentUser.isUnder18, followedAuthorIds) {
+        val base = state.posts.filter { post ->
+            if (!viewModel.isSafeForCurrentUser(post)) return@filter false
+
             val matchesQuery = searchText.isBlank() ||
                     post.caption.contains(searchText, ignoreCase = true) ||
                     post.authorName.contains(searchText, ignoreCase = true) ||
@@ -56,15 +73,27 @@ fun ExploreScreen(
                     (post.location?.contains(searchText, ignoreCase = true) == true)
 
             val matchesCategory = state.searchCategory == "All" || when (state.searchCategory) {
-                "Trending 🔥" -> post.likesCount > 15000
+                "For You ✨" -> true
+                "Trending 🔥" -> post.likesCount > 0 || post.viewsCount > 0
+                "Learn 🎓" -> post.resolvedLearnCategory() != null
+                "Tech 💻" -> post.resolvedLearnCategory() == "tech" ||
+                        post.hashtags.any { it.contains("cyber", true) || it.contains("tech", true) || it.contains("desk", true) }
+                "Farming 🌱" -> post.resolvedLearnCategory() == "farming" ||
+                        post.hashtags.any { it.contains("farm", true) || it.contains("wilderness", true) }
+                "Business 💼" -> post.resolvedLearnCategory() == "business" ||
+                        post.hashtags.any { it.contains("business", true) || it.contains("startup", true) }
                 "Fashion 🪡" -> post.hashtags.any { it.contains("fashion", true) }
-                "Tech & Cyber 💻" -> post.hashtags.any { it.contains("cyber", true) || it.contains("desk", true) }
-                "Wilderness 🏔️" -> post.hashtags.any { it.contains("wilderness", true) || it.contains("natgeo", true) }
                 "Audio 🎧" -> post.hashtags.any { it.contains("music", true) }
                 "Cuisine 🍽️" -> post.hashtags.any { it.contains("food", true) || it.contains("culinary", true) }
                 else -> true
             }
             matchesQuery && matchesCategory
+        }
+        if (state.searchCategory == "For You ✨") {
+            val fromUnfollowed = base.filter { it.authorId !in followedAuthorIds && it.authorId != state.currentUser.id }
+            if (fromUnfollowed.isNotEmpty()) fromUnfollowed else base
+        } else {
+            base
         }
     }
 

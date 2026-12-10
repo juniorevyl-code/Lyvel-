@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.GridOn
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Portrait
@@ -53,6 +54,9 @@ fun ProfileScreen(
     onAdminClick: () -> Unit,
     onSettingsClick: () -> Unit,
     onPostClick: (Post) -> Unit,
+    onReelClick: () -> Unit = {},
+    onOpenOfflineItem: (com.example.media.OfflineSavedItem) -> Unit = {},
+    onNavigateToMessages: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.state.collectAsState()
@@ -67,6 +71,12 @@ fun ProfileScreen(
     if (isViewingOther) {
         BackHandler {
             viewModel.setViewingUserProfile(null)
+        }
+    }
+
+    LaunchedEffect(isViewingOther) {
+        if (isViewingOther && selectedTab > 2) {
+            selectedTab = 0
         }
     }
 
@@ -268,20 +278,31 @@ fun ProfileScreen(
                             }
                             Button(
                                 onClick = {
-                                    val thread = state.chatThreads.firstOrNull { it.otherUser.id == targetUser.id }
-                                    if (thread != null) {
-                                        viewModel.setActiveChatThread(thread)
-                                    } else {
-                                        Toast.makeText(context, "Starting conversation with @${targetUser.username}", Toast.LENGTH_SHORT).show()
-                                    }
+                                    viewModel.openChatWithUser(targetUser.toSummary())
+                                    onNavigateToMessages()
                                 },
                                 shape = RoundedCornerShape(8.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (targetUser.isFollowing) LyvelSunsetCoral else MaterialTheme.colorScheme.surfaceVariant
+                                ),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(36.dp)
+                                    .testTag("profile_message_creator_button")
                             ) {
-                                Text("Message", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Icon(
+                                    imageVector = Icons.Default.Chat,
+                                    contentDescription = "Message",
+                                    modifier = Modifier.size(16.dp),
+                                    tint = if (targetUser.isFollowing) Color.White else MaterialTheme.colorScheme.onSurface
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Message",
+                                    color = if (targetUser.isFollowing) Color.White else MaterialTheme.colorScheme.onSurface,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
                     }
@@ -349,6 +370,19 @@ fun ProfileScreen(
                             onClick = { selectedTab = 2 },
                             icon = { Icon(Icons.Outlined.Portrait, contentDescription = "Tagged") }
                         )
+                        if (!isViewingOther) {
+                            Tab(
+                                selected = selectedTab == 3,
+                                onClick = { selectedTab = 3 },
+                                icon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.BookmarkBorder,
+                                        contentDescription = "Saved Offline"
+                                    )
+                                },
+                                modifier = Modifier.testTag("profile_tab_saved_offline")
+                            )
+                        }
                     }
                 }
             }
@@ -428,9 +462,10 @@ fun ProfileScreen(
                                                     .weight(1f)
                                                     .aspectRatio(0.75f)
                                                     .padding(1.dp)
+                                                    .clickable { onReelClick() }
                                             ) {
                                                 AsyncImage(
-                                                    model = reel.videoThumbnailUrl,
+                                                    model = reel.displayThumbnailSource(),
                                                     contentDescription = "Short video",
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier.fillMaxSize()
@@ -442,7 +477,8 @@ fun ProfileScreen(
                                                     verticalAlignment = Alignment.CenterVertically
                                                 ) {
                                                     Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
-                                                    Text(text = "${reel.viewsCount / 1000}k", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                                    val formattedViews = if (reel.viewsCount >= 1000) "${reel.viewsCount / 1000}k" else "${reel.viewsCount}"
+                                                    Text(text = formattedViews, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                                 }
                                             }
                                         }
@@ -464,6 +500,98 @@ fun ProfileScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Text("Photos and videos of you will appear here", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    3 -> {
+                        val savedItems = state.offlineSavedItems
+                        if (savedItems.isEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 40.dp)
+                                    .testTag("profile_saved_offline_empty"),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.BookmarkBorder,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(36.dp)
+                                )
+                                Text(
+                                    text = "No Offline Saves Yet",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Tap Save on any Reel or Post to cache it on your phone for offline viewing.",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            Column(modifier = Modifier.testTag("profile_saved_offline_grid")) {
+                                savedItems.chunked(3).forEach { rowItems ->
+                                    Row(modifier = Modifier.fillMaxWidth()) {
+                                        rowItems.forEach { saved ->
+                                            val previewSource = saved.localMediaPath
+                                                ?.takeIf { java.io.File(it).exists() }
+                                                ?.let { android.net.Uri.fromFile(java.io.File(it)).toString() }
+                                                ?: saved.remoteMediaUrl
+                                            val isVideo = saved.itemType == "REEL" || !saved.remoteVideoUrl.isNullOrBlank() || saved.hasOfflineVideo
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .aspectRatio(1f)
+                                                    .padding(1.dp)
+                                                    .clickable { onOpenOfflineItem(saved) }
+                                                    .testTag("offline_saved_tile_${saved.id}")
+                                            ) {
+                                                AsyncImage(
+                                                    model = previewSource,
+                                                    contentDescription = if (isVideo) "Saved offline video" else "Saved offline post",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                                Surface(
+                                                    color = Color.Black.copy(alpha = 0.6f),
+                                                    shape = CircleShape,
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .padding(5.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.OfflinePin,
+                                                        contentDescription = "Offline Ready",
+                                                        tint = if (saved.hasOfflineMedia) Color(0xFF4ADE80) else Color.White,
+                                                        modifier = Modifier
+                                                            .padding(3.dp)
+                                                            .size(13.dp)
+                                                    )
+                                                }
+                                                if (isVideo) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.PlayArrow,
+                                                        contentDescription = "Video",
+                                                        tint = Color.White,
+                                                        modifier = Modifier
+                                                            .align(Alignment.BottomStart)
+                                                            .padding(5.dp)
+                                                            .size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (rowItems.size < 3) {
+                                            repeat(3 - rowItems.size) {
+                                                Spacer(modifier = Modifier.weight(1f))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

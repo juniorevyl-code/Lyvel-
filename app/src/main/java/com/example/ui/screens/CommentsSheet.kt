@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.Comment
 import com.example.model.Post
+import com.example.model.Reel
 import com.example.model.User
 import com.example.ui.components.LyvelAvatar
 import com.example.ui.theme.LocalLyvelAppearance
@@ -33,6 +34,46 @@ import com.example.ui.theme.lyvelTextBackground
 @Composable
 fun CommentsSheet(
     post: Post,
+    currentUser: User,
+    onDismiss: () -> Unit,
+    onAddComment: (String) -> Unit,
+    onAddReply: (String, String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    CommentsSheetModal(
+        comments = post.comments,
+        currentUser = currentUser,
+        onDismiss = onDismiss,
+        onAddComment = onAddComment,
+        onAddReply = onAddReply,
+        modifier = modifier
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ReelCommentsSheet(
+    reel: Reel,
+    currentUser: User,
+    onDismiss: () -> Unit,
+    onAddComment: (String) -> Unit,
+    onAddReply: (String, String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    CommentsSheetModal(
+        comments = reel.comments,
+        currentUser = currentUser,
+        onDismiss = onDismiss,
+        onAddComment = onAddComment,
+        onAddReply = onAddReply,
+        modifier = modifier
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CommentsSheetModal(
+    comments: List<Comment>,
     currentUser: User,
     onDismiss: () -> Unit,
     onAddComment: (String) -> Unit,
@@ -63,7 +104,7 @@ fun CommentsSheet(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Comments (${post.comments.size})",
+                    text = "Comments (${comments.size})",
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
@@ -84,7 +125,7 @@ fun CommentsSheet(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 contentPadding = PaddingValues(vertical = 12.dp)
             ) {
-                if (post.comments.isEmpty()) {
+                if (comments.isEmpty()) {
                     item {
                         Box(
                             modifier = Modifier
@@ -100,7 +141,7 @@ fun CommentsSheet(
                         }
                     }
                 } else {
-                    items(post.comments, key = { it.id }) { comment ->
+                    items(comments, key = { it.id }) { comment ->
                         CommentRow(
                             comment = comment,
                             onReplyClick = {
