@@ -229,7 +229,7 @@ fun SettingsScreen(
             item {
                 ListItem(
                     headlineContent = { Text("Help & Community Support") },
-                    leadingContent = { Icon(Icons.Default.HelpOutline, contentDescription = null) },
+                    leadingContent = { Icon(Icons.Filled.HelpOutline, contentDescription = null) },
                     modifier = Modifier.clickable {
                         Toast.makeText(context, "Support desk: support@lyvel.social", Toast.LENGTH_SHORT).show()
                     }

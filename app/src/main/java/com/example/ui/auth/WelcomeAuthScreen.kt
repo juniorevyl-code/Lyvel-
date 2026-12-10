@@ -112,8 +112,9 @@ fun WelcomeAuthScreen(
             OutlinedButton(
                 onClick = onLogin,
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                border = ButtonDefaults.outlinedButtonBorder.copy(
-                    brush = Brush.linearGradient(listOf(Color.White.copy(alpha = 0.4f), Color.White.copy(alpha = 0.2f)))
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    Brush.linearGradient(listOf(Color.White.copy(alpha = 0.4f), Color.White.copy(alpha = 0.2f)))
                 ),
                 shape = RoundedCornerShape(28.dp),
                 modifier = Modifier

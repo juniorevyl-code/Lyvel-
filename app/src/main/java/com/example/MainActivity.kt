@@ -53,14 +53,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         // Defensive Firebase initialization
-        if (com.google.firebase.FirebaseApp.getApps(this).isEmpty()) {
-            runCatching { com.google.firebase.FirebaseApp.initializeApp(applicationContext) }
+        runCatching {
+            if (com.google.firebase.FirebaseApp.getApps(this).isNotEmpty()) {
+                LyvelFirestoreProvider.getOnlineDatabase(applicationContext)
+            }
         }
-        // Configure Firestore memory-only cache and call enableNetwork() on app start
-        runCatching { LyvelFirestoreProvider.getOnlineDatabase(applicationContext) }
 
         setContent {
-            var showSplash by remember { mutableStateOf(true) }
+            var showSplash by remember { mutableStateOf(false) }
             val authViewModel: AuthViewModel = viewModel()
             val authState by authViewModel.authState.collectAsState()
             val context = LocalContext.current
@@ -153,7 +153,7 @@ class MainActivity : ComponentActivity() {
                                         initializer {
                                             LyvelViewModel(
                                                 LyvelSocialRepository(
-                                                    firestoreDataSource = FirestoreSocialDataSource(appContext),
+                                                    firestoreDataSource = runCatching { FirestoreSocialDataSource(appContext) }.getOrNull(),
                                                     connectivityObserver = connectivityObserver
                                                 )
                                             )

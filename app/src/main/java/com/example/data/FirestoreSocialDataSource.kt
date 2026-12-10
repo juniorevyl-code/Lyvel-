@@ -41,9 +41,38 @@ object LyvelFirestoreProvider {
      * (disabling stale persistent disk cache) and enables Firestore networking.
      */
     fun getOnlineDatabase(context: Context): FirebaseFirestore {
-        val db = FirebaseFirestore.getInstance(
+        val app = if (com.google.firebase.FirebaseApp.getApps(context).isEmpty()) {
+            val fromRes = com.google.firebase.FirebaseOptions.fromResource(context.applicationContext)
+            if (fromRes != null) {
+                com.google.firebase.FirebaseApp.initializeApp(context.applicationContext, fromRes)
+            } else {
+                val options = com.google.firebase.FirebaseOptions.Builder()
+                    .setApplicationId("1:381026126013:android:ac4deed9780c00bb894fd4")
+                    .setApiKey("AIzaSyBcM_-Kijmfvai2_MOrFrtAVAaNtlWoa3I")
+                    .setProjectId("gen-lang-client-0684453614")
+                    .setStorageBucket("gen-lang-client-0684453614.firebasestorage.app")
+                    .build()
+                com.google.firebase.FirebaseApp.initializeApp(context.applicationContext, options)
+            }
+        } else {
+            com.google.firebase.FirebaseApp.getInstance()
+        }
+
+        val dbId = runCatching {
             context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        }.getOrNull()?.trim()
+
+        val db = try {
+            if (!dbId.isNullOrBlank() && dbId != "(default)") {
+                FirebaseFirestore.getInstance(app, dbId)
+            } else {
+                FirebaseFirestore.getInstance(app)
+            }
+        } catch (e: Exception) {
+            Log.w("LyvelFirestore", "Failed to get named database ($dbId), using default instance: ${e.message}")
+            FirebaseFirestore.getInstance(app)
+        }
+
         if (configured.compareAndSet(false, true)) {
             runCatching {
                 val settings = FirebaseFirestoreSettings.Builder()
@@ -54,7 +83,7 @@ object LyvelFirestoreProvider {
                 Log.w("LyvelFirestore", "Firestore settings already initialized: ${e.message}")
             }
         }
-        db.enableNetwork()
+        runCatching { db.enableNetwork() }
         return db
     }
 }
@@ -80,8 +109,8 @@ fun handleFirestoreError(exception: Throwable, operationType: OperationType, pat
         ?: causes.firstOrNull { it !is CancellationException }
         ?: exception
 
-    val auth = FirebaseAuth.getInstance()
-    val currentUser = auth.currentUser
+    val auth = runCatching { FirebaseAuth.getInstance() }.getOrNull()
+    val currentUser = auth?.currentUser
 
     val providerInfoList = currentUser?.providerData?.map { provider ->
         JSONObject().apply {
@@ -375,7 +404,7 @@ data class FirestoreDirectMessage(
 
 class FirestoreSocialDataSource(
     private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth? = runCatching { Firebase.auth }.getOrNull()
 ) {
     constructor(context: Context) : this(
         LyvelFirestoreProvider.getOnlineDatabase(context)
@@ -394,7 +423,7 @@ class FirestoreSocialDataSource(
     }
 
     private fun requireUserId(): String {
-        return auth.currentUser?.uid
+        return auth?.currentUser?.uid
             ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
     }
 
@@ -404,7 +433,7 @@ class FirestoreSocialDataSource(
             .firstOrNull()
         if (firestoreError == null && error is CancellationException) return error
         val exceptionToLog = firestoreError ?: (error as? Exception)
-        if (exceptionToLog != null && (expectedUid == null || auth.currentUser?.uid == expectedUid)) {
+        if (exceptionToLog != null && (expectedUid == null || auth?.currentUser?.uid == expectedUid)) {
             handleFirestoreError(exceptionToLog, operationType, path)
         }
         return firestoreError ?: error

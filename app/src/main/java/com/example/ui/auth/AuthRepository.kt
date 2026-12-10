@@ -136,14 +136,9 @@ class AuthRepository(context: Context? = null) {
     )
 
     private val _authState = MutableStateFlow<AuthScreenState>(
-        if (memLoggedIn) AuthScreenState.Authenticated else AuthScreenState.Welcome
+        if (memLoggedIn) AuthScreenState.Authenticated else AuthScreenState.Login
     )
     val authState: StateFlow<AuthScreenState> = _authState.asStateFlow()
-
-    private val demoUsers = mapOf(
-        "juniorevyl" to "password123",
-        "elena_vogue" to "password123"
-    )
 
     var currentVerificationCode: String
         get() = memVerificationCode
@@ -319,26 +314,20 @@ class AuthRepository(context: Context? = null) {
             return LoginOutcome.Success
         }
 
-        val demoPass = demoUsers[cleanId.lowercase()]
-        if (demoPass != null) {
-            if (pass != demoPass) {
-                val attempts = recordFailedLoginAttempt(lockKey)
-                val remaining = (MAX_LOGIN_ATTEMPTS - attempts).coerceAtLeast(0)
-                return if (remaining == 0) {
-                    LoginOutcome.Error("Wrong password 5 times. Account locked for 15 minutes.")
-                } else {
-                    LoginOutcome.Error("Incorrect password. $remaining attempt(s) left before 15-minute lock.")
-                }
-            }
-            clearFailedLoginAttempts(lockKey)
+        // Check unverified email/phone match
+        if (!memEmailVerified && cleanId.contains("@") && cleanId.equals(memEmail, ignoreCase = true)) {
+            return LoginOutcome.EmailNotVerified(cleanId)
+        }
+        if (!memPhoneVerified && cleanId.count { it.isDigit() } >= 7 && (cleanId == memPhone || normalizedPhoneCandidate == memPhone)) {
+            return LoginOutcome.PhoneNotVerified(cleanId)
+        }
+
+        val attempts = recordFailedLoginAttempt(lockKey)
+        val remaining = (MAX_LOGIN_ATTEMPTS - attempts).coerceAtLeast(0)
+        return if (remaining == 0) {
+            LoginOutcome.Error("Wrong password 5 times. Account locked for 15 minutes.")
         } else {
-            // Check unverified email/phone match
-            if (!memEmailVerified && cleanId.contains("@")) {
-                return LoginOutcome.EmailNotVerified(cleanId)
-            }
-            if (!memPhoneVerified && cleanId.all { it.isDigit() || it == '+' || it == '-' || it == ' ' } && cleanId.count { it.isDigit() } >= 7) {
-                return LoginOutcome.PhoneNotVerified(cleanId)
-            }
+            LoginOutcome.Error("Invalid account credentials. Please sign up or check your details. ($remaining attempt(s) left)")
         }
 
         if (!trustedDeviceIds.contains(deviceToken)) {
@@ -427,9 +416,7 @@ class AuthRepository(context: Context? = null) {
         if (pass.length < 6) {
             return Result.failure(Exception("Password must be at least 6 characters."))
         }
-        if (demoUsers.containsKey(cleanUser.lowercase())) {
-            return Result.failure(Exception("Username '$cleanUser' is already taken."))
-        }
+
         // 1 phone = 1 account enforcement
         if (cleanPhone.isNotBlank() && registeredPhones.contains(cleanPhone)) {
             return Result.failure(Exception("An account with this phone number already exists. Please log in instead."))

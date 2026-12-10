@@ -291,7 +291,7 @@ fun ProfileScreen(
                                     .testTag("profile_message_creator_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Chat,
+                                    imageVector = Icons.Filled.Chat,
                                     contentDescription = "Message",
                                     modifier = Modifier.size(16.dp),
                                     tint = if (targetUser.isFollowing) Color.White else MaterialTheme.colorScheme.onSurface

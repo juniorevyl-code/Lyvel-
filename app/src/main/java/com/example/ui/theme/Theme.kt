@@ -75,13 +75,13 @@ fun LyvelTheme(
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
-            val window = (view.context as? Activity)?.window
-            if (window != null) {
-                window.statusBarColor = colorScheme.background.toArgb()
-                window.navigationBarColor = colorScheme.background.toArgb()
-                val windowInsetsController = WindowCompat.getInsetsController(window, view)
-                windowInsetsController.isAppearanceLightStatusBars = !bg.isDark
-                windowInsetsController.isAppearanceLightNavigationBars = !bg.isDark
+            runCatching {
+                val window = (view.context as? Activity)?.window
+                if (window != null) {
+                    val insetsController = WindowCompat.getInsetsController(window, view)
+                    insetsController.isAppearanceLightStatusBars = !bg.isDark
+                    insetsController.isAppearanceLightNavigationBars = !bg.isDark
+                }
             }
         }
     }
