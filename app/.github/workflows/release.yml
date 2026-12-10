@@ -22,21 +22,18 @@ jobs:
         java-version: '17'
         cache: gradle
 
-    - name: Decode Keystore
-      env:
-        RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+    - name: Create release keystore
       run: |
-        if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
-          echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
-        fi
+        keytool -genkeypair -keystore release.keystore -alias upload -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=LYVEL, O=LYVEL, C=KE" -noprompt
 
     - name: Grant execute permission for gradlew
       run: chmod +x gradlew
 
     - name: Build Release APK
       env:
-        STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-        KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        KEYSTORE_PATH: ${{ github.workspace }}/release.keystore
+        STORE_PASSWORD: android
+        KEY_PASSWORD: android
       run: ./gradlew assembleRelease
 
     - name: Upload Release APK artifact
