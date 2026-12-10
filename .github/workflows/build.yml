@@ -33,11 +33,15 @@ jobs:
             keytool -genkeypair -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=AndroidDebug, O=Android, C=US" -noprompt
           fi
 
-      - name: Build APK
-        run: ./gradlew assembleDebug
+      - name: Build RELEASE APK
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/debug.keystore
+          STORE_PASSWORD: android
+          KEY_PASSWORD: android
+        run: ./gradlew assembleRelease
 
-      - name: Upload APK
+      - name: Upload RELEASE APK
         uses: actions/upload-artifact@v4
         with:
-          name: LYVEL-Android-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: LYVEL-Android-RELEASE-APK
+          path: app/build/outputs/apk/release/app-release.apk
