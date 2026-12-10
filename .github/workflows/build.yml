@@ -25,13 +25,9 @@ jobs:
 
       - name: Create debug keystore
         run: |
-          if [ -f debug.keystore ]; then
-            echo "Using existing debug.keystore."
-          elif [ -f debug.keystore.base64 ]; then
-            tr -d '\r\n' < debug.keystore.base64 | base64 --decode > debug.keystore
-          else
-            keytool -genkeypair -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=AndroidDebug, O=Android, C=US" -noprompt
-          fi
+          keytool -genkeypair -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=AndroidDebug, O=Android, C=US" -noprompt
+          keytool -genkeypair -keystore debug.keystore -alias upload -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=LYVEL, O=LYVEL, C=KE" -noprompt
+          keytool -genkeypair -keystore release.keystore -alias upload -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=LYVEL, O=LYVEL, C=KE" -noprompt
 
       - name: Build RELEASE APK
         env:
