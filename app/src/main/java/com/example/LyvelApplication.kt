@@ -4,11 +4,13 @@ import android.app.Application
 import android.util.Log
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
+import com.google.firebase.auth.FirebaseAuth
 
 class LyvelApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         initFirebaseSafely()
+        signInAnonymously()
     }
 
     private fun initFirebaseSafely() {
@@ -30,6 +32,23 @@ class LyvelApplication : Application() {
             }
         }.onFailure { e ->
             Log.w("LyvelApp", "Firebase initialization fallback warning: ${e.message}")
+        }
+    }
+
+    private fun signInAnonymously() {
+        runCatching {
+            val auth = FirebaseAuth.getInstance()
+            if (auth.currentUser == null) {
+                auth.signInAnonymously()
+                    .addOnSuccessListener {
+                        Log.i("LyvelApp", "Signed in anonymously")
+                    }
+                    .addOnFailureListener { e ->
+                        Log.w("LyvelApp", "Anonymous sign-in failed: ${e.message}")
+                    }
+            }
+        }.onFailure { e ->
+            Log.w("LyvelApp", "Anonymous sign-in error: ${e.message}")
         }
     }
 }
