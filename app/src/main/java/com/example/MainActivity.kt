@@ -30,6 +30,8 @@ import com.example.data.FirestoreSocialDataSource
 import com.example.data.LyvelFirestoreProvider
 import com.example.data.LyvelSocialRepository
 import com.example.network.NetworkConnectivityObserver
+import com.example.notifications.ActiveChatTracker
+import com.example.notifications.LyvelNotificationHelper
 import com.example.ui.auth.*
 import com.example.ui.screens.*
 import com.example.ui.theme.AppearanceCustomizationSheet
@@ -39,6 +41,7 @@ import com.example.ui.theme.LyvelTheme
 import com.example.ui.viewmodel.LyvelViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.flow.MutableStateFlow
 
 enum class MainTab(val title: String, val selectedIcon: ImageVector, val unselectedIcon: ImageVector) {
     HOME("Home", Icons.Filled.Home, Icons.Outlined.Home),
@@ -48,7 +51,34 @@ enum class MainTab(val title: String, val selectedIcon: ImageVector, val unselec
     PROFILE("Profile", Icons.Filled.Person, Icons.Outlined.Person)
 }
 
+data class NotificationChatTarget(
+    val chatId: String,
+    val senderId: String?,
+    val senderName: String?
+)
+
 class MainActivity : ComponentActivity() {
+    private val pendingNotificationChat = MutableStateFlow<NotificationChatTarget?>(null)
+
+    private fun handleNotificationIntent(intent: Intent?) {
+        val chatId = intent?.getStringExtra(LyvelNotificationHelper.EXTRA_OPEN_CHAT_ID)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() } ?: return
+        val senderId = intent.getStringExtra(LyvelNotificationHelper.EXTRA_CHAT_SENDER_ID)?.trim()
+        val senderName = intent.getStringExtra(LyvelNotificationHelper.EXTRA_CHAT_SENDER_NAME)?.trim()
+        pendingNotificationChat.value = NotificationChatTarget(
+            chatId = chatId,
+            senderId = senderId,
+            senderName = senderName
+        )
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationIntent(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -58,6 +88,7 @@ class MainActivity : ComponentActivity() {
                 LyvelFirestoreProvider.getOnlineDatabase(applicationContext)
             }
         }
+        handleNotificationIntent(intent)
 
         setContent {
             var showSplash by remember { mutableStateOf(true) }
@@ -159,14 +190,18 @@ class MainActivity : ComponentActivity() {
                                     if (firebaseUid != null) {
                                         lyvelViewModel.startRealtimeSync()
                                         lyvelViewModel.refreshFromServer()
+                                        LyvelNotificationHelper.syncCurrentFcmToken(appContext)
                                     }
                                 }
+                                val pendingTarget by pendingNotificationChat.collectAsState()
                                 LyvelAppRoot(
                                     isDarkTheme = isDarkTheme,
                                     onToggleDarkTheme = { appearanceController.setDarkMode(it) },
                                     twoFactorEnabled = false,
                                     onToggleTwoFactor = {},
                                     onLogout = { authViewModel.logout() },
+                                    pendingNotificationChat = pendingTarget,
+                                    onClearPendingNotificationChat = { pendingNotificationChat.value = null },
                                     viewModel = lyvelViewModel
                                 )
                             }
@@ -185,6 +220,8 @@ fun LyvelAppRoot(
     twoFactorEnabled: Boolean = false,
     onToggleTwoFactor: (Boolean) -> Unit = {},
     onLogout: () -> Unit,
+    pendingNotificationChat: NotificationChatTarget? = null,
+    onClearPendingNotificationChat: () -> Unit = {},
     viewModel: LyvelViewModel = viewModel()
 ) {
     val state by viewModel.state.collectAsState()
@@ -199,6 +236,33 @@ fun LyvelAppRoot(
     var showAdminDashboard by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showAppearanceSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pendingNotificationChat) {
+        if (pendingNotificationChat != null) {
+            showLiveScreen = false
+            showNotificationsScreen = false
+            showAdminDashboard = false
+            showSettings = false
+            showCreateModal = false
+            currentTab = MainTab.MESSAGES
+            viewModel.openChatFromNotification(
+                chatId = pendingNotificationChat.chatId,
+                senderId = pendingNotificationChat.senderId,
+                senderName = pendingNotificationChat.senderName
+            )
+            onClearPendingNotificationChat()
+        }
+    }
+
+    LaunchedEffect(currentTab, state.activeChatThread?.id) {
+        ActiveChatTracker.activeChatId = if (currentTab == MainTab.MESSAGES) {
+            state.activeChatThread?.id
+        } else null
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { ActiveChatTracker.activeChatId = null }
+    }
 
     val unreadMessagesCount = remember(state.chatThreads) {
         state.chatThreads.sumOf { it.unreadCount }

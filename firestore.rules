@@ -14,6 +14,28 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (request.auth.token.email == 'juniorevyl@gmail.com' && request.auth.token.email_verified == true)
+      );
+    }
+
+    function isBlocked(blockerUid, blockedUid) {
+      return exists(/databases/$(database)/documents/users/$(blockerUid)/blockedUsers/$(blockedUid));
+    }
+
+    function isBlockedBetweenTwo(participants) {
+      return participants.size() == 2 && (
+        isBlocked(participants[0], participants[1]) ||
+        isBlocked(participants[1], participants[0])
+      );
+    }
+
+    function isValidMediaUrl(url) {
+      return url is string && url.size() >= 1 && url.size() <= 2048 && !url.matches('^(content|file)://.*');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -31,6 +53,7 @@ service cloud.firestore {
              data.mediaUrl is string && data.mediaUrl.size() >= 1 && data.mediaUrl.size() <= 2048 &&
              (data.type != 'video' || ('videoUrl' in data && data.videoUrl is string && data.videoUrl.size() >= 1 && data.videoUrl.size() <= 2048)) &&
              (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 2048)) &&
+             (!('cloudinaryPublicId' in data) || (data.cloudinaryPublicId is string && data.cloudinaryPublicId.size() <= 256)) &&
              (!('additionalMediaUrls' in data) || (data.additionalMediaUrls is list && data.additionalMediaUrls.size() <= 10 && (data.additionalMediaUrls.size() == 0 || data.additionalMediaUrls[0] is string))) &&
              data.caption is string && data.caption.size() <= 2200 &&
              (!('hashtags' in data) || (data.hashtags is list && data.hashtags.size() <= 30 && (data.hashtags.size() == 0 || data.hashtags[0] is string))) &&
@@ -98,8 +121,44 @@ service cloud.firestore {
              data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 64 &&
              data.text is string && data.text.size() <= 2000 &&
              (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 2048)) &&
+             (!('mediaType' in data) || (data.mediaType is string && data.mediaType in ['image', 'video'])) &&
+             (!('cloudinaryPublicId' in data) || (data.cloudinaryPublicId is string && data.cloudinaryPublicId.size() <= 256)) &&
              data.read is bool &&
              (!('reactionEmoji' in data) || (data.reactionEmoji is string && data.reactionEmoji.size() <= 16));
+    }
+
+    function isValidSharedChat(data) {
+      return data.participantIds is list && data.participantIds.size() >= 2 && data.participantIds.size() <= 50 &&
+             (!('groupThread' in data) || data.groupThread is bool) &&
+             (!('groupName' in data) || (data.groupName is string && data.groupName.size() <= 120)) &&
+             data.lastMessage is string && data.lastMessage.size() <= 1000 &&
+             data.lastSenderId is string && data.lastSenderId.size() >= 1 && data.lastSenderId.size() <= 128 &&
+             data.lastTimestampMs is int && data.lastTimestampMs >= 0 &&
+             (!('unreadCounts' in data) || data.unreadCounts is map) &&
+             (!('mutedBy' in data) || (data.mutedBy is list && data.mutedBy.size() <= 50)) &&
+             (!('hiddenFor' in data) || (data.hiddenFor is list && data.hiddenFor.size() <= 50)) &&
+             (!('participantProfiles' in data) || data.participantProfiles is map);
+    }
+
+    function isValidSharedMessage(data) {
+      return data.chatId is string && isValidId(data.chatId) &&
+             data.participantIds is list && data.participantIds.size() >= 2 && data.participantIds.size() <= 50 &&
+             data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 64 &&
+             data.text is string && data.text.size() <= 2000 &&
+             (data.text.size() >= 1 ||
+              ('mediaUrl' in data && data.mediaUrl is string && data.mediaUrl.size() >= 1) ||
+              ('deletedForEveryone' in data && data.deletedForEveryone == true)) &&
+             (!('mediaUrl' in data) || data.mediaUrl == null || isValidMediaUrl(data.mediaUrl)) &&
+             (!('mediaType' in data) || (data.mediaType is string && data.mediaType in ['image', 'video'])) &&
+             (!('cloudinaryPublicId' in data) || (data.cloudinaryPublicId is string && data.cloudinaryPublicId.size() <= 256)) &&
+             (!('clientId' in data) || (data.clientId is string && data.clientId.size() <= 128)) &&
+             data.read is bool &&
+             (!('readBy' in data) || (data.readBy is list && data.readBy.size() <= 50)) &&
+             (!('deliveredTo' in data) || (data.deliveredTo is list && data.deliveredTo.size() <= 50)) &&
+             (!('deletedFor' in data) || (data.deletedFor is list && data.deletedFor.size() <= 50)) &&
+             (!('deletedForEveryone' in data) || data.deletedForEveryone is bool) &&
+             (!('reactionEmoji' in data) || data.reactionEmoji == null || (data.reactionEmoji is string && data.reactionEmoji.size() <= 16));
     }
 
     function isValidStory(data) {
@@ -111,6 +170,7 @@ service cloud.firestore {
              data.mediaUrl is string && data.mediaUrl.size() >= 1 && data.mediaUrl.size() <= 2048 &&
              (data.mediaType != 'video' || ('videoUrl' in data && data.videoUrl is string && data.videoUrl.size() >= 1 && data.videoUrl.size() <= 2048)) &&
              (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 2048)) &&
+             (!('cloudinaryPublicId' in data) || (data.cloudinaryPublicId is string && data.cloudinaryPublicId.size() <= 256)) &&
              data.caption is string && data.caption.size() <= 500 &&
              (!('stickers' in data) || (data.stickers is list && data.stickers.size() <= 10 && (data.stickers.size() == 0 || data.stickers[0] is string))) &&
              (!('musicTrack' in data) || (data.musicTrack is string && data.musicTrack.size() <= 120)) &&
@@ -118,6 +178,245 @@ service cloud.firestore {
              data.likesCount is int && data.likesCount >= 0 &&
              data.viewsCount is int && data.viewsCount >= 0 &&
              data.expiresAtMs is int && data.expiresAtMs > 0;
+    }
+
+    function isValidPublicProfile(data) {
+      return data.id is string && isValidId(data.id) &&
+             data.username is string && data.username.size() >= 1 && data.username.size() <= 64 &&
+             data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100 &&
+             (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 2048)) &&
+             (!('bio' in data) || (data.bio is string && data.bio.size() <= 500)) &&
+             (!('isVerified' in data) || data.isVerified is bool) &&
+             (!('online' in data) || data.online is bool);
+    }
+
+    function isValidReport(data) {
+      return data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128 &&
+             data.entityType is string && data.entityType in ['POST', 'USER', 'REEL', 'COMMENT', 'CHAT', 'MESSAGE'] &&
+             data.entityPreview is string && data.entityPreview.size() <= 500 &&
+             data.reportedByUserId is string && data.reportedByUserId.size() >= 1 && data.reportedByUserId.size() <= 128 &&
+             data.reportedByUserName is string && data.reportedByUserName.size() >= 1 && data.reportedByUserName.size() <= 64 &&
+             (!('targetUserId' in data) || (data.targetUserId is string && data.targetUserId.size() <= 128)) &&
+             (!('chatId' in data) || (data.chatId is string && data.chatId.size() <= 128)) &&
+             data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 500 &&
+             data.status is string && data.status in ['PENDING', 'RESOLVED', 'DISMISSED'];
+    }
+
+    match /usernames/{username} {
+      allow get: if username is string && username.size() >= 3 && username.size() <= 30;
+      allow list: if false;
+      allow create: if isSignedIn() &&
+                       incoming().uid == request.auth.uid &&
+                       incoming().email is string && incoming().email.size() >= 3 && incoming().email.size() <= 256 &&
+                       incoming().keys().hasAll(['uid', 'email', 'createdAt']) &&
+                       incoming().keys().hasOnly(['uid', 'email', 'createdAt']) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+    }
+
+    match /public_profiles/{userId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isSignedIn() &&
+                               request.auth.uid == userId &&
+                               isValidId(userId) &&
+                               incoming().id == request.auth.uid &&
+                               isValidPublicProfile(incoming()) &&
+                               incoming().keys().hasAll(['id', 'username', 'fullName', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['id', 'username', 'fullName', 'avatarUrl', 'bio', 'isVerified', 'online', 'updatedAt']) &&
+                               incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(userId);
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow list: if false;
+      allow create: if isSignedIn() &&
+                       request.auth.uid == userId &&
+                       isValidId(userId) &&
+                       incoming().id == request.auth.uid &&
+                       incoming().username is string && incoming().username.size() >= 1 && incoming().username.size() <= 64 &&
+                       incoming().fullName is string && incoming().fullName.size() >= 1 && incoming().fullName.size() <= 100 &&
+                       (!('email' in incoming()) || (incoming().email is string && incoming().email.size() <= 256)) &&
+                       (!('avatarUrl' in incoming()) || (incoming().avatarUrl is string && incoming().avatarUrl.size() <= 2048)) &&
+                       (!('bio' in incoming()) || (incoming().bio is string && incoming().bio.size() <= 500)) &&
+                       (!('website' in incoming()) || (incoming().website is string && incoming().website.size() <= 200)) &&
+                       (!('isVerified' in incoming()) || incoming().isVerified is bool) &&
+                       (!('fcmToken' in incoming()) || (incoming().fcmToken is string && incoming().fcmToken.size() <= 512)) &&
+                       (!('notificationsEnabled' in incoming()) || incoming().notificationsEnabled is bool);
+
+      allow update: if isSignedIn() &&
+                       request.auth.uid == userId &&
+                       isValidId(userId) &&
+                       (!('id' in incoming()) || incoming().id == existing().id) &&
+                       (!('fcmToken' in incoming()) || incoming().fcmToken == null || (incoming().fcmToken is string && incoming().fcmToken.size() <= 512)) &&
+                       (!('notificationsEnabled' in incoming()) || incoming().notificationsEnabled is bool) &&
+                       (!('fullName' in incoming()) || (incoming().fullName is string && incoming().fullName.size() <= 100)) &&
+                       (!('bio' in incoming()) || (incoming().bio is string && incoming().bio.size() <= 500)) &&
+                       (!('website' in incoming()) || (incoming().website is string && incoming().website.size() <= 200)) &&
+                       (!('avatarUrl' in incoming()) || (incoming().avatarUrl is string && incoming().avatarUrl.size() <= 2048)) &&
+                       (!('isVerified' in incoming()) || incoming().isVerified is bool) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'fullName', 'bio', 'website', 'avatarUrl', 'isVerified',
+                         'fcmToken', 'fcmTokenUpdatedAt', 'notificationsEnabled', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(userId);
+
+      match /blockedUsers/{blockedUid} {
+        allow get, list: if isSignedIn() && request.auth.uid == userId;
+        allow create: if isSignedIn() &&
+                         request.auth.uid == userId &&
+                         isValidId(blockedUid) &&
+                         blockedUid != userId &&
+                         incoming().blockedUserId == blockedUid &&
+                         incoming().blockedByUserId == userId &&
+                         incoming().keys().hasAll(['blockedUserId', 'blockedByUserId', 'createdAt']) &&
+                         incoming().keys().hasOnly(['blockedUserId', 'blockedByUserId', 'createdAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+        allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(blockedUid);
+      }
+    }
+
+    match /chats/{chatId} {
+      allow get: if isSignedIn() && isValidId(chatId) && (request.auth.uid in existing().participantIds);
+      allow list: if isSignedIn() && (request.auth.uid in existing().participantIds);
+
+      allow create: if isSignedIn() &&
+                       isValidId(chatId) &&
+                       isValidSharedChat(incoming()) &&
+                       (request.auth.uid in incoming().participantIds) &&
+                       incoming().lastSenderId == request.auth.uid &&
+                       !isBlockedBetweenTwo(incoming().participantIds) &&
+                       incoming().keys().hasAll([
+                         'participantIds', 'lastMessage', 'lastSenderId',
+                         'lastTimestampMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'participantIds', 'participantProfiles', 'groupThread', 'groupName',
+                         'lastMessage', 'lastSenderId', 'lastTimestampMs', 'unreadCounts',
+                         'mutedBy', 'hiddenFor', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isSignedIn() &&
+                       isValidId(chatId) &&
+                       isValidSharedChat(incoming()) &&
+                       (request.auth.uid in existing().participantIds) &&
+                       incoming().participantIds == existing().participantIds &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         // Action 1: Participant updates own unread count, mute status, hidden state, or profile metadata
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'unreadCounts', 'mutedBy', 'hiddenFor', 'participantProfiles', 'updatedAt'
+                         ]) ||
+                         // Action 2: Participant sends a message update (blocked users rejected server-side)
+                         (!isBlockedBetweenTwo(existing().participantIds) &&
+                          incoming().lastSenderId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'lastMessage', 'lastSenderId', 'lastTimestampMs',
+                            'unreadCounts', 'hiddenFor', 'participantProfiles', 'updatedAt'
+                          ]))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(chatId) && (request.auth.uid in existing().participantIds);
+
+      match /messages/{messageId} {
+        allow get: if isSignedIn() && isValidId(chatId) && isValidId(messageId) &&
+                      (request.auth.uid in existing().participantIds);
+
+        allow list: if isSignedIn() && isValidId(chatId) &&
+                       (request.auth.uid in existing().participantIds);
+
+        allow create: if isSignedIn() &&
+                         isValidId(chatId) &&
+                         isValidId(messageId) &&
+                         isValidSharedMessage(incoming()) &&
+                         incoming().senderId == request.auth.uid &&
+                         incoming().chatId == chatId &&
+                         (request.auth.uid in incoming().participantIds) &&
+                         incoming().keys().hasAll([
+                           'chatId', 'participantIds', 'senderId', 'senderName',
+                           'text', 'read', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'chatId', 'participantIds', 'senderId', 'senderName',
+                           'text', 'mediaUrl', 'mediaType', 'cloudinaryPublicId',
+                           'clientId', 'read', 'readBy', 'deliveredTo',
+                           'deletedFor', 'deletedForEveryone', 'reactionEmoji',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         exists(/databases/$(database)/documents/chats/$(chatId)) &&
+                         (request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantIds) &&
+                         incoming().participantIds == get(/databases/$(database)/documents/chats/$(chatId)).data.participantIds &&
+                         !isBlockedBetweenTwo(incoming().participantIds);
+
+        allow update: if isSignedIn() &&
+                         isValidId(chatId) &&
+                         isValidId(messageId) &&
+                         isValidSharedMessage(incoming()) &&
+                         (request.auth.uid in existing().participantIds) &&
+                         incoming().chatId == existing().chatId &&
+                         incoming().senderId == existing().senderId &&
+                         incoming().participantIds == existing().participantIds &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         (
+                           // Action 1: Sender deletes for everyone or edits own message
+                           (existing().senderId == request.auth.uid &&
+                            incoming().diff(existing()).affectedKeys().hasOnly([
+                              'text', 'mediaUrl', 'mediaType', 'cloudinaryPublicId',
+                              'deletedForEveryone', 'updatedAt'
+                            ])) ||
+                           // Action 2: Participant marks read/delivered, reacts, or deletes for self
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'read', 'readBy', 'deliveredTo', 'reactionEmoji', 'deletedFor', 'updatedAt'
+                           ])
+                         );
+
+        allow delete: if isSignedIn() && isValidId(chatId) && isValidId(messageId) &&
+                         existing().senderId == request.auth.uid;
+      }
+    }
+
+    match /reports/{reportId} {
+      allow get: if isSignedIn() && isValidId(reportId) &&
+                    (existing().reportedByUserId == request.auth.uid || isAdmin());
+
+      allow list: if isSignedIn() &&
+                     (existing().reportedByUserId == request.auth.uid || isAdmin());
+
+      allow create: if isSignedIn() &&
+                       isValidId(reportId) &&
+                       isValidReport(incoming()) &&
+                       incoming().reportedByUserId == request.auth.uid &&
+                       incoming().status == 'PENDING' &&
+                       incoming().keys().hasAll([
+                         'entityId', 'entityType', 'entityPreview',
+                         'reportedByUserId', 'reportedByUserName',
+                         'reason', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'entityId', 'entityType', 'entityPreview',
+                         'reportedByUserId', 'reportedByUserName',
+                         'targetUserId', 'chatId', 'reason', 'status',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isSignedIn() &&
+                       isValidId(reportId) &&
+                       isAdmin() &&
+                       isValidReport(incoming()) &&
+                       incoming().reportedByUserId == existing().reportedByUserId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(reportId) && isAdmin();
     }
 
     match /posts/{postId} {
@@ -137,7 +436,7 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'authorId', 'authorName', 'authorAvatar', 'authorVerified',
-                         'type', 'mediaUrl', 'videoUrl', 'additionalMediaUrls',
+                         'type', 'mediaUrl', 'videoUrl', 'cloudinaryPublicId', 'additionalMediaUrls',
                          'caption', 'hashtags', 'location', 'visibility',
                          'learnCategory', 'ageRestricted',
                          'likesCount', 'commentsCount', 'sharesCount', 'repostsCount',
@@ -226,9 +525,9 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'authorId', 'authorName', 'authorAvatar', 'authorVerified',
-                         'mediaType', 'mediaUrl', 'videoUrl', 'caption', 'stickers',
-                         'musicTrack', 'visibility', 'likesCount', 'viewsCount',
-                         'expiresAtMs', 'createdAt', 'updatedAt'
+                         'mediaType', 'mediaUrl', 'videoUrl', 'cloudinaryPublicId',
+                         'caption', 'stickers', 'musicTrack', 'visibility',
+                         'likesCount', 'viewsCount', 'expiresAtMs', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
@@ -374,7 +673,8 @@ service cloud.firestore {
                          ]) &&
                          incoming().keys().hasOnly([
                            'userId', 'chatId', 'senderId', 'senderName',
-                           'text', 'mediaUrl', 'read', 'reactionEmoji',
+                           'text', 'mediaUrl', 'mediaType', 'cloudinaryPublicId',
+                           'read', 'reactionEmoji',
                            'createdAt', 'updatedAt'
                          ]) &&
                          incoming().createdAt is timestamp && incoming().createdAt <= request.time &&

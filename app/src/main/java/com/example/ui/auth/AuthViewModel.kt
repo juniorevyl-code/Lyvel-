@@ -4,8 +4,14 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class AuthViewModel(
     application: Application
@@ -50,7 +56,15 @@ class AuthViewModel(
     }
 
     fun logout() {
-        runCatching { Firebase.auth.signOut() }
-        repository.logout()
+        val appContext = getApplication<Application>().applicationContext
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO).launch {
+            kotlinx.coroutines.withTimeoutOrNull(2500L) {
+                com.example.notifications.LyvelNotificationHelper.clearFcmTokenBeforeLogout(appContext)
+            }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                runCatching { Firebase.auth.signOut() }
+                repository.logout()
+            }
+        }
     }
 }

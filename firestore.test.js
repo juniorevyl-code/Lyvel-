@@ -414,3 +414,266 @@ test("Stories: 24h photo & video stories enforce schema, public visibility query
   await assertSucceeds(aliceDb.collection("stories").doc("story_photo_1").delete());
 });
 
+test("Shared chats: participants only, senderId enforced, no editing/deleting others messages, max 2000 chars, server-side block", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const carolDb = testEnv.authenticatedContext("carol_789").firestore();
+  const past = new Date(Date.now() - 5000);
+  const chatId = "dm_alice_123_bob_456";
+  const participants = [ALICE_UID, BOB_UID];
+
+  // Unauthenticated access denied
+  await assertFails(unauthDb.collection("chats").where("participantIds", "array-contains", ALICE_UID).get());
+
+  // Alice creates shared chat with Bob
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).set({
+      participantIds: participants,
+      participantProfiles: {
+        [ALICE_UID]: { username: "alice", fullName: "Alice", avatarUrl: "", verified: false },
+        [BOB_UID]: { username: "bob", fullName: "Bob", avatarUrl: "", verified: false },
+      },
+      groupThread: false,
+      lastMessage: "Hey Bob!",
+      lastSenderId: ALICE_UID,
+      lastTimestampMs: Date.now() - 1000,
+      unreadCounts: { [ALICE_UID]: 0, [BOB_UID]: 1 },
+      mutedBy: [],
+      hiddenFor: [],
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Carol (non-participant) cannot read or list Alice/Bob's chat or messages
+  await assertFails(carolDb.collection("chats").doc(chatId).get());
+  await assertFails(carolDb.collection("chats").where("participantIds", "array-contains", ALICE_UID).get());
+  await assertFails(
+    carolDb.collection("chats").doc(chatId).collection("messages").doc("msg_carol").set({
+      chatId,
+      participantIds: participants,
+      senderId: "carol_789",
+      senderName: "carol",
+      text: "Intruder",
+      read: false,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Alice cannot spoof Bob's senderId
+  await assertFails(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc("msg_spoof").set({
+      chatId,
+      participantIds: participants,
+      senderId: BOB_UID,
+      senderName: "bob",
+      text: "Spoofed!",
+      read: false,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Reject messages > 2000 chars or local file/content URI
+  await assertFails(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc("msg_long").set({
+      chatId,
+      participantIds: participants,
+      senderId: ALICE_UID,
+      senderName: "alice",
+      text: "a".repeat(2001),
+      read: false,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc("msg_local_uri").set({
+      chatId,
+      participantIds: participants,
+      senderId: ALICE_UID,
+      senderName: "alice",
+      text: "",
+      mediaUrl: "content://media/external/images/1",
+      mediaType: "image",
+      read: false,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Alice sends valid message
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc("msg_1").set({
+      chatId,
+      participantIds: participants,
+      senderId: ALICE_UID,
+      senderName: "alice",
+      text: "Hey Bob!",
+      read: false,
+      readBy: [ALICE_UID],
+      deliveredTo: [ALICE_UID],
+      deletedFor: [],
+      deletedForEveryone: false,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Bob can query and read messages, and mark read / react
+  await assertSucceeds(
+    bobDb.collection("chats").doc(chatId).collection("messages").where("participantIds", "array-contains", BOB_UID).get()
+  );
+  await assertSucceeds(
+    bobDb.collection("chats").doc(chatId).collection("messages").doc("msg_1").update({
+      read: true,
+      readBy: [ALICE_UID, BOB_UID],
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Bob CANNOT edit text or delete Alice's message
+  await assertFails(
+    bobDb.collection("chats").doc(chatId).collection("messages").doc("msg_1").update({
+      text: "Tampered text",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    bobDb.collection("chats").doc(chatId).collection("messages").doc("msg_1").update({
+      deletedForEveryone: true,
+      text: "This message was deleted",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(bobDb.collection("chats").doc(chatId).collection("messages").doc("msg_1").delete());
+
+  // Alice CAN delete her own message for everyone
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc("msg_1").update({
+      text: "This message was deleted",
+      deletedForEveryone: true,
+      mediaUrl: null,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Alice blocks Bob server-side
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("blockedUsers").doc(BOB_UID).set({
+      blockedUserId: BOB_UID,
+      blockedByUserId: ALICE_UID,
+      createdAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Bob CANNOT send a message or update chat lastMessage after being blocked
+  await assertFails(
+    bobDb.collection("chats").doc(chatId).collection("messages").doc("msg_blocked").set({
+      chatId,
+      participantIds: participants,
+      senderId: BOB_UID,
+      senderName: "bob",
+      text: "Blocked attempt",
+      read: false,
+      createdAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    bobDb.collection("chats").doc(chatId).update({
+      lastMessage: "Blocked update",
+      lastSenderId: BOB_UID,
+      lastTimestampMs: Date.now(),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Alice unblocks Bob -> Bob can send again
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("blockedUsers").doc(BOB_UID).delete()
+  );
+  await assertSucceeds(
+    bobDb.collection("chats").doc(chatId).collection("messages").doc("msg_unblocked").set({
+      chatId,
+      participantIds: participants,
+      senderId: BOB_UID,
+      senderName: "bob",
+      text: "Glad we are unblocked!",
+      read: false,
+      createdAt: new Date(Date.now() - 300),
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+});
+
+test("User profiles (FCM token), moderation reports, and admin access rules work securely", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const adminDb = testEnv.authenticatedContext("admin_uid", { email: "juniorevyl@gmail.com", email_verified: true }).firestore();
+  const spoofAdminDb = testEnv.authenticatedContext("spoof_uid", { email: "juniorevyl@gmail.com", email_verified: false }).firestore();
+  const past = new Date(Date.now() - 5000);
+
+  // Owner creates profile with FCM token; Bob cannot read Alice's private user doc or list users
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      id: ALICE_UID,
+      username: "alice",
+      fullName: "Alice",
+      email: "alice@example.com",
+      fcmToken: "token_abc_123",
+      notificationsEnabled: true,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("users").get());
+
+  // Alice refreshes and clears FCM token
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      fcmToken: null,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Alice creates a moderation report from inside chat
+  await assertSucceeds(
+    aliceDb.collection("reports").doc("rep_1").set({
+      entityId: "msg_1",
+      entityType: "MESSAGE",
+      entityPreview: "Spam link",
+      reportedByUserId: ALICE_UID,
+      reportedByUserName: "alice",
+      targetUserId: BOB_UID,
+      chatId: "dm_alice_123_bob_456",
+      reason: "Spam",
+      status: "PENDING",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Bob cannot read Alice's report; unverified email admin spoof cannot resolve report
+  await assertFails(bobDb.collection("reports").doc("rep_1").get());
+  await assertFails(
+    spoofAdminDb.collection("reports").doc("rep_1").update({
+      status: "RESOLVED",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Verified admin can read all reports and resolve them
+  await assertSucceeds(adminDb.collection("reports").get());
+  await assertSucceeds(
+    adminDb.collection("reports").doc("rep_1").update({
+      status: "RESOLVED",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+});
+
+

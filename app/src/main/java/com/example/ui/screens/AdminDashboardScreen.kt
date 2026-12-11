@@ -161,8 +161,9 @@ fun AdminDashboardScreen(
                             Toast.makeText(context, "Report dismissed", Toast.LENGTH_SHORT).show()
                         },
                         onSuspendUser = {
-                            viewModel.suspendUser(report.reportedByUserId)
-                            Toast.makeText(context, "Abusive user suspended", Toast.LENGTH_SHORT).show()
+                            val targetUid = report.targetUserId ?: report.reportedByUserId
+                            viewModel.suspendUser(targetUid)
+                            Toast.makeText(context, "Account suspended & report resolved", Toast.LENGTH_SHORT).show()
                         }
                     )
                 }
@@ -285,6 +286,14 @@ private fun ReportCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
+            if (!report.chatId.isNullOrBlank()) {
+                Text(
+                    text = "Chat ID: ${report.chatId}",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -292,16 +301,31 @@ private fun ReportCard(
                 Button(
                     onClick = onResolve,
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    modifier = Modifier.weight(1f).height(32.dp)
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.weight(1f).height(34.dp)
                 ) {
-                    Text("Delete Post", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (report.entityType == "POST") "Delete Post" else "Resolve",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                if (!report.targetUserId.isNullOrBlank()) {
+                    OutlinedButton(
+                        onClick = onSuspendUser,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(1f).height(34.dp)
+                    ) {
+                        Text("Suspend", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
 
                 FilledTonalButton(
                     onClick = onDismiss,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    modifier = Modifier.weight(1f).height(32.dp)
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.weight(1f).height(34.dp)
                 ) {
                     Text("Dismiss", fontSize = 11.sp)
                 }

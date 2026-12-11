@@ -1,10 +1,16 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.Context
+import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -18,10 +24,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.notifications.LyvelNotificationHelper
 import com.example.ui.theme.AppearanceCustomizationSheet
 import com.example.ui.theme.LocalLyvelAppearance
 import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.viewmodel.LyvelViewModel
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -36,13 +44,37 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val state by viewModel.state.collectAsState()
     val isPrivateAccount = state.currentUser.isPrivate
     val ghostModeEnabled = state.ghostModeEnabled
-    var notificationsEnabled by remember { mutableStateOf(true) }
+    val notifPrefs = remember(context) {
+        context.getSharedPreferences("lyvel_notif_prefs", Context.MODE_PRIVATE)
+    }
+    var notificationsEnabled by remember {
+        mutableStateOf(
+            notifPrefs.getBoolean("push_notifications_enabled", true) &&
+                LyvelNotificationHelper.hasNotificationPermission(context)
+        )
+    }
     var twoFactorAuth by remember(initialTwoFactorEnabled) { mutableStateOf(initialTwoFactorEnabled) }
     var showAppearanceSheet by remember { mutableStateOf(false) }
+    var showBlockedSheet by remember { mutableStateOf(false) }
     val appearance = LocalLyvelAppearance.current
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        notificationsEnabled = granted
+        notifPrefs.edit().putBoolean("push_notifications_enabled", granted).apply()
+        viewModel.updateNotificationsEnabled(granted)
+        if (granted) {
+            scope.launch { LyvelNotificationHelper.syncCurrentFcmToken(context) }
+            Toast.makeText(context, "Push notifications enabled", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "Notification permission denied", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -109,14 +141,29 @@ fun SettingsScreen(
             item {
                 ListItem(
                     headlineContent = { Text("Push Notifications") },
-                    supportingContent = { Text("Likes, comments, story reactions, and live streams") },
+                    supportingContent = { Text("Direct messages, likes, comments, and live streams") },
                     leadingContent = { Icon(Icons.Default.Notifications, contentDescription = null, tint = LyvelSunsetCoral) },
                     trailingContent = {
                         Switch(
                             checked = notificationsEnabled,
-                            onCheckedChange = {
-                                notificationsEnabled = it
-                                Toast.makeText(context, if (it) "Notifications enabled" else "Notifications paused", Toast.LENGTH_SHORT).show()
+                            onCheckedChange = { enabled ->
+                                if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    !LyvelNotificationHelper.hasNotificationPermission(context)
+                                ) {
+                                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    notificationsEnabled = enabled
+                                    notifPrefs.edit().putBoolean("push_notifications_enabled", enabled).apply()
+                                    viewModel.updateNotificationsEnabled(enabled)
+                                    if (enabled) {
+                                        scope.launch { LyvelNotificationHelper.syncCurrentFcmToken(context) }
+                                    }
+                                    Toast.makeText(
+                                        context,
+                                        if (enabled) "Notifications enabled" else "Notifications paused",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
                             }
                         )
                     }
@@ -204,12 +251,19 @@ fun SettingsScreen(
 
             // Blocked Accounts
             item {
+                val blockedCount = state.currentUser.blockedUserIds.size
                 ListItem(
                     headlineContent = { Text("Blocked Accounts") },
-                    supportingContent = { Text("Manage accounts you've blocked from seeing your profile") },
+                    supportingContent = {
+                        Text(
+                            if (blockedCount == 0) "No blocked accounts"
+                            else "$blockedCount blocked account${if (blockedCount == 1) "" else "s"} — tap to manage"
+                        )
+                    },
                     leadingContent = { Icon(Icons.Default.Block, contentDescription = null) },
+                    trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = "Manage") },
                     modifier = Modifier.clickable {
-                        Toast.makeText(context, "0 active blocked accounts", Toast.LENGTH_SHORT).show()
+                        showBlockedSheet = true
                     }
                 )
             }
@@ -270,6 +324,69 @@ fun SettingsScreen(
             AppearanceCustomizationSheet(
                 onDismiss = { showAppearanceSheet = false }
             )
+        }
+
+        if (showBlockedSheet) {
+            val blockedList = state.currentUser.blockedUserIds.toList()
+            ModalBottomSheet(
+                onDismissRequest = { showBlockedSheet = false }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Blocked Accounts", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    if (blockedList.isEmpty()) {
+                        Text(
+                            text = "You haven't blocked anyone yet.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 14.sp,
+                            modifier = Modifier.padding(vertical = 20.dp)
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp)
+                        ) {
+                            items(blockedList, key = { it }) { blockedUid ->
+                                val matchedCreator = state.creators.firstOrNull { it.id == blockedUid }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = matchedCreator?.fullName ?: "Blocked User",
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 14.sp
+                                        )
+                                        Text(
+                                            text = matchedCreator?.let { "@${it.username}" } ?: blockedUid,
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            viewModel.unblockUser(blockedUid)
+                                            Toast.makeText(context, "User unblocked", Toast.LENGTH_SHORT).show()
+                                        }
+                                    ) {
+                                        Text("Unblock")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

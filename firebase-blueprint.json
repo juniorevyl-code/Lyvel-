@@ -10,8 +10,9 @@
         "authorAvatar": { "type": "string", "description": "Avatar URL of the author." },
         "authorVerified": { "type": "boolean", "description": "Whether the author is verified." },
         "type": { "type": "string", "enum": ["image", "video"], "description": "Media type: image or video." },
-        "mediaUrl": { "type": "string", "description": "Primary media URL (image URL or video URL)." },
-        "videoUrl": { "type": "string", "description": "Firebase Storage download URL for compressed video/mp4 when type is video." },
+        "mediaUrl": { "type": "string", "description": "Primary media URL (Cloudinary HTTPS URL)." },
+        "videoUrl": { "type": "string", "description": "Cloudinary video URL when type is video." },
+        "cloudinaryPublicId": { "type": "string", "description": "Cloudinary public ID for media." },
         "additionalMediaUrls": { "type": "array", "description": "Optional carousel image URLs (max 10)." },
         "caption": { "type": "string", "description": "Post caption text." },
         "hashtags": { "type": "array", "description": "Post hashtags (max 30)." },
@@ -24,23 +25,13 @@
         "sharesCount": { "type": "integer", "description": "Total shares count." },
         "repostsCount": { "type": "integer", "description": "Total reposts count." },
         "viewsCount": { "type": "integer", "description": "Live post view count." },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation (FieldValue.serverTimestamp())." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update (FieldValue.serverTimestamp())." }
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
       },
       "required": [
-        "authorId",
-        "authorName",
-        "type",
-        "mediaUrl",
-        "caption",
-        "visibility",
-        "likesCount",
-        "commentsCount",
-        "sharesCount",
-        "repostsCount",
-        "viewsCount",
-        "createdAt",
-        "updatedAt"
+        "authorId", "authorName", "type", "mediaUrl", "caption", "visibility",
+        "likesCount", "commentsCount", "sharesCount", "repostsCount", "viewsCount",
+        "createdAt", "updatedAt"
       ]
     },
     "PostComment": {
@@ -58,16 +49,7 @@
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of update." }
       },
-      "required": [
-        "postId",
-        "authorId",
-        "authorName",
-        "text",
-        "postVisibility",
-        "postAuthorId",
-        "createdAt",
-        "updatedAt"
-      ]
+      "required": ["postId", "authorId", "authorName", "text", "postVisibility", "postAuthorId", "createdAt", "updatedAt"]
     },
     "LiveSession": {
       "title": "LiveSession",
@@ -85,16 +67,7 @@
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of broadcast start." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
       },
-      "required": [
-        "hostId",
-        "hostUsername",
-        "title",
-        "viewersCount",
-        "reactionsCount",
-        "active",
-        "createdAt",
-        "updatedAt"
-      ]
+      "required": ["hostId", "hostUsername", "title", "viewersCount", "reactionsCount", "active", "createdAt", "updatedAt"]
     },
     "LiveComment": {
       "title": "LiveComment",
@@ -110,73 +83,118 @@
         "sessionActive": { "type": "boolean", "description": "Denormalized active state of parent live session." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of comment." }
       },
-      "required": [
-        "sessionId",
-        "senderId",
-        "senderUsername",
-        "message",
-        "sessionActive",
-        "createdAt"
-      ]
+      "required": ["sessionId", "senderId", "senderUsername", "message", "sessionActive", "createdAt"]
     },
-    "ChatThread": {
-      "title": "ChatThread",
-      "description": "User-scoped direct message conversation thread.",
+    "SharedChat": {
+      "title": "SharedChat",
+      "description": "Multi-participant shared chat room with per-user unread counts and mute/hide metadata.",
       "type": "object",
       "properties": {
-        "userId": { "type": "string", "description": "Owner UID of this inbox thread." },
-        "otherUserId": { "type": "string", "description": "Counterpart user ID." },
-        "otherUsername": { "type": "string", "description": "Counterpart username." },
-        "otherFullName": { "type": "string", "description": "Counterpart full name." },
-        "otherAvatarUrl": { "type": "string", "description": "Counterpart avatar URL." },
-        "otherVerified": { "type": "boolean", "description": "Counterpart verification status." },
-        "groupThread": { "type": "boolean", "description": "Whether thread is a broadcast/group." },
+        "participantIds": { "type": "array", "description": "Sorted list of participant Firebase Auth UIDs." },
+        "participantProfiles": { "type": "object", "description": "Map of UID to display profile metadata." },
+        "groupThread": { "type": "boolean", "description": "Whether chat is a group thread." },
         "groupName": { "type": "string", "description": "Optional group name." },
         "lastMessage": { "type": "string", "description": "Preview of last message." },
+        "lastSenderId": { "type": "string", "description": "UID of last message sender." },
         "lastTimestampMs": { "type": "integer", "description": "Epoch millis of last activity." },
-        "unreadCount": { "type": "integer", "description": "Number of unread messages." },
-        "online": { "type": "boolean", "description": "Online presence flag." },
+        "unreadCounts": { "type": "object", "description": "Map of UID to unread message count." },
+        "mutedBy": { "type": "array", "description": "UIDs that muted push notifications for this chat." },
+        "hiddenFor": { "type": "array", "description": "UIDs that deleted/hid this chat locally." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of update." }
       },
-      "required": [
-        "userId",
-        "otherUserId",
-        "otherUsername",
-        "otherFullName",
-        "lastMessage",
-        "lastTimestampMs",
-        "unreadCount",
-        "createdAt",
-        "updatedAt"
-      ]
+      "required": ["participantIds", "lastMessage", "lastSenderId", "lastTimestampMs", "createdAt", "updatedAt"]
     },
-    "DirectMessage": {
-      "title": "DirectMessage",
-      "description": "Individual message inside a user chat thread with persistent read/unread receipt.",
+    "SharedMessage": {
+      "title": "SharedMessage",
+      "description": "Message inside a shared chat room with server-validated senderId, readBy, and Cloudinary media.",
       "type": "object",
       "properties": {
-        "userId": { "type": "string", "description": "Owner UID of the parent inbox thread." },
-        "chatId": { "type": "string", "description": "Parent chat ID." },
-        "senderId": { "type": "string", "description": "Sender user ID." },
-        "senderName": { "type": "string", "description": "Sender display name." },
-        "text": { "type": "string", "description": "Message body." },
-        "mediaUrl": { "type": "string", "description": "Optional media attachment URL." },
-        "read": { "type": "boolean", "description": "Whether the recipient/viewer has read this message." },
+        "chatId": { "type": "string", "description": "Parent chat document ID." },
+        "participantIds": { "type": "array", "description": "Denormalized list of chat participant UIDs." },
+        "senderId": { "type": "string", "description": "Firebase Auth UID of sender." },
+        "senderName": { "type": "string", "description": "Sender username." },
+        "text": { "type": "string", "description": "Message body (max 2000 chars)." },
+        "mediaUrl": { "type": "string", "description": "Optional Cloudinary HTTPS attachment URL." },
+        "mediaType": { "type": "string", "enum": ["image", "video"], "description": "Attachment media type." },
+        "cloudinaryPublicId": { "type": "string", "description": "Cloudinary public ID." },
+        "clientId": { "type": "string", "description": "Client deduplication ID." },
+        "read": { "type": "boolean", "description": "Read flag." },
+        "readBy": { "type": "array", "description": "UIDs of participants who read the message." },
+        "deliveredTo": { "type": "array", "description": "UIDs of participants who received the message." },
+        "deletedFor": { "type": "array", "description": "UIDs that hid this message for themselves." },
+        "deletedForEveryone": { "type": "boolean", "description": "Whether sender deleted this message for everyone." },
         "reactionEmoji": { "type": "string", "description": "Optional emoji reaction." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of update." }
       },
-      "required": [
-        "userId",
-        "chatId",
-        "senderId",
-        "senderName",
-        "text",
-        "read",
-        "createdAt",
-        "updatedAt"
-      ]
+      "required": ["chatId", "participantIds", "senderId", "senderName", "text", "read", "createdAt", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Owner-private user account profile including email and FCM token.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Firebase Auth UID." },
+        "username": { "type": "string", "description": "Unique lowercase handle." },
+        "fullName": { "type": "string", "description": "Display full name." },
+        "email": { "type": "string", "description": "Account email address." },
+        "avatarUrl": { "type": "string", "description": "Profile avatar URL." },
+        "bio": { "type": "string", "description": "Profile bio." },
+        "website": { "type": "string", "description": "Profile website link." },
+        "isVerified": { "type": "boolean", "description": "Verification status." },
+        "fcmToken": { "type": "string", "description": "Active Firebase Cloud Messaging registration token." },
+        "notificationsEnabled": { "type": "boolean", "description": "Whether push notifications are enabled." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of update." }
+      },
+      "required": ["id", "username", "fullName"]
+    },
+    "BlockedUser": {
+      "title": "BlockedUser",
+      "description": "Server-side block record under /users/{userId}/blockedUsers/{blockedUid}.",
+      "type": "object",
+      "properties": {
+        "blockedUserId": { "type": "string", "description": "UID of the blocked user." },
+        "blockedByUserId": { "type": "string", "description": "UID of the blocker." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of block." }
+      },
+      "required": ["blockedUserId", "blockedByUserId", "createdAt"]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Non-PII public creator profile for user discovery and chat creation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Firebase Auth UID." },
+        "username": { "type": "string", "description": "Unique username." },
+        "fullName": { "type": "string", "description": "Display name." },
+        "avatarUrl": { "type": "string", "description": "Avatar URL." },
+        "bio": { "type": "string", "description": "Public bio." },
+        "isVerified": { "type": "boolean", "description": "Verification badge." },
+        "online": { "type": "boolean", "description": "Presence indicator." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of update." }
+      },
+      "required": ["id", "username", "fullName", "updatedAt"]
+    },
+    "ModerationReport": {
+      "title": "ModerationReport",
+      "description": "User-submitted report for a post, user, chat, or message routed to the admin dashboard.",
+      "type": "object",
+      "properties": {
+        "entityId": { "type": "string", "description": "ID of reported entity." },
+        "entityType": { "type": "string", "enum": ["POST", "USER", "REEL", "COMMENT", "CHAT", "MESSAGE"], "description": "Reported entity type." },
+        "entityPreview": { "type": "string", "description": "Preview snippet of reported content." },
+        "reportedByUserId": { "type": "string", "description": "UID of reporting user." },
+        "reportedByUserName": { "type": "string", "description": "Username of reporting user." },
+        "targetUserId": { "type": "string", "description": "Optional UID of reported user." },
+        "chatId": { "type": "string", "description": "Optional chat ID for message/chat reports." },
+        "reason": { "type": "string", "description": "Report reason." },
+        "status": { "type": "string", "enum": ["PENDING", "RESOLVED", "DISMISSED"], "description": "Moderation status." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of update." }
+      },
+      "required": ["entityId", "entityType", "entityPreview", "reportedByUserId", "reportedByUserName", "reason", "status", "createdAt", "updatedAt"]
     },
     "Story": {
       "title": "Story",
@@ -188,8 +206,9 @@
         "authorAvatar": { "type": "string", "description": "Avatar URL of the author." },
         "authorVerified": { "type": "boolean", "description": "Whether the author is verified." },
         "mediaType": { "type": "string", "enum": ["image", "video"], "description": "Story media type." },
-        "mediaUrl": { "type": "string", "description": "Primary media URL (image URL or thumbnail/video URL)." },
-        "videoUrl": { "type": "string", "description": "Firebase Storage video URL when mediaType is video." },
+        "mediaUrl": { "type": "string", "description": "Primary media URL." },
+        "videoUrl": { "type": "string", "description": "Video URL when mediaType is video." },
+        "cloudinaryPublicId": { "type": "string", "description": "Cloudinary public ID." },
         "caption": { "type": "string", "description": "Story caption text." },
         "stickers": { "type": "array", "description": "Story sticker labels (max 10)." },
         "musicTrack": { "type": "string", "description": "Optional music track label." },
@@ -200,22 +219,34 @@
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
       },
-      "required": [
-        "authorId",
-        "authorName",
-        "mediaType",
-        "mediaUrl",
-        "caption",
-        "visibility",
-        "likesCount",
-        "viewsCount",
-        "expiresAtMs",
-        "createdAt",
-        "updatedAt"
-      ]
+      "required": ["authorId", "authorName", "mediaType", "mediaUrl", "caption", "visibility", "likesCount", "viewsCount", "expiresAtMs", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-private user profile and FCM token store."
+    },
+    "/users/{userId}/blockedUsers/{blockedUid}": {
+      "schema": { "$ref": "#/entities/BlockedUser" },
+      "description": "Per-user block list enforced server-side in chat rules and push notifications."
+    },
+    "/public_profiles/{userId}": {
+      "schema": { "$ref": "#/entities/PublicProfile" },
+      "description": "Public non-PII user profiles."
+    },
+    "/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/SharedChat" },
+      "description": "Shared multi-user chat threads."
+    },
+    "/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/SharedMessage" },
+      "description": "Messages inside shared chat threads."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ModerationReport" },
+      "description": "Moderation reports for admin review."
+    },
     "/posts/{postId}": {
       "schema": { "$ref": "#/entities/Post" },
       "description": "Public and author-owned feed posts (images and videos)."
@@ -235,14 +266,6 @@
     "/live_sessions/{sessionId}/comments/{commentId}": {
       "schema": { "$ref": "#/entities/LiveComment" },
       "description": "Live chat comments in a broadcast."
-    },
-    "/users/{userId}/chats/{chatId}": {
-      "schema": { "$ref": "#/entities/ChatThread" },
-      "description": "User-scoped chat threads with unread counts."
-    },
-    "/users/{userId}/chats/{chatId}/messages/{messageId}": {
-      "schema": { "$ref": "#/entities/DirectMessage" },
-      "description": "Messages in a user's chat thread with read/unread state."
     }
   }
 }

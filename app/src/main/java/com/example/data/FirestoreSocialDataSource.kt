@@ -410,6 +410,177 @@ data class FirestoreDirectMessage(
     )
 }
 
+@Keep
+@IgnoreExtraProperties
+data class FirestoreSharedChat(
+    @DocumentId val id: String = "",
+    val participantIds: List<String> = emptyList(),
+    val participantProfiles: Map<String, Map<String, Any?>> = emptyMap(),
+    val groupThread: Boolean = false,
+    val groupName: String? = null,
+    val lastMessage: String = "",
+    val lastSenderId: String = "",
+    val lastTimestampMs: Long = 0L,
+    val unreadCounts: Map<String, Long> = emptyMap(),
+    val mutedBy: List<String> = emptyList(),
+    val hiddenFor: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toDomain(currentUid: String): ChatThread? {
+        if (hiddenFor.contains(currentUid)) return null
+        val otherUid = participantIds.firstOrNull { it != currentUid }
+            ?: participantIds.firstOrNull()
+            ?: ""
+        val otherProfileMap = participantProfiles[otherUid]
+        val otherUsername = (otherProfileMap?.get("username") as? String)?.takeIf { it.isNotBlank() }
+            ?: if (groupThread) "lyvel_group" else "lyvel_user"
+        val otherFullName = (otherProfileMap?.get("fullName") as? String)?.takeIf { it.isNotBlank() }
+            ?: groupName
+            ?: otherUsername
+        val otherAvatarUrl = (otherProfileMap?.get("avatarUrl") as? String).orEmpty()
+        val otherVerified = (otherProfileMap?.get("verified") as? Boolean) ?: false
+        val unreadForMe = (unreadCounts[currentUid] ?: 0L).toInt().coerceAtLeast(0)
+        val intUnreadCounts = unreadCounts.mapValues { (_, v) -> v.toInt().coerceAtLeast(0) }
+        return ChatThread(
+            id = id,
+            otherUser = UserSummary(
+                id = otherUid,
+                username = otherUsername,
+                fullName = otherFullName,
+                avatarUrl = otherAvatarUrl,
+                isVerified = otherVerified
+            ),
+            isGroup = groupThread,
+            groupName = groupName,
+            lastMessage = lastMessage,
+            lastTimestamp = lastTimestampMs,
+            unreadCount = unreadForMe,
+            isOnline = true,
+            mutedBy = mutedBy,
+            unreadCounts = intUnreadCounts,
+            lastSenderId = lastSenderId
+        )
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class FirestoreSharedMessage(
+    @DocumentId val id: String = "",
+    val chatId: String = "",
+    val participantIds: List<String> = emptyList(),
+    val senderId: String = "",
+    val senderName: String = "",
+    val text: String = "",
+    val mediaUrl: String? = null,
+    val mediaType: String? = null,
+    val cloudinaryPublicId: String? = null,
+    val clientId: String? = null,
+    val read: Boolean = false,
+    val readBy: List<String> = emptyList(),
+    val deliveredTo: List<String> = emptyList(),
+    val deletedFor: List<String> = emptyList(),
+    val deletedForEveryone: Boolean = false,
+    val reactionEmoji: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toDomain(currentUid: String): DirectMessage? {
+        if (deletedFor.contains(currentUid)) return null
+        val otherParticipants = participantIds.filter { it != senderId }
+        val isReadByOther = read || (otherParticipants.isNotEmpty() && otherParticipants.any { readBy.contains(it) })
+        val isDeliveredToOther = otherParticipants.isNotEmpty() && otherParticipants.any { deliveredTo.contains(it) }
+        val status = when {
+            senderId != currentUid -> if (readBy.contains(currentUid) || read) MessageSendStatus.READ else MessageSendStatus.DELIVERED
+            isReadByOther -> MessageSendStatus.READ
+            isDeliveredToOther -> MessageSendStatus.DELIVERED
+            else -> MessageSendStatus.SENT
+        }
+        return DirectMessage(
+            id = id,
+            chatId = chatId,
+            senderId = senderId,
+            senderName = senderName,
+            text = if (deletedForEveryone) "This message was deleted" else text,
+            mediaUrl = if (deletedForEveryone) null else mediaUrl,
+            mediaType = if (deletedForEveryone) null else mediaType,
+            cloudinaryPublicId = if (deletedForEveryone) null else cloudinaryPublicId,
+            timestamp = createdAt?.toDate()?.time ?: System.currentTimeMillis(),
+            isRead = if (senderId == currentUid) isReadByOther else (readBy.contains(currentUid) || read),
+            isDelivered = true,
+            reactionEmoji = if (deletedForEveryone) null else reactionEmoji,
+            sendStatus = status,
+            clientId = clientId ?: id,
+            deletedFor = deletedFor,
+            deletedForEveryone = deletedForEveryone,
+            readBy = readBy,
+            deliveredTo = deliveredTo
+        )
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class FirestorePublicProfile(
+    @DocumentId val id: String = "",
+    val username: String = "",
+    val fullName: String = "",
+    val avatarUrl: String = "",
+    val bio: String = "",
+    @get:com.google.firebase.firestore.PropertyName("isVerified")
+    @set:com.google.firebase.firestore.PropertyName("isVerified")
+    var isVerified: Boolean = false,
+    val online: Boolean = true,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toDomain() = User(
+        id = id,
+        username = username,
+        fullName = fullName.ifBlank { username },
+        avatarUrl = avatarUrl,
+        bio = bio,
+        website = "",
+        followersCount = 0,
+        followingCount = 0,
+        postsCount = 0,
+        isVerified = isVerified
+    )
+}
+
+@Keep
+@IgnoreExtraProperties
+data class FirestoreReport(
+    @DocumentId val id: String = "",
+    val entityId: String = "",
+    val entityType: String = "POST",
+    val entityPreview: String = "",
+    val reportedByUserId: String = "",
+    val reportedByUserName: String = "",
+    val targetUserId: String? = null,
+    val chatId: String? = null,
+    val reason: String = "",
+    val status: String = "PENDING",
+    @ServerTimestamp val createdAt: Timestamp? = null
+) {
+    fun toDomain(): ReportItem {
+        val resolvedStatus = ReportStatus.entries.firstOrNull { it.name == status } ?: ReportStatus.PENDING
+        return ReportItem(
+            id = id,
+            entityId = entityId,
+            entityType = entityType,
+            entityPreview = entityPreview,
+            reportedByUserId = reportedByUserId,
+            reportedByUserName = reportedByUserName,
+            reason = reason,
+            timestamp = createdAt?.toDate()?.time ?: System.currentTimeMillis(),
+            status = resolvedStatus,
+            targetUserId = targetUserId,
+            chatId = chatId
+        )
+    }
+}
+
 private fun isTemporaryLocalUri(url: String?): Boolean {
     if (url.isNullOrBlank()) return false
     val lower = url.trim().lowercase()
@@ -1201,6 +1372,665 @@ class FirestoreSocialDataSource(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, chatPath)
+            Result.failure(e)
+        }
+    }
+
+    // --- Shared Real-Time Messaging (/chats/{chatId}), Blocking, Reports & Public Profiles ---
+
+    fun deterministicDmChatId(uid1: String, uid2: String): String {
+        val clean1 = uid1.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+        val clean2 = uid2.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+        return if (clean1 <= clean2) "dm_${clean1}_${clean2}" else "dm_${clean2}_${clean1}"
+    }
+
+    fun observeSharedUserChats(): Flow<ServerSnapshotResult<ChatThread>> = flow {
+        val uid = requireUserId()
+        val path = "chats"
+        db.enableNetwork()
+        emitAll(
+            db.collection(path)
+                .whereArrayContains("participantIds", uid)
+                .limit(100)
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snap ->
+                    val threads = snap.toObjects(FirestoreSharedChat::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .mapNotNull { it.toDomain(uid) }
+                        .sortedByDescending { it.lastTimestamp }
+                    ServerSnapshotResult(
+                        items = threads,
+                        isFromCache = snap.metadata.isFromCache,
+                        hasPendingWrites = snap.metadata.hasPendingWrites()
+                    )
+                }
+                .catch { error ->
+                    val unwrapped = unwrapSnapshotError(error, OperationType.LIST, path, uid)
+                    if (unwrapped is CancellationException) throw unwrapped
+                    throw unwrapped
+                }
+        )
+    }
+
+    suspend fun fetchSharedUserChatsFromServer(): Result<List<ChatThread>> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "chats"
+        return try {
+            db.enableNetwork().await()
+            val snap = db.collection(path)
+                .whereArrayContains("participantIds", uid)
+                .limit(100)
+                .get(Source.SERVER)
+                .await()
+            val list = snap.toObjects(FirestoreSharedChat::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .mapNotNull { it.toDomain(uid) }
+                .sortedByDescending { it.lastTimestamp }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeSharedChatMessages(chatId: String): Flow<List<DirectMessage>> = flow {
+        val uid = requireUserId()
+        val path = "chats/$chatId/messages"
+        emitAll(
+            db.collection("chats").document(chatId).collection("messages")
+                .whereArrayContains("participantIds", uid)
+                .limit(200)
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snap ->
+                    snap.toObjects(FirestoreSharedMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { it.createdAt ?: Timestamp(0, 0) }
+                        .mapNotNull { it.toDomain(uid) }
+                }
+                .catch { error ->
+                    val unwrapped = unwrapSnapshotError(error, OperationType.LIST, path, uid)
+                    if (unwrapped is CancellationException) throw unwrapped
+                    throw unwrapped
+                }
+        )
+    }
+
+    suspend fun fetchSharedChatMessagesFromServer(chatId: String): Result<List<DirectMessage>> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "chats/$chatId/messages"
+        return try {
+            db.enableNetwork().await()
+            val snap = db.collection("chats").document(chatId).collection("messages")
+                .whereArrayContains("participantIds", uid)
+                .limit(200)
+                .get(Source.SERVER)
+                .await()
+            val list = snap.toObjects(FirestoreSharedMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedBy { it.createdAt ?: Timestamp(0, 0) }
+                .mapNotNull { it.toDomain(uid) }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun ensureSharedChatAndSendMessage(
+        chatId: String,
+        messageId: String,
+        clientId: String,
+        currentUser: User,
+        otherUser: UserSummary,
+        text: String,
+        mediaUrl: String?,
+        mediaType: String? = null,
+        cloudinaryPublicId: String? = null,
+        isGroup: Boolean = false,
+        groupName: String? = null
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val chatPath = "chats/$chatId"
+        return try {
+            require(!isTemporaryLocalUri(mediaUrl)) {
+                "Temporary local URI cannot be sent in chat messages. Upload media to Cloudinary first."
+            }
+            val cleanText = text.trim()
+            require(cleanText.length <= 2000) {
+                "Message cannot exceed 2000 characters."
+            }
+            require(cleanText.isNotEmpty() || !mediaUrl.isNullOrBlank()) {
+                "Message text or media is required."
+            }
+            require(otherUser.id.isNotBlank() && otherUser.id != uid) {
+                "Cannot send message without a valid recipient."
+            }
+            db.enableNetwork().await()
+
+            val participantIds = listOf(uid, otherUser.id).distinct().sorted()
+            val profilesMap = mapOf(
+                uid to mapOf(
+                    "username" to currentUser.username.take(64),
+                    "fullName" to currentUser.fullName.ifBlank { currentUser.username }.take(100),
+                    "avatarUrl" to currentUser.avatarUrl.take(2048),
+                    "verified" to currentUser.isVerified
+                ),
+                otherUser.id to mapOf(
+                    "username" to otherUser.username.take(64),
+                    "fullName" to otherUser.fullName.ifBlank { otherUser.username }.take(100),
+                    "avatarUrl" to otherUser.avatarUrl.take(2048),
+                    "verified" to otherUser.isVerified
+                )
+            )
+            val nowMs = System.currentTimeMillis()
+            val preview = when {
+                cleanText.isNotBlank() -> cleanText.take(1000)
+                mediaType == "video" -> "Sent a video"
+                else -> "Shared photo"
+            }
+
+            val chatRef = db.collection("chats").document(chatId)
+            val existingChat = chatRef.get(Source.SERVER).await()
+            if (!existingChat.exists()) {
+                val unreadMap = participantIds.associateWith { pId ->
+                    if (pId == uid) 0L else 1L
+                }
+                val chatPayload = mapOf(
+                    "participantIds" to participantIds,
+                    "participantProfiles" to profilesMap,
+                    "groupThread" to isGroup,
+                    "groupName" to groupName?.take(120),
+                    "lastMessage" to preview,
+                    "lastSenderId" to uid,
+                    "lastTimestampMs" to nowMs,
+                    "unreadCounts" to unreadMap,
+                    "mutedBy" to emptyList<String>(),
+                    "hiddenFor" to emptyList<String>(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                chatRef.set(chatPayload).await()
+            } else {
+                val updatePayload = mutableMapOf<String, Any>(
+                    "lastMessage" to preview,
+                    "lastSenderId" to uid,
+                    "lastTimestampMs" to nowMs,
+                    "participantProfiles" to profilesMap,
+                    "unreadCounts.$uid" to 0L,
+                    "hiddenFor" to emptyList<String>(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                participantIds.filter { it != uid }.forEach { otherId ->
+                    updatePayload["unreadCounts.$otherId"] = FieldValue.increment(1L)
+                }
+                chatRef.update(updatePayload).await()
+            }
+
+            val msgRef = chatRef.collection("messages").document(messageId)
+            val existingMsg = msgRef.get(Source.SERVER).await()
+            if (!existingMsg.exists()) {
+                val msgPayload = mapOf(
+                    "chatId" to chatId,
+                    "participantIds" to participantIds,
+                    "senderId" to uid,
+                    "senderName" to currentUser.username.take(64).ifBlank { "lyvel_user" },
+                    "text" to cleanText,
+                    "mediaUrl" to mediaUrl?.takeIf { it.isNotBlank() }?.take(2048),
+                    "mediaType" to mediaType?.takeIf { it in setOf("image", "video") },
+                    "cloudinaryPublicId" to cloudinaryPublicId?.takeIf { it.isNotBlank() }?.take(256),
+                    "clientId" to clientId.take(128),
+                    "read" to false,
+                    "readBy" to listOf(uid),
+                    "deliveredTo" to listOf(uid),
+                    "deletedFor" to emptyList<String>(),
+                    "deletedForEveryone" to false,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                msgRef.set(msgPayload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, chatPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateSharedChatReadState(
+        chatId: String,
+        unreadCount: Long,
+        messageReadUpdates: Map<String, Boolean>
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val chatPath = "chats/$chatId"
+        return try {
+            val chatRef = db.collection("chats").document(chatId)
+            val chatSnap = chatRef.get(Source.SERVER).await()
+            if (!chatSnap.exists()) return Result.success(Unit)
+
+            val batch = db.batch()
+            batch.update(
+                chatRef,
+                mapOf(
+                    "unreadCounts.$uid" to maxOf(0L, unreadCount),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            messageReadUpdates.forEach { (msgId, isRead) ->
+                val msgRef = chatRef.collection("messages").document(msgId)
+                val msgUpdate = if (isRead) {
+                    mapOf(
+                        "read" to true,
+                        "readBy" to FieldValue.arrayUnion(uid),
+                        "deliveredTo" to FieldValue.arrayUnion(uid),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                } else {
+                    mapOf(
+                        "read" to false,
+                        "readBy" to FieldValue.arrayRemove(uid),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                }
+                batch.update(msgRef, msgUpdate)
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, chatPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markSharedMessagesDelivered(chatId: String, messageIds: List<String>): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        if (messageIds.isEmpty()) return Result.success(Unit)
+        val chatPath = "chats/$chatId"
+        return try {
+            val chatRef = db.collection("chats").document(chatId)
+            val batch = db.batch()
+            messageIds.take(50).forEach { msgId ->
+                batch.update(
+                    chatRef.collection("messages").document(msgId),
+                    mapOf(
+                        "deliveredTo" to FieldValue.arrayUnion(uid),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, chatPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleSharedChatMute(chatId: String, mute: Boolean): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val chatPath = "chats/$chatId"
+        return try {
+            val update = mapOf(
+                "mutedBy" to if (mute) FieldValue.arrayUnion(uid) else FieldValue.arrayRemove(uid),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("chats").document(chatId).update(update).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, chatPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun reactToSharedMessage(chatId: String, messageId: String, emoji: String?): Result<Unit> {
+        val path = "chats/$chatId/messages/$messageId"
+        return try {
+            requireUserId()
+            val update = mapOf(
+                "reactionEmoji" to (emoji ?: FieldValue.delete()),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("chats").document(chatId).collection("messages").document(messageId)
+                .update(update).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteSharedMessageForMe(chatId: String, messageId: String): Result<Unit> {
+        val path = "chats/$chatId/messages/$messageId"
+        return try {
+            val uid = requireUserId()
+            db.collection("chats").document(chatId).collection("messages").document(messageId)
+                .update(
+                    mapOf(
+                        "deletedFor" to FieldValue.arrayUnion(uid),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteSharedMessageForEveryone(chatId: String, messageId: String): Result<Unit> {
+        val path = "chats/$chatId/messages/$messageId"
+        return try {
+            requireUserId()
+            db.collection("chats").document(chatId).collection("messages").document(messageId)
+                .update(
+                    mapOf(
+                        "text" to "This message was deleted",
+                        "mediaUrl" to FieldValue.delete(),
+                        "mediaType" to FieldValue.delete(),
+                        "cloudinaryPublicId" to FieldValue.delete(),
+                        "deletedForEveryone" to true,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun hideSharedChatThread(chatId: String): Result<Unit> {
+        val path = "chats/$chatId"
+        return try {
+            val uid = requireUserId()
+            db.collection("chats").document(chatId).update(
+                mapOf(
+                    "hiddenFor" to FieldValue.arrayUnion(uid),
+                    "unreadCounts.$uid" to 0L,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeBlockedUserIds(): Flow<Set<String>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/blockedUsers"
+        emitAll(
+            db.collection("users").document(uid).collection("blockedUsers")
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snap -> snap.documents.map { it.id }.toSet() }
+                .catch { error ->
+                    val unwrapped = unwrapSnapshotError(error, OperationType.LIST, path, uid)
+                    if (unwrapped is CancellationException) throw unwrapped
+                    throw unwrapped
+                }
+        )
+    }
+
+    suspend fun blockUser(blockedUserId: String): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "users/$uid/blockedUsers/$blockedUserId"
+        return try {
+            require(blockedUserId.isNotBlank() && blockedUserId != uid) { "Invalid user to block." }
+            db.enableNetwork().await()
+            val payload = mapOf(
+                "blockedUserId" to blockedUserId,
+                "blockedByUserId" to uid,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("users").document(uid).collection("blockedUsers").document(blockedUserId)
+                .set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun unblockUser(blockedUserId: String): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "users/$uid/blockedUsers/$blockedUserId"
+        return try {
+            db.enableNetwork().await()
+            db.collection("users").document(uid).collection("blockedUsers").document(blockedUserId)
+                .delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun upsertPublicProfile(user: User): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "public_profiles/$uid"
+        return try {
+            val payload = mapOf(
+                "id" to uid,
+                "username" to user.username.take(64).ifBlank { "lyvel_user" },
+                "fullName" to user.fullName.take(100).ifBlank { "Lyvel User" },
+                "avatarUrl" to user.avatarUrl.take(2048),
+                "bio" to user.bio.take(500),
+                "isVerified" to user.isVerified,
+                "online" to true,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("public_profiles").document(uid).set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observePublicProfiles(): Flow<List<User>> = flow {
+        val uid = requireUserId()
+        val path = "public_profiles"
+        emitAll(
+            db.collection(path)
+                .limit(100)
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snap ->
+                    snap.toObjects(FirestorePublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .filter { it.id.isNotBlank() && it.id != uid }
+                        .map { it.toDomain() }
+                }
+                .catch { error ->
+                    val unwrapped = unwrapSnapshotError(error, OperationType.LIST, path, uid)
+                    if (unwrapped is CancellationException) throw unwrapped
+                    throw unwrapped
+                }
+        )
+    }
+
+    suspend fun createReport(
+        reportId: String,
+        entityId: String,
+        entityType: String,
+        entityPreview: String,
+        reportedByUserName: String,
+        reason: String,
+        targetUserId: String? = null,
+        chatId: String? = null
+    ): Result<Unit> {
+        val path = "reports/$reportId"
+        return try {
+            val uid = requireUserId()
+            db.enableNetwork().await()
+            val payload = mapOf(
+                "entityId" to entityId.take(128).ifBlank { "unknown" },
+                "entityType" to entityType.take(32),
+                "entityPreview" to entityPreview.take(500),
+                "reportedByUserId" to uid,
+                "reportedByUserName" to reportedByUserName.take(64).ifBlank { "lyvel_user" },
+                "targetUserId" to targetUserId?.takeIf { it.isNotBlank() }?.take(128),
+                "chatId" to chatId?.takeIf { it.isNotBlank() }?.take(128),
+                "reason" to reason.take(500).ifBlank { "Inappropriate content" },
+                "status" to "PENDING",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            db.collection("reports").document(reportId).set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeReports(isAdmin: Boolean): Flow<List<ReportItem>> = flow {
+        val uid = requireUserId()
+        val path = "reports"
+        val query = if (isAdmin) {
+            db.collection(path).limit(100)
+        } else {
+            db.collection(path).whereEqualTo("reportedByUserId", uid).limit(50)
+        }
+        emitAll(
+            query.snapshots(MetadataChanges.INCLUDE)
+                .map { snap ->
+                    snap.toObjects(FirestoreReport::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .map { it.toDomain() }
+                        .sortedByDescending { it.timestamp }
+                }
+                .catch { error ->
+                    val unwrapped = unwrapSnapshotError(error, OperationType.LIST, path, uid)
+                    if (unwrapped is CancellationException) throw unwrapped
+                    throw unwrapped
+                }
+        )
+    }
+
+    suspend fun updateReportStatus(reportId: String, status: ReportStatus): Result<Unit> {
+        val path = "reports/$reportId"
+        return try {
+            requireUserId()
+            db.collection("reports").document(reportId).update(
+                mapOf(
+                    "status" to status.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateNotificationsEnabled(enabled: Boolean): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "users/$uid"
+        return try {
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "notificationsEnabled" to enabled,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchUserProfileFromServer(uid: String): Result<User?> {
+        val path = "users/$uid"
+        return try {
+            requireUserId()
+            val doc = db.collection("users").document(uid).get(Source.SERVER).await()
+            if (!doc.exists()) return Result.success(null)
+            val user = User(
+                id = uid,
+                username = doc.getString("username").orEmpty(),
+                fullName = doc.getString("fullName").orEmpty(),
+                avatarUrl = doc.getString("avatarUrl").orEmpty(),
+                bio = doc.getString("bio").orEmpty(),
+                website = doc.getString("website").orEmpty(),
+                followersCount = 0,
+                followingCount = 0,
+                postsCount = 0,
+                isVerified = doc.getBoolean("isVerified") ?: false
+            )
+            Result.success(user)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
             Result.failure(e)
         }
     }

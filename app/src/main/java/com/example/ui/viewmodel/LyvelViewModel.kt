@@ -72,8 +72,21 @@ class LyvelViewModel(
 
     fun clearUploadError() = repository.clearUploadError()
     fun deletePost(postId: String) = repository.deletePost(postId)
-    fun reportEntity(entityId: String, entityType: String, preview: String, reason: String) =
-        repository.reportEntity(entityId, entityType, preview, reason)
+    fun reportEntity(
+        entityId: String,
+        entityType: String,
+        preview: String,
+        reason: String,
+        targetUserId: String? = null,
+        chatId: String? = null
+    ) = repository.reportEntity(
+        entityId = entityId,
+        entityType = entityType,
+        preview = preview,
+        reason = reason,
+        targetUserId = targetUserId,
+        chatId = chatId
+    )
 
     // Story & Privacy Interactions
     fun loadPrivacyPreferences(context: Context) = repository.loadPrivacyPreferences(context)
@@ -150,6 +163,13 @@ class LyvelViewModel(
     fun deleteMessage(chatId: String, messageId: String, forEveryone: Boolean = false) =
         repository.deleteMessage(chatId, messageId, forEveryone)
     fun deleteChatThread(chatId: String) = repository.deleteChatThread(chatId)
+    fun retryMessage(chatId: String, messageId: String) =
+        repository.retryMessage(chatId, messageId)
+    fun toggleMuteChat(chatId: String) = repository.toggleMuteChat(chatId)
+    fun openChatFromNotification(chatId: String, senderId: String?, senderName: String?) =
+        repository.openChatFromNotification(chatId, senderId, senderName)
+    fun updateNotificationsEnabled(enabled: Boolean) =
+        repository.updateNotificationsEnabled(enabled)
     fun blockUser(userId: String) = repository.blockUser(userId)
     fun unblockUser(userId: String) = repository.unblockUser(userId)
 

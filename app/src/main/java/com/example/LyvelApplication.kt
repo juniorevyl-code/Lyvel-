@@ -11,6 +11,7 @@ class LyvelApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         initFirebaseSafely()
+        com.example.notifications.LyvelNotificationHelper.createNotificationChannel(this)
     }
 
     private fun initFirebaseSafely() {

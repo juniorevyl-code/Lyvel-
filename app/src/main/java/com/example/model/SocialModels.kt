@@ -217,6 +217,14 @@ data class Reel(
     }
 }
 
+enum class MessageSendStatus {
+    SENDING,
+    SENT,
+    DELIVERED,
+    READ,
+    FAILED
+}
+
 data class DirectMessage(
     val id: String,
     val chatId: String,
@@ -229,7 +237,17 @@ data class DirectMessage(
     val timestamp: Long = System.currentTimeMillis(),
     val isRead: Boolean = false,
     val isDelivered: Boolean = true,
-    val reactionEmoji: String? = null
+    val reactionEmoji: String? = null,
+    val sendStatus: MessageSendStatus = when {
+        isRead -> MessageSendStatus.READ
+        isDelivered -> MessageSendStatus.DELIVERED
+        else -> MessageSendStatus.SENT
+    },
+    val clientId: String = id,
+    val deletedFor: List<String> = emptyList(),
+    val deletedForEveryone: Boolean = false,
+    val readBy: List<String> = emptyList(),
+    val deliveredTo: List<String> = emptyList()
 )
 
 data class ChatThread(
@@ -242,8 +260,13 @@ data class ChatThread(
     val lastMessage: String = "",
     val lastTimestamp: Long = System.currentTimeMillis(),
     val unreadCount: Int = 0,
-    val isOnline: Boolean = true
-)
+    val isOnline: Boolean = true,
+    val mutedBy: List<String> = emptyList(),
+    val unreadCounts: Map<String, Int> = emptyMap(),
+    val lastSenderId: String = ""
+) {
+    fun isMutedFor(userId: String): Boolean = mutedBy.contains(userId)
+}
 
 enum class NotificationType {
     LIKE,
@@ -297,11 +320,13 @@ enum class ReportStatus {
 data class ReportItem(
     val id: String,
     val entityId: String,
-    val entityType: String, // "POST", "USER", "REEL", "COMMENT"
+    val entityType: String, // "POST", "USER", "REEL", "COMMENT", "CHAT", "MESSAGE"
     val entityPreview: String,
     val reportedByUserId: String,
     val reportedByUserName: String,
     val reason: String,
     val timestamp: Long = System.currentTimeMillis(),
-    val status: ReportStatus = ReportStatus.PENDING
+    val status: ReportStatus = ReportStatus.PENDING,
+    val targetUserId: String? = null,
+    val chatId: String? = null
 )

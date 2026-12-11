@@ -209,17 +209,35 @@ class AuthRepository(
             usernameRef.set(usernameData).await()
 
             // Store full user profile in Firestore
+            val defaultAvatar = "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80"
+            val defaultBio = "New on Lyvel 🌟"
             val profileData = mapOf(
                 "id" to user.uid,
                 "username" to cleanUsername,
                 "fullName" to cleanName,
                 "email" to cleanEmail,
-                "avatarUrl" to "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80",
-                "bio" to "New on Lyvel 🌟",
+                "avatarUrl" to defaultAvatar,
+                "bio" to defaultBio,
                 "isVerified" to false,
-                "createdAt" to FieldValue.serverTimestamp()
+                "notificationsEnabled" to true,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
             )
             db.collection("users").document(user.uid).set(profileData).await()
+
+            val publicProfileData = mapOf(
+                "id" to user.uid,
+                "username" to cleanUsername,
+                "fullName" to cleanName,
+                "avatarUrl" to defaultAvatar,
+                "bio" to defaultBio,
+                "isVerified" to false,
+                "online" to true,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            runCatching {
+                db.collection("public_profiles").document(user.uid).set(publicProfileData).await()
+            }
 
             // Navigate user to Email Verification screen
             _authState.update { AuthScreenState.VerifyEmail(cleanEmail) }
@@ -260,17 +278,63 @@ class AuthRepository(
                 )
                 db.collection("usernames").document(candidate).set(usernameData).await()
 
+                val resolvedName = (user.displayName ?: candidate).take(100)
+                val resolvedAvatar = user.photoUrl?.toString()
+                    ?: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80"
+                val defaultBio = "Connected via Google 🚀"
+
                 val profileData = mapOf(
                     "id" to user.uid,
                     "username" to candidate,
-                    "fullName" to (user.displayName ?: candidate),
+                    "fullName" to resolvedName,
                     "email" to email,
-                    "avatarUrl" to (user.photoUrl?.toString() ?: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80"),
-                    "bio" to "Connected via Google 🚀",
+                    "avatarUrl" to resolvedAvatar,
+                    "bio" to defaultBio,
                     "isVerified" to true,
-                    "createdAt" to FieldValue.serverTimestamp()
+                    "notificationsEnabled" to true,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
                 db.collection("users").document(user.uid).set(profileData).await()
+
+                val publicProfileData = mapOf(
+                    "id" to user.uid,
+                    "username" to candidate,
+                    "fullName" to resolvedName,
+                    "avatarUrl" to resolvedAvatar,
+                    "bio" to defaultBio,
+                    "isVerified" to true,
+                    "online" to true,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                runCatching {
+                    db.collection("public_profiles").document(user.uid).set(publicProfileData).await()
+                }
+            } else {
+                val existingUsername = userDoc.getString("username")
+                    ?: user.email?.substringBefore("@")?.lowercase()
+                    ?: "user"
+                val existingName = userDoc.getString("fullName")
+                    ?: user.displayName
+                    ?: existingUsername
+                val existingAvatar = userDoc.getString("avatarUrl")
+                    ?: user.photoUrl?.toString()
+                    ?: ""
+                val existingBio = userDoc.getString("bio").orEmpty()
+                val existingVerified = userDoc.getBoolean("isVerified") ?: false
+                val publicProfileData = mapOf(
+                    "id" to user.uid,
+                    "username" to existingUsername.take(64),
+                    "fullName" to existingName.take(100),
+                    "avatarUrl" to existingAvatar.take(2048),
+                    "bio" to existingBio.take(500),
+                    "isVerified" to existingVerified,
+                    "online" to true,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                runCatching {
+                    db.collection("public_profiles").document(user.uid).set(publicProfileData).await()
+                }
             }
             _authState.update { AuthScreenState.Authenticated }
         }
@@ -328,12 +392,14 @@ class AuthRepository(
 
     fun getAuthenticatedProfile(): AuthenticatedProfile {
         val user = auth?.currentUser
+        val isVerifiedAdmin = user?.email.equals("juniorevyl@gmail.com", ignoreCase = true) && user?.isEmailVerified == true
         return AuthenticatedProfile(
             key = user?.uid ?: "default",
             fullName = user?.displayName ?: user?.email?.substringBefore("@") ?: "Lyvel User",
             username = user?.email?.substringBefore("@") ?: "user",
             email = user?.email ?: "",
-            avatarUrl = user?.photoUrl?.toString() ?: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80"
+            avatarUrl = user?.photoUrl?.toString() ?: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80",
+            isDeveloper = isVerifiedAdmin
         )
     }
 }

@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.Context
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -12,6 +15,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -21,6 +25,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.MarkChatUnread
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,7 +43,10 @@ import coil.compose.AsyncImage
 import com.example.data.ConnectionStatus
 import com.example.model.ChatThread
 import com.example.model.DirectMessage
+import com.example.model.MessageSendStatus
 import com.example.model.User
+import com.example.notifications.ActiveChatTracker
+import com.example.notifications.LyvelNotificationHelper
 import com.example.ui.components.ConnectionStatusPill
 import com.example.ui.components.LyvelAvatar
 import com.example.ui.components.OfflineConnectionBanner
@@ -48,7 +56,6 @@ import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.theme.TextBackgroundPreset
 import com.example.ui.theme.lyvelTextBackground
 import com.example.ui.viewmodel.LyvelViewModel
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import kotlinx.coroutines.launch
 
 @Composable
@@ -57,13 +64,21 @@ fun MessagesScreen(
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.state.collectAsState()
+    val context = LocalContext.current
+
+    LaunchedEffect(state.uploadError) {
+        val err = state.uploadError
+        if (!err.isNullOrBlank()) {
+            Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+            viewModel.clearUploadError()
+        }
+    }
 
     if (state.activeChatThread != null) {
         val thread = state.activeChatThread!!
         BackHandler {
             viewModel.setActiveChatThread(null)
         }
-        val context = LocalContext.current
         ChatRoomView(
             thread = thread,
             allThreads = state.chatThreads,
@@ -82,11 +97,23 @@ fun MessagesScreen(
             onSendMediaMessage = { uriString, isVideo ->
                 viewModel.sendMediaMessage(context, thread.id, uriString, isVideo)
             },
+            onRetryMessage = { msgId ->
+                viewModel.retryMessage(thread.id, msgId)
+            },
             onReact = { msgId, emoji ->
                 viewModel.reactToMessage(thread.id, msgId, emoji)
             },
             onDelete = { msgId, forEveryone ->
                 viewModel.deleteMessage(thread.id, msgId, forEveryone)
+            },
+            onToggleMute = {
+                viewModel.toggleMuteChat(thread.id)
+                val mutedAfter = !thread.isMutedFor(state.currentUser.id)
+                Toast.makeText(
+                    context,
+                    if (mutedAfter) "Notifications muted for this chat" else "Notifications unmuted",
+                    Toast.LENGTH_SHORT
+                ).show()
             },
             onDeleteChat = {
                 viewModel.deleteChatThread(thread.id)
@@ -99,20 +126,40 @@ fun MessagesScreen(
             onUnblockUser = { userId ->
                 viewModel.unblockUser(userId)
             },
-            onReport = { reason ->
-                viewModel.reportEntity(thread.id, "CHAT", "Reported conversation", reason)
+            onReportChat = { reason ->
+                viewModel.reportEntity(
+                    entityId = thread.id,
+                    entityType = "CHAT",
+                    preview = "Conversation with @${thread.otherUser.username}",
+                    reason = reason,
+                    targetUserId = thread.otherUser.id,
+                    chatId = thread.id
+                )
+            },
+            onReportMessage = { msg, reason ->
+                viewModel.reportEntity(
+                    entityId = msg.id,
+                    entityType = "MESSAGE",
+                    preview = msg.text.ifBlank { "[Media attachment]" }.take(120),
+                    reason = reason,
+                    targetUserId = msg.senderId,
+                    chatId = thread.id
+                )
             }
         )
     } else {
         MessagesInboxView(
             threads = state.chatThreads,
+            creators = state.creators,
             currentUser = state.currentUser,
             connectionStatus = state.connectionStatus,
             onRefresh = { viewModel.refreshFromServer() },
             onSelectThread = { thread -> viewModel.setActiveChatThread(thread) },
+            onStartNewChat = { user -> viewModel.openChatWithUser(user.toSummary()) },
             onMarkAllRead = { viewModel.markAllChatsRead() },
             onMarkThreadUnread = { threadId -> viewModel.markChatAsUnread(threadId) },
             onMarkThreadRead = { threadId -> viewModel.markChatAsRead(threadId) },
+            onSyncFcmToken = { LyvelNotificationHelper.syncCurrentFcmToken(context) },
             modifier = modifier
         )
     }
@@ -122,18 +169,47 @@ fun MessagesScreen(
 @Composable
 private fun MessagesInboxView(
     threads: List<ChatThread>,
+    creators: List<User>,
     currentUser: User,
     connectionStatus: ConnectionStatus,
     onRefresh: () -> Unit,
     onSelectThread: (ChatThread) -> Unit,
+    onStartNewChat: (User) -> Unit,
     onMarkAllRead: () -> Unit,
     onMarkThreadUnread: (String) -> Unit,
     onMarkThreadRead: (String) -> Unit,
+    onSyncFcmToken: suspend () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var searchInbox by remember { mutableStateOf("") }
     var showUnreadOnly by remember { mutableStateOf(false) }
+    var showNewMessageSheet by remember { mutableStateOf(false) }
+    var newChatSearchQuery by remember { mutableStateOf("") }
+    var hasNotifPermission by remember {
+        mutableStateOf(LyvelNotificationHelper.hasNotificationPermission(context))
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPermission = granted || LyvelNotificationHelper.hasNotificationPermission(context)
+        if (granted) {
+            scope.launch { onSyncFcmToken() }
+            Toast.makeText(context, "Message notifications enabled!", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPermission) {
+            val prefs = context.getSharedPreferences("lyvel_notif_prefs", Context.MODE_PRIVATE)
+            if (!prefs.getBoolean("prompted_messages_notif", false)) {
+                prefs.edit().putBoolean("prompted_messages_notif", true).apply()
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
 
     val totalUnreadThreads = remember(threads) { threads.count { it.unreadCount > 0 } }
     val filteredThreads = remember(threads, searchInbox, showUnreadOnly) {
@@ -180,12 +256,53 @@ private fun MessagesInboxView(
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 IconButton(
-                    onClick = {
-                        threads.firstOrNull()?.let { onSelectThread(it) }
-                    },
+                    onClick = { showNewMessageSheet = true },
                     modifier = Modifier.testTag("new_message_button")
                 ) {
-                    Icon(Icons.Default.Edit, contentDescription = "Open Top Chat")
+                    Icon(Icons.Default.Edit, contentDescription = "New Message")
+                }
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPermission) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            Icons.Default.NotificationsActive,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Turn on notifications to get new DMs instantly",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    ) {
+                        Text("Enable", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
                 }
             }
         }
@@ -378,13 +495,27 @@ private fun MessagesInboxView(
                                 }
 
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = thread.groupName ?: thread.otherUser.fullName,
-                                        fontWeight = if (isUnread) FontWeight.Bold else FontWeight.SemiBold,
-                                        fontSize = 14.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = thread.groupName ?: thread.otherUser.fullName,
+                                            fontWeight = if (isUnread) FontWeight.Bold else FontWeight.SemiBold,
+                                            fontSize = 14.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (thread.isMutedFor(currentUser.id)) {
+                                            Icon(
+                                                imageVector = Icons.Default.NotificationsOff,
+                                                contentDescription = "Muted",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    }
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
                                         text = thread.lastMessage,
@@ -448,6 +579,97 @@ private fun MessagesInboxView(
             }
         }
     }
+
+    if (showNewMessageSheet) {
+        val selectableUsers = remember(creators, currentUser.id, currentUser.blockedUserIds, newChatSearchQuery) {
+            creators
+                .filter { u ->
+                    u.id.isNotBlank() &&
+                        u.id != currentUser.id &&
+                        !currentUser.blockedUserIds.contains(u.id) &&
+                        (newChatSearchQuery.isBlank() ||
+                            u.username.contains(newChatSearchQuery, ignoreCase = true) ||
+                            u.fullName.contains(newChatSearchQuery, ignoreCase = true))
+                }
+        }
+        ModalBottomSheet(
+            onDismissRequest = {
+                showNewMessageSheet = false
+                newChatSearchQuery = ""
+            },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("New Message", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                OutlinedTextField(
+                    value = newChatSearchQuery,
+                    onValueChange = { newChatSearchQuery = it },
+                    placeholder = { Text("Search users...", fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    singleLine = true,
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (selectableUsers.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No users found",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 14.sp
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 380.dp)
+                    ) {
+                        items(selectableUsers, key = { it.id }) { user ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        showNewMessageSheet = false
+                                        newChatSearchQuery = ""
+                                        onStartNewChat(user)
+                                    }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                LyvelAvatar(
+                                    avatarUrl = user.avatarUrl,
+                                    size = 44.dp,
+                                    isVerified = user.isVerified
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(user.fullName, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                    Text("@${user.username}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = "Start Chat",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -464,24 +686,41 @@ private fun ChatRoomView(
     onToggleMessageRead: (String, Boolean) -> Unit,
     onSendMessage: (String, String?) -> Unit,
     onSendMediaMessage: suspend (String, Boolean) -> Result<Unit>,
+    onRetryMessage: (String) -> Unit,
     onReact: (String, String) -> Unit,
     onDelete: (String, Boolean) -> Unit,
+    onToggleMute: () -> Unit,
     onDeleteChat: () -> Unit,
     onBlockUser: (String) -> Unit,
     onUnblockUser: (String) -> Unit,
-    onReport: (String) -> Unit
+    onReportChat: (String) -> Unit,
+    onReportMessage: (DirectMessage, String) -> Unit
 ) {
     val context = LocalContext.current
     val globalAppearance = LocalLyvelAppearance.current
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     var inputText by remember { mutableStateOf("") }
     var selectedMessageForOptions by remember { mutableStateOf<DirectMessage?>(null) }
+    var messageToReport by remember { mutableStateOf<DirectMessage?>(null) }
     var showChatOptions by remember { mutableStateOf(false) }
     var isUploadingMedia by remember { mutableStateOf(false) }
+
+    DisposableEffect(thread.id) {
+        ActiveChatTracker.activeChatId = thread.id
+        onDispose {
+            if (ActiveChatTracker.activeChatId == thread.id) {
+                ActiveChatTracker.activeChatId = null
+            }
+        }
+    }
 
     // Mark messages in this chat as read only once the user opens/views the chat room
     LaunchedEffect(thread.id, messages.size) {
         onMarkChatRead()
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.lastIndex)
+        }
     }
 
     var chatAppearance by remember(thread.id) {
@@ -517,6 +756,7 @@ private fun ChatRoomView(
 
     val isOwnerBroadcastGroup = thread.id == "chat_group"
     val isDeveloper = currentUser.isDeveloper
+    val isOtherBlocked = currentUser.blockedUserIds.contains(thread.otherUser.id)
 
     val selectedBgColor = remember(chatAppearance.bgColorId) {
         chatColorBackgrounds.firstOrNull { it.id == chatAppearance.bgColorId }
@@ -532,20 +772,38 @@ private fun ChatRoomView(
                     ) {
                         LyvelAvatar(avatarUrl = thread.otherUser.avatarUrl, size = 36.dp)
                         Column {
-                            Text(
-                                text = thread.groupName ?: thread.otherUser.username,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = thread.groupName ?: thread.otherUser.username,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                if (thread.isMutedFor(currentUser.id)) {
+                                    Icon(
+                                        imageVector = Icons.Default.NotificationsOff,
+                                        contentDescription = "Muted",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
                             Text(
                                 text = when {
+                                    isOtherBlocked -> "Blocked user"
                                     isOwnerBroadcastGroup && isDeveloper -> "Developer Controls • ${thread.participants.size} members joined"
                                     isOwnerBroadcastGroup -> "Official LYVEL Updates (Read-Only)"
                                     thread.isOnline -> "Active now"
                                     else -> "Offline"
                                 },
                                 fontSize = 11.sp,
-                                color = if (thread.isOnline) LyvelGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = when {
+                                    isOtherBlocked -> MaterialTheme.colorScheme.error
+                                    thread.isOnline -> LyvelGreen
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                             )
                         }
                     }
@@ -565,11 +823,6 @@ private fun ChatRoomView(
                         modifier = Modifier.testTag("chat_customize_bg_button")
                     ) {
                         Icon(Icons.Default.Wallpaper, contentDescription = "Change Chat Background")
-                    }
-                    if (!isOwnerBroadcastGroup) {
-                        IconButton(onClick = { Toast.makeText(context, "Voice call initiated...", Toast.LENGTH_SHORT).show() }) {
-                            Icon(Icons.Default.Phone, contentDescription = "Call")
-                        }
                     }
                     IconButton(onClick = { showChatOptions = true }) {
                         Icon(Icons.Default.MoreVert, contentDescription = "Options")
@@ -601,68 +854,105 @@ private fun ChatRoomView(
                             textAlign = TextAlign.Center
                         )
                     }
-                } else {
+                } else if (isOtherBlocked) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        IconButton(
-                            enabled = !isUploadingMedia,
-                            onClick = {
-                                mediaAttachmentLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                                )
-                            }
-                        ) {
-                            if (isUploadingMedia) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    strokeWidth = 2.dp
-                                )
-                            } else {
-                                Icon(Icons.Outlined.Image, contentDescription = "Attach Photo or Video", tint = MaterialTheme.colorScheme.primary)
-                            }
-                        }
-
-                        OutlinedTextField(
-                            value = inputText,
-                            onValueChange = { inputText = it },
-                            placeholder = { Text(if (isOwnerBroadcastGroup) "Post developer update..." else "Message...", fontSize = 14.sp) },
-                            singleLine = true,
-                            shape = CircleShape,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                unfocusedBorderColor = Color.Transparent
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("chat_input_field")
+                        Text(
+                            text = "You blocked @${thread.otherUser.username}",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold
                         )
-
-                        IconButton(
-                            onClick = {
-                                if (inputText.isNotBlank()) {
-                                    onSendMessage(inputText, null)
-                                    inputText = ""
-                                }
-                            },
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary)
-                                .testTag("chat_send_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Send,
-                                contentDescription = "Send",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
+                        OutlinedButton(onClick = { onUnblockUser(thread.otherUser.id) }) {
+                            Text("Unblock")
+                        }
+                    }
+                } else {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        if (inputText.length >= 1500) {
+                            Text(
+                                text = "${inputText.length}/2000",
+                                fontSize = 11.sp,
+                                color = if (inputText.length >= 1950) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .align(Alignment.End)
+                                    .padding(end = 18.dp, top = 4.dp)
                             )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            IconButton(
+                                enabled = !isUploadingMedia,
+                                onClick = {
+                                    mediaAttachmentLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                    )
+                                }
+                            ) {
+                                if (isUploadingMedia) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(Icons.Outlined.Image, contentDescription = "Attach Photo or Video", tint = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = inputText,
+                                onValueChange = { next ->
+                                    if (next.length <= 2000) {
+                                        inputText = next
+                                    } else {
+                                        inputText = next.take(2000)
+                                        Toast.makeText(context, "Max message length is 2000 characters", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                placeholder = { Text(if (isOwnerBroadcastGroup) "Post developer update..." else "Message...", fontSize = 14.sp) },
+                                maxLines = 4,
+                                shape = RoundedCornerShape(24.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                    unfocusedBorderColor = Color.Transparent
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("chat_input_field")
+                            )
+
+                            IconButton(
+                                onClick = {
+                                    if (inputText.isNotBlank()) {
+                                        onSendMessage(inputText, null)
+                                        inputText = ""
+                                    }
+                                },
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary)
+                                    .testTag("chat_send_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = "Send",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -708,6 +998,7 @@ private fun ChatRoomView(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(horizontal = 16.dp),
@@ -762,12 +1053,14 @@ private fun ChatRoomView(
                     }
 
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("chat_message_row_${msg.id}"),
                         horizontalArrangement = if (isMe) Arrangement.End else Arrangement.Start,
                         verticalAlignment = Alignment.Bottom
                     ) {
-                        if (!isMe && isOwnerBroadcastGroup) {
-                            LyvelAvatar(avatarUrl = currentUser.avatarUrl, size = 26.dp)
+                        if (!isMe) {
+                            LyvelAvatar(avatarUrl = thread.otherUser.avatarUrl, size = 26.dp)
                             Spacer(modifier = Modifier.width(6.dp))
                         }
 
@@ -838,29 +1131,41 @@ private fun ChatRoomView(
                                 }
                             }
 
-                            // Read / Unread / Delivered indicator for sent messages only (zero status label for received messages)
+                            // Send / Delivered / Read / Failed indicator for sent messages
                             if (isMe) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     modifier = Modifier.padding(top = 2.dp, start = 4.dp, end = 4.dp)
                                 ) {
+                                    val isFailed = msg.sendStatus == MessageSendStatus.FAILED
                                     val statusText = when {
-                                        msg.isRead -> "Read ✓✓"
-                                        msg.isDelivered -> "Delivered ✓"
+                                        isFailed -> "Failed • Tap to retry"
+                                        msg.sendStatus == MessageSendStatus.SENDING -> "Sending..."
+                                        msg.sendStatus == MessageSendStatus.READ || msg.isRead -> "Read ✓✓"
+                                        msg.sendStatus == MessageSendStatus.DELIVERED -> "Delivered ✓✓"
+                                        msg.sendStatus == MessageSendStatus.SENT || msg.isDelivered -> "Sent ✓"
                                         else -> "Sending..."
                                     }
                                     val statusColor = when {
-                                        msg.isRead -> LyvelGreen
-                                        msg.isDelivered -> MaterialTheme.colorScheme.onSurfaceVariant
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                        isFailed -> MaterialTheme.colorScheme.error
+                                        msg.sendStatus == MessageSendStatus.READ || msg.isRead -> LyvelGreen
+                                        msg.sendStatus == MessageSendStatus.DELIVERED || msg.sendStatus == MessageSendStatus.SENT || msg.isDelivered ->
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
                                     }
 
                                     Text(
                                         text = statusText,
                                         fontSize = 10.sp,
+                                        fontWeight = if (isFailed) FontWeight.Bold else FontWeight.Normal,
                                         color = statusColor,
-                                        modifier = Modifier.testTag("message_read_status_${msg.id}")
+                                        modifier = Modifier
+                                            .then(
+                                                if (isFailed) Modifier.clickable { onRetryMessage(msg.id) }
+                                                else Modifier
+                                            )
+                                            .testTag("message_read_status_${msg.id}")
                                     )
 
                                     if (msg.reactionEmoji != null) {
@@ -903,7 +1208,7 @@ private fun ChatRoomView(
         }
     }
 
-        // Message Reaction & Read/Unread Actions Sheet
+        // Message Reaction, Retry, Delete & Report Actions Sheet
         selectedMessageForOptions?.let { targetMsg ->
             ModalBottomSheet(
                 onDismissRequest = { selectedMessageForOptions = null }
@@ -940,6 +1245,19 @@ private fun ChatRoomView(
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))
+
+                    if (targetMsg.sendStatus == MessageSendStatus.FAILED) {
+                        Button(
+                            onClick = {
+                                onRetryMessage(targetMsg.id)
+                                selectedMessageForOptions = null
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Retry Sending")
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
 
                     OutlinedButton(
                         onClick = {
@@ -978,13 +1296,68 @@ private fun ChatRoomView(
                             Text("Delete for Everyone")
                         }
                     }
+
+                    if (targetMsg.senderId != currentUser.id && targetMsg.senderId != "user_me") {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        OutlinedButton(
+                            onClick = {
+                                messageToReport = targetMsg
+                                selectedMessageForOptions = null
+                            },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("message_report_button")
+                        ) {
+                            Text("Report Message")
+                        }
+                    }
                 }
             }
         }
 
+        messageToReport?.let { targetMsg ->
+            val reasons = listOf(
+                "Harassment or Bullying",
+                "Spam or Scam",
+                "Inappropriate Content",
+                "Threats or Violence"
+            )
+            AlertDialog(
+                onDismissRequest = { messageToReport = null },
+                title = { Text("Report Message", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Why are you reporting this message?",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        reasons.forEach { reason ->
+                            OutlinedButton(
+                                onClick = {
+                                    onReportMessage(targetMsg, reason)
+                                    messageToReport = null
+                                    Toast.makeText(context, "Message reported to moderators", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(reason)
+                            }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { messageToReport = null }) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
+
         // Chat Background & Theme Customization Sheet
         if (showChatOptions) {
-            val isUserBlocked = currentUser.blockedUserIds.contains(thread.otherUser.id)
             ChatCustomizationSheet(
                 chatId = thread.id,
                 currentSettings = chatAppearance,
@@ -997,11 +1370,13 @@ private fun ChatRoomView(
                         ChatAppearanceStore.save(context, t.id, updated)
                     }
                 },
-                onReportChat = {
-                    onReport("Reported content")
-                    Toast.makeText(context, "Report submitted", Toast.LENGTH_SHORT).show()
+                isMuted = thread.isMutedFor(currentUser.id),
+                onToggleMute = onToggleMute,
+                onReportChat = { reason ->
+                    onReportChat(reason)
+                    Toast.makeText(context, "Report submitted to moderators", Toast.LENGTH_SHORT).show()
                 },
-                isBlocked = isUserBlocked,
+                isBlocked = isOtherBlocked,
                 onBlockUser = {
                     onBlockUser(thread.otherUser.id)
                     Toast.makeText(context, "User blocked", Toast.LENGTH_SHORT).show()

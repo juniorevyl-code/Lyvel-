@@ -37,8 +37,8 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 private const val MEDIA_TAG = "LyvelCloudinaryUpload"
-private const val DEFAULT_CLOUDINARY_CLOUD_NAME = "slja9szp"
-private const val DEFAULT_CLOUDINARY_UPLOAD_PRESET = "Lyvel_post"
+internal const val DEFAULT_CLOUDINARY_CLOUD_NAME = "slja9szp"
+internal const val DEFAULT_CLOUDINARY_UPLOAD_PRESET = "Lyvel_post"
 
 data class CloudinaryMediaResult(
     val secureUrl: String,

@@ -90,6 +90,10 @@ class LyvelSocialRepository(
     private val savedReelIds = mutableSetOf<String>()
     private val locallyReadChatIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val locallyReadMessageIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val lastReadTimestampByChat = java.util.Collections.synchronizedMap(mutableMapOf<String, Long>())
+    private val pendingOutboxByChat = java.util.Collections.synchronizedMap(mutableMapOf<String, MutableList<DirectMessage>>())
+    private val nonRetriableFailedIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val recentMessageTimestamps = java.util.Collections.synchronizedList(mutableListOf<Long>())
 
     private var connectivityJob: Job? = null
     private var postsSyncJob: Job? = null
@@ -99,11 +103,25 @@ class LyvelSocialRepository(
     private var postCommentsJob: Job? = null
     private var chatsSyncJob: Job? = null
     private var chatMessagesJob: Job? = null
+    private var blockedSyncJob: Job? = null
+    private var profilesSyncJob: Job? = null
+    private var reportsSyncJob: Job? = null
     private var joinedLiveSessionId: String? = null
     private var activeLiveObservedId: String? = null
 
+    companion object {
+        const val MAX_MESSAGE_LENGTH = 2000
+        const val RATE_LIMIT_MAX_MESSAGES = 8
+        const val RATE_LIMIT_WINDOW_MS = 10_000L
+    }
+
     private fun isCloudAuthenticated(): Boolean {
         return firestoreDataSource != null && runCatching { Firebase.auth.currentUser != null }.getOrDefault(false)
+    }
+
+    private fun isCurrentUserAdmin(): Boolean {
+        val user = runCatching { Firebase.auth.currentUser }.getOrNull() ?: return false
+        return user.email.equals("juniorevyl@gmail.com", ignoreCase = true) && user.isEmailVerified
     }
 
     fun startConnectivityMonitoring(scope: CoroutineScope = repoScope) {
@@ -123,6 +141,7 @@ class LyvelSocialRepository(
                 }
                 if (online) {
                     firestoreDataSource?.ensureNetworkEnabled()
+                    retryPendingMessages()
                     if (wasOnline == false) {
                         // Internet returned: re-attach listeners and force fresh server sync
                         startRealtimeSync(scope)
@@ -233,26 +252,25 @@ class LyvelSocialRepository(
             applyRemoteLiveSessions(liveResult.getOrDefault(emptyList()))
         }
 
-        val chatsResult = ds.fetchUserChatsFromServer()
+        val chatsResult = ds.fetchSharedUserChatsFromServer()
         if (chatsResult.isSuccess) {
-            applyRemoteChats(chatsResult.getOrDefault(emptyList()))
+            applyRemoteChats(chatsResult.getOrDefault(emptyList()), replaceFromServer = true)
         }
 
         val activeChatId = _state.value.activeChatThread?.id
         if (activeChatId != null) {
-            val msgsResult = ds.fetchChatMessagesFromServer(activeChatId)
+            val msgsResult = ds.fetchSharedChatMessagesFromServer(activeChatId)
             if (msgsResult.isSuccess) {
                 val remoteMsgs = msgsResult.getOrDefault(emptyList()).map { msg ->
                     if (locallyReadChatIds.contains(activeChatId) || locallyReadMessageIds.contains(msg.id)) {
-                        msg.copy(isRead = true)
+                        msg.copy(isRead = true, sendStatus = MessageSendStatus.READ)
                     } else msg
                 }
-                if (remoteMsgs.isNotEmpty()) {
-                    _state.update { current ->
-                        current.copy(
-                            messagesByChatId = current.messagesByChatId + (activeChatId to remoteMsgs)
-                        )
-                    }
+                val merged = mergeChatMessagesWithOutbox(activeChatId, remoteMsgs)
+                _state.update { current ->
+                    current.copy(
+                        messagesByChatId = current.messagesByChatId + (activeChatId to merged)
+                    )
                 }
             }
         }
@@ -318,10 +336,66 @@ class LyvelSocialRepository(
 
         chatsSyncJob?.cancel()
         chatsSyncJob = scope.launch {
-            ds.observeUserChats()
+            ds.observeSharedUserChats()
                 .catch { e -> Log.w("LyvelRepo", "Chats sync error: ${e.message}") }
                 .collect { snapshotResult ->
-                    applyRemoteChats(snapshotResult.items)
+                    applyRemoteChats(snapshotResult.items, replaceFromServer = !snapshotResult.isFromCache)
+                }
+        }
+
+        blockedSyncJob?.cancel()
+        blockedSyncJob = scope.launch {
+            ds.observeBlockedUserIds()
+                .catch { e -> Log.w("LyvelRepo", "Blocked users sync error: ${e.message}") }
+                .collect { blockedIds ->
+                    _state.update { current ->
+                        val updatedUser = current.currentUser.copy(blockedUserIds = blockedIds)
+                        val updatedThreads = current.chatThreads.filterNot { blockedIds.contains(it.otherUser.id) }
+                        val updatedActive = current.activeChatThread?.takeUnless { blockedIds.contains(it.otherUser.id) }
+                        current.copy(
+                            currentUser = updatedUser,
+                            chatThreads = updatedThreads,
+                            activeChatThread = updatedActive
+                        )
+                    }
+                }
+        }
+
+        profilesSyncJob?.cancel()
+        profilesSyncJob = scope.launch {
+            ds.observePublicProfiles()
+                .catch { e -> Log.w("LyvelRepo", "Public profiles sync error: ${e.message}") }
+                .collect { remoteUsers ->
+                    _state.update { current ->
+                        val existingById = current.creators.associateBy { it.id }
+                        val mergedUsers = remoteUsers.map { ru ->
+                            val existing = existingById[ru.id]
+                            if (existing != null) {
+                                ru.copy(
+                                    followersCount = existing.followersCount,
+                                    followingCount = existing.followingCount,
+                                    postsCount = existing.postsCount,
+                                    isFollowing = existing.isFollowing
+                                )
+                            } else ru
+                        }
+                        val remoteIds = mergedUsers.map { it.id }.toSet()
+                        val remaining = current.creators.filterNot { it.id in remoteIds }
+                        current.copy(creators = mergedUsers + remaining)
+                    }
+                }
+        }
+
+        reportsSyncJob?.cancel()
+        reportsSyncJob = scope.launch {
+            ds.observeReports(isAdmin = isCurrentUserAdmin())
+                .catch { e -> Log.w("LyvelRepo", "Reports sync error: ${e.message}") }
+                .collect { remoteReports ->
+                    _state.update { current ->
+                        val remoteIds = remoteReports.map { it.id }.toSet()
+                        val localUnsynced = current.reports.filterNot { it.id in remoteIds }
+                        current.copy(reports = (remoteReports + localUnsynced).sortedByDescending { it.timestamp })
+                    }
                 }
         }
     }
@@ -484,21 +558,41 @@ class LyvelSocialRepository(
         }
     }
 
-    private fun applyRemoteChats(remoteThreads: List<ChatThread>) {
-        if (remoteThreads.isEmpty()) return
+    private fun applyRemoteChats(remoteThreads: List<ChatThread>, replaceFromServer: Boolean = false) {
+        val currentState = _state.value
+        val activeChatId = currentState.activeChatThread?.id
+        val meId = currentState.currentUser.id
+        val blockedIds = currentState.currentUser.blockedUserIds
+
+        val filteredRemote = remoteThreads.filterNot { blockedIds.contains(it.otherUser.id) }
+        if (filteredRemote.isEmpty() && !replaceFromServer) return
+
+        val shouldMarkActiveRead = activeChatId != null &&
+            !currentState.ghostModeEnabled &&
+            filteredRemote.any { it.id == activeChatId && it.unreadCount > 0 }
+
         _state.update { current ->
-            val remoteById = remoteThreads.associateBy { it.id }
-            val merged = current.chatThreads.map { local ->
-                val remote = remoteById[local.id]
-                if (remote != null) {
-                    if (locallyReadChatIds.contains(local.id) || local.unreadCount == 0) {
-                        remote.copy(unreadCount = 0)
-                    } else remote
-                } else local
-            } + remoteThreads.filter { r -> current.chatThreads.none { it.id == r.id } }.map { newRemote ->
-                if (locallyReadChatIds.contains(newRemote.id)) newRemote.copy(unreadCount = 0) else newRemote
+            val resolvedRemote = filteredRemote.map { remote ->
+                val lastReadTs = lastReadTimestampByChat[remote.id] ?: 0L
+                val hasNewIncomingSinceRead = remote.lastSenderId != current.currentUser.id &&
+                    remote.lastTimestamp > lastReadTs &&
+                    remote.unreadCount > 0
+                if (hasNewIncomingSinceRead && remote.id != activeChatId) {
+                    locallyReadChatIds.remove(remote.id)
+                }
+                when {
+                    remote.id == activeChatId && !current.ghostModeEnabled -> remote.copy(unreadCount = 0)
+                    locallyReadChatIds.contains(remote.id) && !hasNewIncomingSinceRead -> remote.copy(unreadCount = 0)
+                    else -> remote
+                }
             }
-            val sorted = merged.sortedByDescending { it.lastTimestamp }
+            val remoteIds = resolvedRemote.map { it.id }.toSet()
+            val localDrafts = current.chatThreads.filter { local ->
+                local.id !in remoteIds &&
+                    !blockedIds.contains(local.otherUser.id) &&
+                    (local.id == "chat_group" || !pendingOutboxByChat[local.id].isNullOrEmpty() || current.activeChatThread?.id == local.id)
+            }
+            val sorted = (resolvedRemote + localDrafts).sortedByDescending { it.lastTimestamp }
             val updatedActive = current.activeChatThread?.let { active ->
                 sorted.firstOrNull { it.id == active.id } ?: active
             }
@@ -507,6 +601,24 @@ class LyvelSocialRepository(
                 activeChatThread = updatedActive
             )
         }
+        if (shouldMarkActiveRead && activeChatId != null) {
+            markChatAsRead(activeChatId)
+        }
+    }
+
+    private fun mergeChatMessagesWithOutbox(
+        chatId: String,
+        remoteMessages: List<DirectMessage>
+    ): List<DirectMessage> {
+        val remoteIds = remoteMessages.map { it.id }.toSet()
+        val remoteClientIds = remoteMessages.map { it.clientId }.toSet()
+        val outbox = synchronized(pendingOutboxByChat) {
+            val list = pendingOutboxByChat[chatId].orEmpty()
+            val remaining = list.filter { it.id !in remoteIds && it.clientId !in remoteClientIds }.toMutableList()
+            pendingOutboxByChat[chatId] = remaining
+            remaining.toList()
+        }
+        return (remoteMessages + outbox).sortedBy { it.timestamp }
     }
 
     private fun observeLiveSessionComments(sessionId: String, scope: CoroutineScope) {
@@ -574,20 +686,32 @@ class LyvelSocialRepository(
         if (!isCloudAuthenticated()) return
         chatMessagesJob?.cancel()
         chatMessagesJob = repoScope.launch {
-            ds.observeChatMessages(chatId)
+            ds.observeSharedChatMessages(chatId)
                 .catch { e -> Log.w("LyvelRepo", "Chat messages sync error: ${e.message}") }
                 .collect { remoteMessages ->
-                    if (remoteMessages.isNotEmpty()) {
-                        _state.update { current ->
-                            val resolved = remoteMessages.map { msg ->
-                                if (locallyReadChatIds.contains(chatId) || locallyReadMessageIds.contains(msg.id)) {
-                                    msg.copy(isRead = true)
-                                } else msg
-                            }
-                            current.copy(
-                                messagesByChatId = current.messagesByChatId + (chatId to resolved)
-                            )
+                    val myUid = _state.value.currentUser.id
+                    val undeliveredIncomingIds = remoteMessages
+                        .filter { it.senderId != myUid && !it.deliveredTo.contains(myUid) }
+                        .map { it.id }
+                    if (undeliveredIncomingIds.isNotEmpty()) {
+                        launch { ds.markSharedMessagesDelivered(chatId, undeliveredIncomingIds) }
+                    }
+                    val unreadIncoming = remoteMessages.any {
+                        it.senderId != myUid && !it.readBy.contains(myUid) && !it.isRead
+                    }
+                    _state.update { current ->
+                        val resolved = remoteMessages.map { msg ->
+                            if (locallyReadMessageIds.contains(msg.id)) {
+                                msg.copy(isRead = true, sendStatus = MessageSendStatus.READ)
+                            } else msg
                         }
+                        val merged = mergeChatMessagesWithOutbox(chatId, resolved)
+                        current.copy(
+                            messagesByChatId = current.messagesByChatId + (chatId to merged)
+                        )
+                    }
+                    if (unreadIncoming && _state.value.activeChatThread?.id == chatId && !_state.value.ghostModeEnabled) {
+                        markChatAsRead(chatId)
                     }
                 }
         }
@@ -1135,10 +1259,24 @@ class LyvelSocialRepository(
         }
     }
 
-    fun reportEntity(entityId: String, entityType: String, preview: String, reason: String) {
+    fun reportEntity(
+        entityId: String,
+        entityType: String,
+        preview: String,
+        reason: String,
+        targetUserId: String? = null,
+        chatId: String? = null
+    ) {
         val me = _state.value.currentUser
+        val reportId = "rep_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val resolvedTargetUid = targetUserId ?: when (entityType) {
+            "USER" -> entityId
+            "CHAT" -> _state.value.chatThreads.firstOrNull { it.id == entityId }?.otherUser?.id
+            "POST" -> _state.value.posts.firstOrNull { it.id == entityId }?.authorId
+            else -> null
+        }
         val newReport = ReportItem(
-            id = "rep_${UUID.randomUUID()}",
+            id = reportId,
             entityId = entityId,
             entityType = entityType,
             entityPreview = preview,
@@ -1146,10 +1284,26 @@ class LyvelSocialRepository(
             reportedByUserName = me.username,
             reason = reason,
             timestamp = System.currentTimeMillis(),
-            status = ReportStatus.PENDING
+            status = ReportStatus.PENDING,
+            targetUserId = resolvedTargetUid,
+            chatId = chatId
         )
         _state.update { current ->
             current.copy(reports = listOf(newReport) + current.reports)
+        }
+        if (isCloudAuthenticated()) {
+            repoScope.launch {
+                firestoreDataSource?.createReport(
+                    reportId = reportId,
+                    entityId = entityId,
+                    entityType = entityType,
+                    entityPreview = preview,
+                    reportedByUserName = me.username,
+                    reason = reason,
+                    targetUserId = resolvedTargetUid,
+                    chatId = chatId
+                )
+            }
         }
     }
 
@@ -1280,13 +1434,23 @@ class LyvelSocialRepository(
         sendMessage(thread.id, "Replied to story: $cleanReply")
     }
 
+    private fun computeDmChatId(otherUserId: String): String {
+        val myId = _state.value.currentUser.id.ifBlank { "user_me" }
+        return firestoreDataSource?.deterministicDmChatId(myId, otherUserId) ?: run {
+            val a = myId.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+            val b = otherUserId.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+            if (a <= b) "dm_${a}_${b}" else "dm_${b}_${a}"
+        }
+    }
+
     private fun getOrCreateChatThreadSilently(user: UserSummary): ChatThread {
+        val targetChatId = computeDmChatId(user.id)
         val existing = _state.value.chatThreads.firstOrNull {
-            !it.isGroup && it.otherUser.id == user.id
+            it.id == targetChatId || (!it.isGroup && it.otherUser.id == user.id)
         }
         if (existing != null) return existing
         val newThread = ChatThread(
-            id = "chat_${user.id}",
+            id = targetChatId,
             otherUser = user,
             isGroup = false,
             lastMessage = "Started a conversation",
@@ -2182,43 +2346,76 @@ class LyvelSocialRepository(
         mediaType: String? = null,
         cloudinaryPublicId: String? = null
     ) {
-        if (text.isBlank() && mediaUrl == null) return
+        val cleanText = text.trim()
+        if (cleanText.isBlank() && mediaUrl == null) return
+        if (cleanText.length > MAX_MESSAGE_LENGTH) {
+            _state.update { it.copy(uploadError = "Message exceeds $MAX_MESSAGE_LENGTH characters.") }
+            return
+        }
         if (mediaUrl != null && (mediaUrl.startsWith("content://") || mediaUrl.startsWith("file://"))) {
             _state.update { it.copy(uploadError = "Temporary media links cannot be sent. Upload to Cloudinary first.") }
             return
         }
         val me = _state.value.currentUser
         val thread = _state.value.chatThreads.firstOrNull { it.id == chatId }
-        if (thread != null && me.blockedUserIds.contains(thread.otherUser.id)) {
+            ?: _state.value.activeChatThread?.takeIf { it.id == chatId }
+        val isRecipientBlocked = (thread != null && me.blockedUserIds.contains(thread.otherUser.id)) ||
+            (chatId.startsWith("dm_") && me.blockedUserIds.any { uid -> uid.isNotBlank() && chatId.contains(uid) })
+        if (isRecipientBlocked) {
             _state.update { it.copy(uploadError = "Cannot send message to blocked user.") }
             return
         }
+
+        val nowMs = System.currentTimeMillis()
+        synchronized(recentMessageTimestamps) {
+            recentMessageTimestamps.removeAll { it < nowMs - RATE_LIMIT_WINDOW_MS }
+            if (recentMessageTimestamps.size >= RATE_LIMIT_MAX_MESSAGES) {
+                _state.update { it.copy(uploadError = "You're sending messages too fast. Please wait a few seconds.") }
+                return
+            }
+            recentMessageTimestamps.add(nowMs)
+        }
+
+        val msgId = "msg_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val useCloud = isCloudAuthenticated() && thread != null && thread.otherUser.id.isNotBlank() && thread.otherUser.id != me.id
         val newMsg = DirectMessage(
-            id = "msg_${UUID.randomUUID()}",
+            id = msgId,
             chatId = chatId,
             senderId = me.id,
             senderName = me.username,
-            text = text,
+            text = cleanText,
             mediaUrl = mediaUrl,
             mediaType = mediaType,
             cloudinaryPublicId = cloudinaryPublicId,
-            timestamp = System.currentTimeMillis(),
+            timestamp = nowMs,
             isRead = false,
-            isDelivered = true
+            isDelivered = !useCloud,
+            sendStatus = if (useCloud) MessageSendStatus.SENDING else MessageSendStatus.SENT,
+            clientId = msgId
         )
+
+        if (useCloud) {
+            synchronized(pendingOutboxByChat) {
+                val list = pendingOutboxByChat.getOrPut(chatId) { mutableListOf() }
+                list.add(newMsg)
+            }
+        }
+
         _state.update { current ->
             val existing = current.messagesByChatId[chatId] ?: emptyList()
-            val updatedMessages = existing + newMsg
+            val updatedMessages = existing.filterNot { it.id == msgId || it.clientId == msgId } + newMsg
             val updatedMap = current.messagesByChatId + (chatId to updatedMessages)
+            val preview = if (cleanText.isNotBlank()) cleanText else if (mediaType == "video") "🎬 Sent a video" else "📷 Shared photo"
             val updatedThreads = current.chatThreads.map { t ->
                 if (t.id == chatId) {
                     t.copy(
-                        lastMessage = if (text.isNotBlank()) text else if (mediaType == "video") "🎬 Sent a video" else "📷 Shared photo",
-                        lastTimestamp = System.currentTimeMillis()
+                        lastMessage = preview,
+                        lastTimestamp = nowMs,
+                        lastSenderId = me.id
                     )
                 } else t
-            }
-            val devNotification = if (chatId == "chat_group" && me.isDeveloper && text.isNotBlank()) {
+            }.sortedByDescending { it.lastTimestamp }
+            val devNotification = if (chatId == "chat_group" && me.isDeveloper && cleanText.isNotBlank()) {
                 NotificationItem(
                     id = "notif_dev_${UUID.randomUUID().toString().take(8)}",
                     type = NotificationType.DEVELOPER_UPDATE,
@@ -2230,8 +2427,8 @@ class LyvelSocialRepository(
                         isVerified = true
                     ),
                     targetChatId = "chat_group",
-                    message = "posted in LYVEL Developer Channel: ${text.take(60)}",
-                    timestamp = System.currentTimeMillis(),
+                    message = "posted in LYVEL Developer Channel: ${cleanText.take(60)}",
+                    timestamp = nowMs,
                     isRead = false
                 )
             } else null
@@ -2239,35 +2436,139 @@ class LyvelSocialRepository(
             current.copy(
                 messagesByChatId = updatedMap,
                 chatThreads = updatedThreads,
+                uploadError = null,
                 notifications = if (devNotification != null) listOf(devNotification) + current.notifications else current.notifications
             )
         }
-        if (isCloudAuthenticated() && thread != null) {
-            repoScope.launch {
-                firestoreDataSource?.ensureChatThreadAndSendMessage(
-                    thread = thread,
-                    senderId = me.id,
-                    senderName = me.username,
-                    text = text,
-                    mediaUrl = mediaUrl,
-                    markRead = false,
-                    mediaType = mediaType,
-                    cloudinaryPublicId = cloudinaryPublicId
+
+        if (useCloud && thread != null) {
+            dispatchMessageToFirestore(thread, newMsg)
+        }
+    }
+
+    private fun dispatchMessageToFirestore(thread: ChatThread, message: DirectMessage) {
+        val ds = firestoreDataSource ?: return
+        val me = _state.value.currentUser
+        repoScope.launch {
+            val isOnline = connectivityObserver?.checkNow() ?: _state.value.connectionStatus.isDeviceOnline
+            if (!isOnline) {
+                markOutboxMessageFailed(thread.id, message.id, retriable = true, errorMsg = "Offline — message queued to retry.")
+                return@launch
+            }
+            val result = ds.ensureSharedChatAndSendMessage(
+                chatId = thread.id,
+                messageId = message.id,
+                clientId = message.clientId,
+                currentUser = me,
+                otherUser = thread.otherUser,
+                text = message.text,
+                mediaUrl = message.mediaUrl,
+                mediaType = message.mediaType,
+                cloudinaryPublicId = message.cloudinaryPublicId,
+                isGroup = thread.isGroup,
+                groupName = thread.groupName
+            )
+            if (result.isSuccess) {
+                synchronized(pendingOutboxByChat) {
+                    pendingOutboxByChat[thread.id]?.removeAll { it.id == message.id }
+                }
+                _state.update { current ->
+                    val list = current.messagesByChatId[thread.id].orEmpty().map { m ->
+                        if (m.id == message.id && m.sendStatus != MessageSendStatus.READ && m.sendStatus != MessageSendStatus.DELIVERED) {
+                            m.copy(sendStatus = MessageSendStatus.SENT, isDelivered = true)
+                        } else m
+                    }
+                    current.copy(messagesByChatId = current.messagesByChatId + (thread.id to list))
+                }
+            } else {
+                val err = result.exceptionOrNull()?.message.orEmpty()
+                val isPermissionDenied = err.contains("PERMISSION_DENIED", ignoreCase = true)
+                markOutboxMessageFailed(
+                    chatId = thread.id,
+                    messageId = message.id,
+                    retriable = !isPermissionDenied,
+                    errorMsg = if (isPermissionDenied) {
+                        "Message blocked or recipient unavailable."
+                    } else {
+                        "Failed to send. Tap message to retry."
+                    }
                 )
             }
         }
     }
 
+    private fun markOutboxMessageFailed(chatId: String, messageId: String, retriable: Boolean, errorMsg: String) {
+        if (!retriable) {
+            nonRetriableFailedIds.add(messageId)
+            synchronized(pendingOutboxByChat) {
+                pendingOutboxByChat[chatId]?.removeAll { it.id == messageId }
+            }
+        } else {
+            synchronized(pendingOutboxByChat) {
+                pendingOutboxByChat[chatId] = pendingOutboxByChat[chatId].orEmpty().map { m ->
+                    if (m.id == messageId) m.copy(sendStatus = MessageSendStatus.FAILED, isDelivered = false) else m
+                }.toMutableList()
+            }
+        }
+        _state.update { current ->
+            val list = current.messagesByChatId[chatId].orEmpty().map { m ->
+                if (m.id == messageId) m.copy(sendStatus = MessageSendStatus.FAILED, isDelivered = false) else m
+            }
+            current.copy(
+                messagesByChatId = current.messagesByChatId + (chatId to list),
+                uploadError = errorMsg
+            )
+        }
+    }
+
+    fun retryMessage(chatId: String, messageId: String) {
+        if (nonRetriableFailedIds.contains(messageId)) return
+        val thread = _state.value.chatThreads.firstOrNull { it.id == chatId }
+            ?: _state.value.activeChatThread?.takeIf { it.id == chatId }
+            ?: return
+        val targetMsg = _state.value.messagesByChatId[chatId]?.firstOrNull { it.id == messageId } ?: return
+        val updated = targetMsg.copy(sendStatus = MessageSendStatus.SENDING)
+        synchronized(pendingOutboxByChat) {
+            val list = pendingOutboxByChat.getOrPut(chatId) { mutableListOf() }
+            list.removeAll { it.id == messageId }
+            list.add(updated)
+        }
+        _state.update { current ->
+            val list = current.messagesByChatId[chatId].orEmpty().map { m ->
+                if (m.id == messageId) updated else m
+            }
+            current.copy(messagesByChatId = current.messagesByChatId + (chatId to list), uploadError = null)
+        }
+        if (isCloudAuthenticated()) {
+            dispatchMessageToFirestore(thread, updated)
+        }
+    }
+
+    fun retryPendingMessages() {
+        if (!isCloudAuthenticated()) return
+        val snapshot = synchronized(pendingOutboxByChat) {
+            pendingOutboxByChat.mapValues { (_, list) -> list.filter { it.id !in nonRetriableFailedIds } }
+        }
+        snapshot.forEach { (chatId, messages) ->
+            val thread = _state.value.chatThreads.firstOrNull { it.id == chatId }
+                ?: _state.value.activeChatThread?.takeIf { it.id == chatId }
+                ?: return@forEach
+            messages.filter { it.sendStatus == MessageSendStatus.FAILED || it.sendStatus == MessageSendStatus.SENDING }
+                .forEach { msg -> retryMessage(chatId, msg.id) }
+        }
+    }
+
     fun getOrCreateChatWithUser(user: UserSummary): ChatThread {
+        val targetChatId = computeDmChatId(user.id)
         val existing = _state.value.chatThreads.firstOrNull {
-            !it.isGroup && it.otherUser.id == user.id
+            it.id == targetChatId || (!it.isGroup && it.otherUser.id == user.id)
         }
         if (existing != null) {
-            _state.update { it.copy(activeChatThread = existing) }
+            setActiveChatThread(existing)
             return existing
         }
         val newThread = ChatThread(
-            id = "chat_${user.id}",
+            id = targetChatId,
             otherUser = user,
             isGroup = false,
             lastMessage = "Started a conversation",
@@ -2276,12 +2577,40 @@ class LyvelSocialRepository(
             isOnline = true
         )
         _state.update { current ->
-            current.copy(
-                chatThreads = listOf(newThread) + current.chatThreads,
-                activeChatThread = newThread
-            )
+            current.copy(chatThreads = listOf(newThread) + current.chatThreads)
         }
+        setActiveChatThread(newThread)
         return newThread
+    }
+
+    fun openChatFromNotification(chatId: String, senderId: String?, senderName: String?) {
+        if (chatId.isBlank()) return
+        val existing = _state.value.chatThreads.firstOrNull { it.id == chatId }
+        val targetThread = existing ?: run {
+            val resolvedUser = senderId?.let { sid ->
+                _state.value.creators.firstOrNull { it.id == sid }?.toSummary()
+            } ?: UserSummary(
+                id = senderId ?: chatId,
+                username = senderName?.ifBlank { "user" } ?: "user",
+                fullName = senderName?.ifBlank { "LYVEL User" } ?: "LYVEL User",
+                avatarUrl = ""
+            )
+            val created = ChatThread(
+                id = chatId,
+                otherUser = resolvedUser,
+                isGroup = false,
+                lastMessage = "",
+                lastTimestamp = System.currentTimeMillis(),
+                unreadCount = 0,
+                isOnline = true
+            )
+            _state.update { current ->
+                current.copy(chatThreads = listOf(created) + current.chatThreads.filterNot { it.id == chatId })
+            }
+            created
+        }
+        setActiveChatThread(targetThread)
+        markChatAsRead(targetThread.id)
     }
 
     fun markChatAsRead(chatId: String) {
@@ -2301,15 +2630,22 @@ class LyvelSocialRepository(
             }
             return
         }
+        val meId = _state.value.currentUser.id
+        val threadTs = _state.value.chatThreads.firstOrNull { it.id == chatId }?.lastTimestamp ?: System.currentTimeMillis()
         locallyReadChatIds.add(chatId)
+        lastReadTimestampByChat[chatId] = threadTs
         val updates = mutableMapOf<String, Boolean>()
         _state.update { current ->
             val existing = current.messagesByChatId[chatId] ?: emptyList()
-            existing.forEach { locallyReadMessageIds.add(it.id) }
             val updatedMessages = existing.map { msg ->
-                if (!msg.isRead) {
+                if (msg.senderId != meId && msg.senderId != "user_me" && (!msg.readBy.contains(meId) || !msg.isRead)) {
+                    locallyReadMessageIds.add(msg.id)
                     updates[msg.id] = true
-                    msg.copy(isRead = true)
+                    msg.copy(
+                        isRead = true,
+                        readBy = (msg.readBy + meId).distinct(),
+                        sendStatus = MessageSendStatus.READ
+                    )
                 } else msg
             }
             val updatedThreads = current.chatThreads.map { t ->
@@ -2324,9 +2660,10 @@ class LyvelSocialRepository(
                 activeChatThread = updatedActive
             )
         }
-        if (isCloudAuthenticated() && updates.isNotEmpty()) {
+        val hasUnreadBadge = _state.value.chatThreads.firstOrNull { it.id == chatId }?.unreadCount ?: 0 > 0
+        if (isCloudAuthenticated() && (updates.isNotEmpty() || hasUnreadBadge || threadTs > 0L)) {
             repoScope.launch {
-                firestoreDataSource?.updateChatReadState(
+                firestoreDataSource?.updateSharedChatReadState(
                     chatId = chatId,
                     unreadCount = 0L,
                     messageReadUpdates = updates
@@ -2337,19 +2674,22 @@ class LyvelSocialRepository(
 
     fun markChatAsUnread(chatId: String) {
         locallyReadChatIds.remove(chatId)
+        lastReadTimestampByChat.remove(chatId)
+        val meId = _state.value.currentUser.id
         val updates = mutableMapOf<String, Boolean>()
         var newUnreadCount = 1
         _state.update { current ->
             val existing = current.messagesByChatId[chatId] ?: emptyList()
-            val targetIdx = existing.indexOfLast { it.senderId != current.currentUser.id && it.senderId != "user_me" }
+            val targetIdx = existing.indexOfLast { it.senderId != meId && it.senderId != "user_me" }
                 .takeIf { it >= 0 } ?: existing.lastIndex
             val updatedMessages = existing.mapIndexed { idx, msg ->
                 if (idx == targetIdx && msg.isRead) {
+                    locallyReadMessageIds.remove(msg.id)
                     updates[msg.id] = false
-                    msg.copy(isRead = false)
+                    msg.copy(isRead = false, readBy = msg.readBy - meId, sendStatus = MessageSendStatus.DELIVERED)
                 } else msg
             }
-            val unreadIncoming = updatedMessages.count { !it.isRead }
+            val unreadIncoming = updatedMessages.count { !it.isRead && it.senderId != meId }
             newUnreadCount = maxOf(1, unreadIncoming)
             val updatedThreads = current.chatThreads.map { t ->
                 if (t.id == chatId) t.copy(unreadCount = newUnreadCount) else t
@@ -2365,7 +2705,7 @@ class LyvelSocialRepository(
         }
         if (isCloudAuthenticated()) {
             repoScope.launch {
-                firestoreDataSource?.updateChatReadState(
+                firestoreDataSource?.updateSharedChatReadState(
                     chatId = chatId,
                     unreadCount = newUnreadCount.toLong(),
                     messageReadUpdates = updates
@@ -2375,13 +2715,21 @@ class LyvelSocialRepository(
     }
 
     fun markMessageRead(chatId: String, messageId: String, isRead: Boolean) {
+        val meId = _state.value.currentUser.id
         var resultingUnread = 0
+        if (isRead) locallyReadMessageIds.add(messageId) else locallyReadMessageIds.remove(messageId)
         _state.update { current ->
             val existing = current.messagesByChatId[chatId] ?: return@update current
             val updatedMessages = existing.map { msg ->
-                if (msg.id == messageId) msg.copy(isRead = isRead) else msg
+                if (msg.id == messageId) {
+                    msg.copy(
+                        isRead = isRead,
+                        readBy = if (isRead) (msg.readBy + meId).distinct() else (msg.readBy - meId),
+                        sendStatus = if (isRead) MessageSendStatus.READ else MessageSendStatus.DELIVERED
+                    )
+                } else msg
             }
-            resultingUnread = updatedMessages.count { !it.isRead && it.senderId != current.currentUser.id && it.senderId != "user_me" }
+            resultingUnread = updatedMessages.count { !it.isRead && it.senderId != meId && it.senderId != "user_me" }
             val updatedThreads = current.chatThreads.map { t ->
                 if (t.id == chatId) t.copy(unreadCount = resultingUnread) else t
             }
@@ -2392,7 +2740,7 @@ class LyvelSocialRepository(
         }
         if (isCloudAuthenticated()) {
             repoScope.launch {
-                firestoreDataSource?.updateChatReadState(
+                firestoreDataSource?.updateSharedChatReadState(
                     chatId = chatId,
                     unreadCount = resultingUnread.toLong(),
                     messageReadUpdates = mapOf(messageId to isRead)
@@ -2411,16 +2759,24 @@ class LyvelSocialRepository(
             }
             return
         }
-        _state.value.chatThreads.forEach { locallyReadChatIds.add(it.id) }
-        _state.value.messagesByChatId.values.flatten().forEach { locallyReadMessageIds.add(it.id) }
+        val meId = _state.value.currentUser.id
+        _state.value.chatThreads.forEach {
+            locallyReadChatIds.add(it.id)
+            lastReadTimestampByChat[it.id] = it.lastTimestamp
+        }
         val updatesByChat = mutableMapOf<String, Map<String, Boolean>>()
         _state.update { current ->
             val updatedMap = current.messagesByChatId.mapValues { (chatId, messages) ->
                 val chatUpdates = mutableMapOf<String, Boolean>()
                 val readList = messages.map { msg ->
-                    if (!msg.isRead) {
+                    if (msg.senderId != meId && msg.senderId != "user_me" && !msg.isRead) {
+                        locallyReadMessageIds.add(msg.id)
                         chatUpdates[msg.id] = true
-                        msg.copy(isRead = true)
+                        msg.copy(
+                            isRead = true,
+                            readBy = (msg.readBy + meId).distinct(),
+                            sendStatus = MessageSendStatus.READ
+                        )
                     } else msg
                 }
                 if (chatUpdates.isNotEmpty()) {
@@ -2439,7 +2795,7 @@ class LyvelSocialRepository(
         if (isCloudAuthenticated()) {
             repoScope.launch {
                 _state.value.chatThreads.forEach { thread ->
-                    firestoreDataSource?.updateChatReadState(
+                    firestoreDataSource?.updateSharedChatReadState(
                         chatId = thread.id,
                         unreadCount = 0L,
                         messageReadUpdates = updatesByChat[thread.id] ?: emptyMap()
@@ -2449,26 +2805,68 @@ class LyvelSocialRepository(
         }
     }
 
+    fun toggleMuteChat(chatId: String) {
+        val meId = _state.value.currentUser.id
+        var nowMuted = false
+        _state.update { current ->
+            val updatedThreads = current.chatThreads.map { t ->
+                if (t.id == chatId) {
+                    val wasMuted = t.mutedBy.contains(meId)
+                    nowMuted = !wasMuted
+                    t.copy(mutedBy = if (nowMuted) (t.mutedBy + meId).distinct() else (t.mutedBy - meId))
+                } else t
+            }
+            val updatedActive = current.activeChatThread?.let { active ->
+                if (active.id == chatId) updatedThreads.firstOrNull { it.id == chatId } else active
+            }
+            current.copy(chatThreads = updatedThreads, activeChatThread = updatedActive)
+        }
+        if (isCloudAuthenticated()) {
+            repoScope.launch {
+                firestoreDataSource?.toggleSharedChatMute(chatId, nowMuted)
+            }
+        }
+    }
+
     fun reactToMessage(chatId: String, messageId: String, emoji: String) {
+        var resolvedEmoji: String? = null
         _state.update { current ->
             val existing = current.messagesByChatId[chatId] ?: return@update current
             val updated = existing.map { msg ->
                 if (msg.id == messageId) {
                     val newEmoji = if (msg.reactionEmoji == emoji) null else emoji
+                    resolvedEmoji = newEmoji
                     msg.copy(reactionEmoji = newEmoji)
                 } else msg
             }
             current.copy(messagesByChatId = current.messagesByChatId + (chatId to updated))
         }
+        if (isCloudAuthenticated()) {
+            repoScope.launch {
+                firestoreDataSource?.reactToSharedMessage(chatId, messageId, resolvedEmoji)
+            }
+        }
     }
 
     fun deleteMessage(chatId: String, messageId: String, forEveryone: Boolean = false) {
+        val meId = _state.value.currentUser.id
+        val targetMsg = _state.value.messagesByChatId[chatId]?.firstOrNull { it.id == messageId }
+        val canDeleteForEveryone = forEveryone && (targetMsg == null || targetMsg.senderId == meId || targetMsg.senderId == "user_me" || _state.value.currentUser.isDeveloper)
+        synchronized(pendingOutboxByChat) {
+            pendingOutboxByChat[chatId]?.removeAll { it.id == messageId }
+        }
         _state.update { current ->
             val existing = current.messagesByChatId[chatId] ?: return@update current
-            val updated = if (forEveryone) {
+            val updated = if (canDeleteForEveryone) {
                 existing.map { msg ->
                     if (msg.id == messageId) {
-                        msg.copy(text = "This message was deleted", mediaUrl = null)
+                        msg.copy(
+                            text = "This message was deleted",
+                            mediaUrl = null,
+                            mediaType = null,
+                            cloudinaryPublicId = null,
+                            deletedForEveryone = true
+                        )
                     } else msg
                 }
             } else {
@@ -2476,9 +2874,21 @@ class LyvelSocialRepository(
             }
             current.copy(messagesByChatId = current.messagesByChatId + (chatId to updated))
         }
+        if (isCloudAuthenticated()) {
+            repoScope.launch {
+                if (canDeleteForEveryone) {
+                    firestoreDataSource?.deleteSharedMessageForEveryone(chatId, messageId)
+                } else {
+                    firestoreDataSource?.deleteSharedMessageForMe(chatId, messageId)
+                }
+            }
+        }
     }
 
     fun deleteChatThread(chatId: String) {
+        synchronized(pendingOutboxByChat) {
+            pendingOutboxByChat.remove(chatId)
+        }
         _state.update { current ->
             val updatedThreads = current.chatThreads.filterNot { it.id == chatId }
             val updatedMessages = current.messagesByChatId - chatId
@@ -2488,6 +2898,11 @@ class LyvelSocialRepository(
                 messagesByChatId = updatedMessages,
                 activeChatThread = updatedActive
             )
+        }
+        if (isCloudAuthenticated()) {
+            repoScope.launch {
+                firestoreDataSource?.hideSharedChatThread(chatId)
+            }
         }
     }
 
@@ -2503,6 +2918,11 @@ class LyvelSocialRepository(
                 activeChatThread = updatedActive
             )
         }
+        if (isCloudAuthenticated()) {
+            repoScope.launch {
+                firestoreDataSource?.blockUser(userId)
+            }
+        }
     }
 
     fun unblockUser(userId: String) {
@@ -2510,6 +2930,19 @@ class LyvelSocialRepository(
             val blocked = current.currentUser.blockedUserIds - userId
             val updatedUser = current.currentUser.copy(blockedUserIds = blocked)
             current.copy(currentUser = updatedUser)
+        }
+        if (isCloudAuthenticated()) {
+            repoScope.launch {
+                firestoreDataSource?.unblockUser(userId)
+            }
+        }
+    }
+
+    fun updateNotificationsEnabled(enabled: Boolean) {
+        if (isCloudAuthenticated()) {
+            repoScope.launch {
+                firestoreDataSource?.updateNotificationsEnabled(enabled)
+            }
         }
     }
 
@@ -2673,6 +3106,7 @@ class LyvelSocialRepository(
                     website = website,
                     avatarUrl = avatarUrl
                 )
+                firestoreDataSource?.upsertPublicProfile(_state.value.currentUser)
             }
         }
     }
@@ -2714,17 +3148,47 @@ class LyvelSocialRepository(
                 )
             )
         }
+        val uid = userId.ifBlank { _state.value.currentUser.id }
+        if (isCloudAuthenticated() && uid.isNotBlank()) {
+            repoScope.launch {
+                val remoteUser = firestoreDataSource?.fetchUserProfileFromServer(uid)?.getOrNull()
+                if (remoteUser != null) {
+                    _state.update { current ->
+                        current.copy(
+                            currentUser = current.currentUser.copy(
+                                username = remoteUser.username.ifBlank { current.currentUser.username },
+                                fullName = remoteUser.fullName.ifBlank { current.currentUser.fullName },
+                                avatarUrl = remoteUser.avatarUrl.ifBlank { current.currentUser.avatarUrl },
+                                bio = remoteUser.bio.ifBlank { current.currentUser.bio },
+                                website = remoteUser.website.ifBlank { current.currentUser.website },
+                                isVerified = remoteUser.isVerified
+                            )
+                        )
+                    }
+                }
+                firestoreDataSource?.upsertPublicProfile(_state.value.currentUser)
+            }
+        }
     }
 
     // --- Admin Dashboard Operations ---
 
     fun resolveReport(reportId: String) {
+        val targetReport = _state.value.reports.firstOrNull { it.id == reportId }
         _state.update { current ->
             current.copy(
                 reports = current.reports.map {
                     if (it.id == reportId) it.copy(status = ReportStatus.RESOLVED) else it
                 }
             )
+        }
+        if (targetReport?.entityType == "POST") {
+            deletePost(targetReport.entityId)
+        }
+        if (isCloudAuthenticated()) {
+            repoScope.launch {
+                firestoreDataSource?.updateReportStatus(reportId, ReportStatus.RESOLVED)
+            }
         }
     }
 
@@ -2736,20 +3200,35 @@ class LyvelSocialRepository(
                 }
             )
         }
+        if (isCloudAuthenticated()) {
+            repoScope.launch {
+                firestoreDataSource?.updateReportStatus(reportId, ReportStatus.DISMISSED)
+            }
+        }
     }
 
     fun suspendUser(userId: String) {
+        val affectedReports = _state.value.reports.filter {
+            it.status == ReportStatus.PENDING && (it.targetUserId == userId || it.reportedByUserId == userId || it.entityId == userId)
+        }
         _state.update { current ->
             current.copy(
                 creators = current.creators.filterNot { it.id == userId },
                 posts = current.posts.filterNot { it.authorId == userId },
                 reels = current.reels.filterNot { it.creatorId == userId },
                 reports = current.reports.map {
-                    if (it.reportedByUserId == userId || it.entityId == userId) {
+                    if (it.targetUserId == userId || it.reportedByUserId == userId || it.entityId == userId) {
                         it.copy(status = ReportStatus.RESOLVED)
                     } else it
                 }
             )
+        }
+        if (isCloudAuthenticated()) {
+            repoScope.launch {
+                affectedReports.forEach { rep ->
+                    firestoreDataSource?.updateReportStatus(rep.id, ReportStatus.RESOLVED)
+                }
+            }
         }
     }
 

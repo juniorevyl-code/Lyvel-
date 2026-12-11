@@ -21,7 +21,10 @@ import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Forest
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Report
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -193,7 +196,9 @@ fun ChatCustomizationSheet(
     currentSettings: ChatAppearanceState,
     onUpdateSettings: (ChatAppearanceState) -> Unit,
     onApplyToAllChats: ((ChatAppearanceState) -> Unit)? = null,
-    onReportChat: (() -> Unit)? = null,
+    isMuted: Boolean = false,
+    onToggleMute: (() -> Unit)? = null,
+    onReportChat: ((String) -> Unit)? = null,
     isBlocked: Boolean = false,
     onBlockUser: (() -> Unit)? = null,
     onUnblockUser: (() -> Unit)? = null,
@@ -201,6 +206,7 @@ fun ChatCustomizationSheet(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    var showReportReasonDialog by remember { mutableStateOf(false) }
 
     val customPhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -490,6 +496,27 @@ fun ChatCustomizationSheet(
                 }
             }
 
+            if (onToggleMute != null) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                ListItem(
+                    headlineContent = {
+                        Text(if (isMuted) "Unmute Notifications" else "Mute Notifications")
+                    },
+                    leadingContent = {
+                        Icon(
+                            imageVector = if (isMuted) Icons.Default.NotificationsActive else Icons.Default.NotificationsOff,
+                            contentDescription = null
+                        )
+                    },
+                    modifier = Modifier
+                        .clickable {
+                            onToggleMute()
+                            onDismiss()
+                        }
+                        .testTag("chat_mute_toggle_item")
+                )
+            }
+
             if (onBlockUser != null && onUnblockUser != null && onDeleteChat != null) {
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                 if (isBlocked) {
@@ -518,18 +545,58 @@ fun ChatCustomizationSheet(
                 )
             }
 
-
-
             if (onReportChat != null) {
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                 ListItem(
-                    headlineContent = { Text("Report Chat / Channel", color = MaterialTheme.colorScheme.error) },
-                    modifier = Modifier.clickable {
-                        onReportChat()
-                        onDismiss()
-                    }
+                    headlineContent = { Text("Report User / Conversation", color = MaterialTheme.colorScheme.error) },
+                    leadingContent = {
+                        Icon(Icons.Default.Report, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                    },
+                    modifier = Modifier
+                        .clickable { showReportReasonDialog = true }
+                        .testTag("chat_report_item")
                 )
             }
         }
+    }
+
+    if (showReportReasonDialog && onReportChat != null) {
+        val reasons = listOf(
+            "Harassment or Bullying",
+            "Spam or Scam",
+            "Inappropriate Content",
+            "Impersonation or Fake Account"
+        )
+        AlertDialog(
+            onDismissRequest = { showReportReasonDialog = false },
+            title = { Text("Report Conversation", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Select a reason for reporting this conversation to LYVEL Moderation:",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    reasons.forEach { reason ->
+                        OutlinedButton(
+                            onClick = {
+                                showReportReasonDialog = false
+                                onReportChat(reason)
+                                onDismiss()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(reason)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showReportReasonDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
