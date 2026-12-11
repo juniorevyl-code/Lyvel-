@@ -20,21 +20,30 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
-import com.google.firebase.storage.StorageMetadata
-import com.google.firebase.storage.storage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-private const val MEDIA_TAG = "LyvelMediaUpload"
+private const val MEDIA_TAG = "LyvelCloudinaryUpload"
+private const val CLOUDINARY_CLOUD_NAME = "lyvel"
+private const val CLOUDINARY_UPLOAD_PRESET = "ml_default"
+
+data class CloudinaryMediaResult(
+    val secureUrl: String,
+    val publicId: String
+)
 
 sealed class UploadProgressState {
     object Idle : UploadProgressState()
@@ -44,6 +53,11 @@ sealed class UploadProgressState {
 }
 
 object MediaUploadHelper {
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .build()
 
     fun isVideoUri(context: Context, uriString: String): Boolean {
         if (uriString.isBlank()) return false
@@ -211,51 +225,79 @@ object MediaUploadHelper {
         outFile
     }
 
-    suspend fun uploadVideoToFirebaseStorage(
-        context: Context,
-        localVideoFile: File,
-        postId: String,
-        onProgress: (Float) -> Unit
-    ): String {
-        val uid = Firebase.auth.currentUser?.uid
-            ?: throw IllegalStateException("Please sign in with Google before uploading videos.")
-        val storageRef = Firebase.storage.reference.child("posts/$uid/$postId.mp4")
-        val metadata = StorageMetadata.Builder()
-            .setContentType("video/mp4")
-            .build()
-
-        val uploadTask = storageRef.putFile(Uri.fromFile(localVideoFile), metadata)
-        uploadTask.addOnProgressListener { snapshot ->
-            if (snapshot.totalByteCount > 0) {
-                val pct = snapshot.bytesTransferred.toFloat() / snapshot.totalByteCount.toFloat()
-                onProgress(pct.coerceIn(0f, 1f))
-            }
-        }
-        uploadTask.await()
-        return storageRef.downloadUrl.await().toString()
-    }
-
-    suspend fun uploadImageToFirebaseStorage(
+    suspend fun uploadImageToCloudinary(
         context: Context,
         localImageFile: File,
-        postId: String,
         onProgress: (Float) -> Unit
-    ): String {
-        val uid = Firebase.auth.currentUser?.uid
-            ?: throw IllegalStateException("Please sign in with Google before uploading photos.")
-        val storageRef = Firebase.storage.reference.child("posts/$uid/$postId.jpg")
-        val metadata = StorageMetadata.Builder()
-            .setContentType("image/jpeg")
+    ): CloudinaryMediaResult = withContext(Dispatchers.IO) {
+        onProgress(0.1f)
+        val url = "https://api.cloudinary.com/v1_1/$CLOUDINARY_CLOUD_NAME/image/upload"
+        val requestBody = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("upload_preset", CLOUDINARY_UPLOAD_PRESET)
+            .addFormDataPart("folder", "lyvel_posts")
+            .addFormDataPart(
+                "file",
+                localImageFile.name,
+                localImageFile.asRequestBody("image/jpeg".toMediaTypeOrNull())
+            )
             .build()
 
-        val uploadTask = storageRef.putFile(Uri.fromFile(localImageFile), metadata)
-        uploadTask.addOnProgressListener { snapshot ->
-            if (snapshot.totalByteCount > 0) {
-                val pct = snapshot.bytesTransferred.toFloat() / snapshot.totalByteCount.toFloat()
-                onProgress(pct.coerceIn(0f, 1f))
+        onProgress(0.4f)
+        val request = Request.Builder()
+            .url(url)
+            .post(requestBody)
+            .build()
+
+        onProgress(0.7f)
+        httpClient.newCall(request).execute().use { response ->
+            val bodyString = response.body?.string() ?: throw IllegalStateException("Empty response from Cloudinary image upload.")
+            if (!response.isSuccessful) {
+                throw IllegalStateException("Cloudinary image upload failed (${response.code}): $bodyString")
             }
+            val json = JSONObject(bodyString)
+            val secureUrl = json.getString("secure_url")
+            val publicId = json.optString("public_id", "")
+            onProgress(1f)
+            CloudinaryMediaResult(secureUrl, publicId)
         }
-        uploadTask.await()
-        return storageRef.downloadUrl.await().toString()
+    }
+
+    suspend fun uploadVideoToCloudinary(
+        context: Context,
+        localVideoFile: File,
+        onProgress: (Float) -> Unit
+    ): CloudinaryMediaResult = withContext(Dispatchers.IO) {
+        onProgress(0.1f)
+        val url = "https://api.cloudinary.com/v1_1/$CLOUDINARY_CLOUD_NAME/video/upload"
+        val requestBody = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("upload_preset", CLOUDINARY_UPLOAD_PRESET)
+            .addFormDataPart("folder", "lyvel_videos")
+            .addFormDataPart(
+                "file",
+                localVideoFile.name,
+                localVideoFile.asRequestBody("video/mp4".toMediaTypeOrNull())
+            )
+            .build()
+
+        onProgress(0.4f)
+        val request = Request.Builder()
+            .url(url)
+            .post(requestBody)
+            .build()
+
+        onProgress(0.7f)
+        httpClient.newCall(request).execute().use { response ->
+            val bodyString = response.body?.string() ?: throw IllegalStateException("Empty response from Cloudinary video upload.")
+            if (!response.isSuccessful) {
+                throw IllegalStateException("Cloudinary video upload failed (${response.code}): $bodyString")
+            }
+            val json = JSONObject(bodyString)
+            val secureUrl = json.getString("secure_url")
+            val publicId = json.optString("public_id", "")
+            onProgress(1f)
+            CloudinaryMediaResult(secureUrl, publicId)
+        }
     }
 }

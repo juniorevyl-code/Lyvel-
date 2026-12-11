@@ -124,42 +124,25 @@ class LyvelSocialRepositoryTest {
     }
 
     @Test
-    fun auth_blocksUnverifiedEmailAndPhone_untilCodeVerified() {
+    fun auth_validationAndErrorHandling_workCorrectly() = kotlinx.coroutines.runBlocking {
         val authRepo = AuthRepository(null)
-        val signUpRes = authRepo.signUp(
-            fullName = "Alex Rivera",
-            username = "alex_r",
-            email = "alex@example.com",
-            phone = "+15551234567",
-            pass = "secret123"
-        )
-        assertTrue(signUpRes.isSuccess)
-        assertTrue(signUpRes.getOrNull() is AuthScreenState.VerifyPhone)
-        assertFalse(authRepo.isEmailVerified)
-        assertFalse(authRepo.isPhoneVerified)
+        
+        // Blank fields should fail with clear message
+        val blankOutcome = authRepo.signUp("", "alex", "alex@example.com", "pass123", "pass123")
+        assertTrue(blankOutcome is LoginOutcome.Error)
+        assertEquals("Please enter your full name.", (blankOutcome as LoginOutcome.Error).message)
 
-        val blockedPhone = authRepo.login("+15551234567", "secret123")
-        assertTrue(blockedPhone is LoginOutcome.PhoneNotVerified)
+        // Invalid username format
+        val invalidUserOutcome = authRepo.signUp("Alex", "al", "alex@example.com", "pass123", "pass123")
+        assertTrue(invalidUserOutcome is LoginOutcome.Error)
 
-        val blockedEmail = authRepo.login("alex@example.com", "secret123")
-        assertTrue(blockedEmail is LoginOutcome.EmailNotVerified)
+        // Password mismatch
+        val mismatchOutcome = authRepo.signUp("Alex", "alex_dev", "alex@example.com", "pass123", "different")
+        assertTrue(mismatchOutcome is LoginOutcome.Error)
+        assertEquals("Passwords do not match. Please re-enter confirm password.", (mismatchOutcome as LoginOutcome.Error).message)
 
-        val otpCode = authRepo.currentVerificationCode
-        val phoneVerifyRes = authRepo.verifyCode(otpCode, isEmail = false)
-        assertTrue(phoneVerifyRes.isSuccess)
-        assertTrue(authRepo.isPhoneVerified)
-        assertTrue(phoneVerifyRes.getOrNull() is AuthScreenState.VerifyEmail)
-
-        val stillBlockedEmail = authRepo.login("alex@example.com", "secret123")
-        assertTrue(stillBlockedEmail is LoginOutcome.EmailNotVerified)
-
-        val emailCode = authRepo.currentVerificationCode
-        val emailVerifyRes = authRepo.verifyCode(emailCode, isEmail = true)
-        assertTrue(emailVerifyRes.isSuccess)
-        assertTrue(authRepo.isEmailVerified)
-        assertTrue(emailVerifyRes.getOrNull() is AuthScreenState.ProfileSetup)
-
-        val allowedLogin = authRepo.login("alex@example.com", "secret123")
-        assertTrue(allowedLogin is LoginOutcome.Success)
+        // Empty login credentials
+        val emptyLogin = authRepo.login("", "")
+        assertTrue(emptyLogin is LoginOutcome.Error)
     }
 }

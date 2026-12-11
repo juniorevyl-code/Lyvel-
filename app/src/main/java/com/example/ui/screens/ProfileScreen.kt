@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import android.widget.Toast
+import com.example.media.MediaUploadHelper
+import kotlinx.coroutines.launch
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -639,12 +641,26 @@ private fun EditProfileSheet(
     var website by remember { mutableStateOf(user.website) }
     var avatarUrl by remember { mutableStateOf(user.avatarUrl) }
 
+    val coroutineScope = rememberCoroutineScope()
+    var isUploadingAvatar by remember { mutableStateOf(false) }
+
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            avatarUrl = uri.toString()
-            Toast.makeText(context, "New profile picture selected from phone!", Toast.LENGTH_SHORT).show()
+            coroutineScope.launch {
+                isUploadingAvatar = true
+                try {
+                    val compressed = MediaUploadHelper.compressImageToJpeg(context, uri)
+                    val result = MediaUploadHelper.uploadImageToCloudinary(context, compressed) { _ -> }
+                    avatarUrl = result.secureUrl
+                    Toast.makeText(context, "Profile picture uploaded to Cloudinary!", Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    Toast.makeText(context, "Upload failed: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+                } finally {
+                    isUploadingAvatar = false
+                }
+            }
         }
     }
 

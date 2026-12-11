@@ -56,6 +56,18 @@ class Step5StoriesGhostLiveTest {
     @Test
     fun `ghost mode hides story view receipts and resumes tracking when turned off`() {
         val repo = LyvelSocialRepository()
+        val now = System.currentTimeMillis()
+        val testStory = Story(
+            id = "test_story_other",
+            authorId = "user_other",
+            authorName = "elena_vogue",
+            authorAvatar = "",
+            mediaUrl = "https://example.com/test.jpg",
+            timestamp = now - 1000L,
+            expiresAt = now + 86_400_000L,
+            isViewed = false
+        )
+        repo.seedStoriesForTesting(listOf(testStory))
         val targetStory = repo.state.value.stories.first { it.authorId != repo.state.value.currentUser.id && !it.isViewed }
         val initialViews = targetStory.viewsCount
         val initialViewersSize = targetStory.viewers.size
@@ -84,6 +96,20 @@ class Step5StoriesGhostLiveTest {
     @Test
     fun `story like toggle and story reply route to the story author chat`() {
         val repo = LyvelSocialRepository()
+        val now = System.currentTimeMillis()
+        val testStory = Story(
+            id = "test_story_user1",
+            authorId = "user_1",
+            authorName = "elena_vogue",
+            authorAvatar = "",
+            mediaUrl = "https://example.com/test.jpg",
+            timestamp = now - 1000L,
+            expiresAt = now + 86_400_000L,
+            isViewed = false,
+            likesCount = 0,
+            isLiked = false
+        )
+        repo.seedStoriesForTesting(listOf(testStory))
         val targetStory = repo.state.value.stories.first { it.authorId == "user_1" }
 
         assertFalse(targetStory.isLiked)

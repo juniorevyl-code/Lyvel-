@@ -58,15 +58,9 @@ fun SplashScreen(
 
     LaunchedEffect(Unit) {
         startAnimation = true
-        delay(2000L)
+        delay(1500L)
         splashDelayComplete = true
-    }
-
-    // Only leave Splash Screen when splash delay is complete AND device is online
-    LaunchedEffect(splashDelayComplete, isOnline) {
-        if (splashDelayComplete && isOnline) {
-            onSplashFinished()
-        }
+        onSplashFinished()
     }
 
     Box(

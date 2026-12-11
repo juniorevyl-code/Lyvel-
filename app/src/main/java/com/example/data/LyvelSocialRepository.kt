@@ -683,13 +683,13 @@ class LyvelSocialRepository(
                 _state.update {
                     it.copy(uploadState = UploadProgressState.Uploading(0f))
                 }
-                val downloadUrl = MediaUploadHelper.uploadVideoToFirebaseStorage(
+                val uploadResult = MediaUploadHelper.uploadVideoToCloudinary(
                     context = context,
-                    localVideoFile = compressedFile,
-                    postId = cleanPostId
+                    localVideoFile = compressedFile
                 ) { pct ->
                     _state.update { it.copy(uploadState = UploadProgressState.Uploading(pct)) }
                 }
+                val downloadUrl = uploadResult.secureUrl
 
                 _state.update { it.copy(uploadState = UploadProgressState.SavingPost) }
 
@@ -782,13 +782,13 @@ class LyvelSocialRepository(
                     }
                     compressedImage = MediaUploadHelper.compressImageToJpeg(context, parsedUri)
                     _state.update { it.copy(uploadState = UploadProgressState.Uploading(0f)) }
-                    finalMediaUrl = MediaUploadHelper.uploadImageToFirebaseStorage(
+                    val uploadResult = MediaUploadHelper.uploadImageToCloudinary(
                         context = context,
-                        localImageFile = compressedImage,
-                        postId = cleanPostId
+                        localImageFile = compressedImage
                     ) { pct ->
                         _state.update { it.copy(uploadState = UploadProgressState.Uploading(pct)) }
                     }
+                    finalMediaUrl = uploadResult.secureUrl
                 }
 
                 if (isCloudAuthenticated()) {
@@ -1349,6 +1349,10 @@ class LyvelSocialRepository(
         return newStory
     }
 
+    fun seedStoriesForTesting(stories: List<Story>) {
+        _state.update { it.copy(stories = stories) }
+    }
+
     suspend fun publishStory(
         context: Context,
         mediaUriString: String,
@@ -1376,26 +1380,26 @@ class LyvelSocialRepository(
                         _state.update { it.copy(uploadState = UploadProgressState.Compressing(pct)) }
                     }
                     _state.update { it.copy(uploadState = UploadProgressState.Uploading(0f)) }
-                    val uploadedUrl = MediaUploadHelper.uploadVideoToFirebaseStorage(
+                    val uploadResult = MediaUploadHelper.uploadVideoToCloudinary(
                         context = context,
-                        localVideoFile = compressedFile,
-                        postId = storyId
+                        localVideoFile = compressedFile
                     ) { pct ->
                         _state.update { it.copy(uploadState = UploadProgressState.Uploading(pct)) }
                     }
+                    val uploadedUrl = uploadResult.secureUrl
                     finalMediaUrl = uploadedUrl
                     finalVideoUrl = uploadedUrl
                 } else {
                     _state.update { it.copy(uploadState = UploadProgressState.Compressing(0.5f), uploadError = null) }
                     compressedFile = MediaUploadHelper.compressImageToJpeg(context, parsedUri)
                     _state.update { it.copy(uploadState = UploadProgressState.Uploading(0f)) }
-                    finalMediaUrl = MediaUploadHelper.uploadImageToFirebaseStorage(
+                    val uploadResult = MediaUploadHelper.uploadImageToCloudinary(
                         context = context,
-                        localImageFile = compressedFile,
-                        postId = storyId
+                        localImageFile = compressedFile
                     ) { pct ->
                         _state.update { it.copy(uploadState = UploadProgressState.Uploading(pct)) }
                     }
+                    finalMediaUrl = uploadResult.secureUrl
                 }
             }
 

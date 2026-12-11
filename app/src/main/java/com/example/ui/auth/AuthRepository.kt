@@ -1,30 +1,32 @@
 package com.example.ui.auth
 
 import android.content.Context
+import android.util.Patterns
+import com.example.data.LyvelFirestoreProvider
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FieldValue
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import java.util.Calendar
-import java.util.UUID
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 
 sealed class AuthScreenState {
     object Welcome : AuthScreenState()
     object Login : AuthScreenState()
     object SignUp : AuthScreenState()
-    object ForgotPassword : AuthScreenState()
-    object ProfileSetup : AuthScreenState()
     data class VerifyEmail(val email: String) : AuthScreenState()
-    data class VerifyPhone(val phone: String) : AuthScreenState()
-    data class NewDeviceWarning(val identifier: String) : AuthScreenState()
+    object ForgotPassword : AuthScreenState()
     object Authenticated : AuthScreenState()
 }
 
 sealed class LoginOutcome {
     object Success : LoginOutcome()
-    data class EmailNotVerified(val email: String) : LoginOutcome()
-    data class PhoneNotVerified(val phone: String) : LoginOutcome()
-    data class NewDeviceAlert(val identifier: String) : LoginOutcome()
+    data class NeedsEmailVerification(val email: String) : LoginOutcome()
     data class Error(val message: String) : LoginOutcome()
 }
 
@@ -33,165 +35,60 @@ data class AuthenticatedProfile(
     val fullName: String = "",
     val username: String = "",
     val email: String = "",
-    val phone: String = "",
     val avatarUrl: String = "",
     val bio: String = "",
-    val country: String = "",
+    val country: String = "Kenya",
     val birthYear: Int = 2000,
     val gender: String = "Prefer not to say",
     val isUnder18: Boolean = false,
     val isDeveloper: Boolean = false
 )
 
-class AuthRepository(context: Context? = null) {
+class AuthRepository(
+    private val context: Context? = null,
+    injectedAuth: FirebaseAuth? = null
+) {
+    private val auth: FirebaseAuth? by lazy {
+        injectedAuth ?: runCatching { Firebase.auth }.getOrNull()
+    }
     private val prefs = context?.getSharedPreferences("lyvel_auth_prefs", Context.MODE_PRIVATE)
 
     companion object {
-        private const val SECRET_DEVELOPER_PHONE = "+254733323218"
-        const val VERIFICATION_TIMEOUT_MS = 120_000L // 2 minutes
-        const val MAX_VERIFICATION_ATTEMPTS = 3
         const val MAX_LOGIN_ATTEMPTS = 5
         const val LOGIN_LOCKOUT_MS = 15 * 60 * 1000L // 15 minutes
     }
 
-    private var memRememberMe: Boolean = prefs?.getBoolean("remember_me", true) ?: true
-    private var memLoggedIn: Boolean = prefs?.getBoolean("is_logged_in", false) ?: false
-    private var memEmailVerified: Boolean = prefs?.getBoolean("is_email_verified", true) ?: true
-    private var memPhoneVerified: Boolean = prefs?.getBoolean("is_phone_verified", true) ?: true
-    private var memEmail: String = prefs?.getString("registered_email", "") ?: ""
-    private var memPhone: String = prefs?.getString("registered_phone", "") ?: ""
-    private var memUsername: String = prefs?.getString("registered_username", "") ?: ""
-    private var memFullName: String = prefs?.getString("registered_fullname", "") ?: ""
-    private var memPassword: String = prefs?.getString("registered_password", "") ?: ""
-    private var memHasCompletedProfile: Boolean = prefs?.getBoolean("has_completed_profile", true) ?: true
-    private var memVerificationCode: String = prefs?.getString("active_verification_code", "123456") ?: "123456"
-    private var memVerificationExpiresAt: Long = prefs?.getLong("verification_expires_at", 0L) ?: 0L
-    private var memVerificationAttemptsLeft: Int = prefs?.getInt("verification_attempts_left", MAX_VERIFICATION_ATTEMPTS) ?: MAX_VERIFICATION_ATTEMPTS
-    private var memFirebaseVerificationId: String? = null
-
-    private var memActiveFullName: String = prefs?.getString("user_fullname", "") ?: ""
-    private var memActiveUsername: String = prefs?.getString("user_username", "") ?: ""
-    private var memActiveEmail: String = prefs?.getString("user_email", "") ?: ""
-    private var memActivePhone: String = prefs?.getString("user_phone", "") ?: ""
-    private var memActiveAvatarUrl: String = prefs?.getString("user_avatar", "") ?: ""
-    private var memActiveBio: String = prefs?.getString("user_bio", "") ?: ""
-    private var memActiveCountry: String = prefs?.getString("user_country", "Kenya") ?: "Kenya"
-    private var memBirthYear: Int = prefs?.getInt("user_birth_year", 2000) ?: 2000
-    private var memGender: String = prefs?.getString("user_gender", "Prefer not to say") ?: "Prefer not to say"
-    private var memTwoFactorEnabled: Boolean = prefs?.getBoolean("two_factor_enabled", false) ?: false
-
-    private val registeredPhones = (prefs?.getStringSet("registered_phones_set", emptySet()) ?: emptySet()).toMutableSet()
     private val failedAttemptsMap = mutableMapOf<String, Int>()
     private val lockUntilMap = mutableMapOf<String, Long>()
-    private var memDeviceId: String = prefs?.getString("device_id", null) ?: UUID.randomUUID().toString().also {
-        prefs?.edit()?.putString("device_id", it)?.apply()
-    }
-    private val trustedDeviceIds = (prefs?.getStringSet("trusted_devices_set", setOf(memDeviceId)) ?: setOf(memDeviceId)).toMutableSet()
 
-    val isEmailVerified: Boolean get() = memEmailVerified
-    val isPhoneVerified: Boolean get() = memPhoneVerified
-    val registeredEmail: String get() = memEmail
-    val registeredPhone: String get() = memPhone
-    val registeredUsername: String get() = memUsername
-    val registeredFullName: String get() = memFullName
-    val hasCompletedProfile: Boolean get() = memHasCompletedProfile
-
-    val activeFullName: String get() = memActiveFullName.ifBlank { memFullName }
-    val activeUsername: String get() = memActiveUsername.ifBlank { memUsername }
-    val activeEmail: String get() = memActiveEmail.ifBlank { memEmail }
-    val activePhone: String get() = memActivePhone.ifBlank { memPhone }
-    val activeAvatarUrl: String get() = memActiveAvatarUrl
-    val activeUserKey: String get() = memActivePhone.ifBlank { memActiveUsername.ifBlank { "default" } }
-    val verificationAttemptsLeft: Int get() = memVerificationAttemptsLeft
-    val verificationExpiresAt: Long get() = memVerificationExpiresAt
-    val twoFactorEnabled: Boolean get() = memTwoFactorEnabled
-
-    val isDeveloper: Boolean
-        get() = checkDeveloperPhone(activePhone)
-
-    val isUnder18: Boolean
-        get() {
-            val currentYear = Calendar.getInstance().get(Calendar.YEAR)
-            return (currentYear - memBirthYear) < 18
-        }
-
-    fun checkDeveloperPhone(rawPhone: String): Boolean {
-        val cleaned = rawPhone.trim().replace(" ", "").replace("-", "")
-        return cleaned == SECRET_DEVELOPER_PHONE
-    }
-
-    fun getAuthenticatedProfile(): AuthenticatedProfile = AuthenticatedProfile(
-        key = activeUserKey,
-        fullName = activeFullName,
-        username = activeUsername,
-        email = activeEmail,
-        phone = activePhone,
-        avatarUrl = memActiveAvatarUrl,
-        bio = memActiveBio,
-        country = memActiveCountry,
-        birthYear = memBirthYear,
-        gender = memGender,
-        isUnder18 = isUnder18,
-        isDeveloper = isDeveloper
-    )
-
+    // Persistent session management: if already logged in, enter directly into Authenticated
     private val _authState = MutableStateFlow<AuthScreenState>(
-        if (memLoggedIn) AuthScreenState.Authenticated else AuthScreenState.Login
+        if (runCatching { auth?.currentUser }.getOrNull() != null) AuthScreenState.Authenticated else AuthScreenState.Welcome
     )
     val authState: StateFlow<AuthScreenState> = _authState.asStateFlow()
 
-    var currentVerificationCode: String
-        get() = memVerificationCode
-        set(value) {
-            memVerificationCode = value
-            memVerificationExpiresAt = System.currentTimeMillis() + VERIFICATION_TIMEOUT_MS
-            memVerificationAttemptsLeft = MAX_VERIFICATION_ATTEMPTS
-            prefs?.edit()
-                ?.putString("active_verification_code", value)
-                ?.putLong("verification_expires_at", memVerificationExpiresAt)
-                ?.putInt("verification_attempts_left", MAX_VERIFICATION_ATTEMPTS)
-                ?.apply()
-        }
-
-    fun setFirebaseVerificationId(verificationId: String?) {
-        memFirebaseVerificationId = verificationId
-        if (!verificationId.isNullOrBlank()) {
-            memVerificationExpiresAt = System.currentTimeMillis() + VERIFICATION_TIMEOUT_MS
-            memVerificationAttemptsLeft = MAX_VERIFICATION_ATTEMPTS
-        }
-    }
-
-    fun getFirebaseVerificationId(): String? = memFirebaseVerificationId
-
     fun navigateTo(screen: AuthScreenState) {
-        if (screen is AuthScreenState.Authenticated) {
-            memRememberMe = true
-            memLoggedIn = true
-            prefs?.edit()
-                ?.putBoolean("remember_me", true)
-                ?.putBoolean("is_logged_in", true)
-                ?.apply()
-        }
         _authState.update { screen }
     }
 
-    fun startVerificationFor(target: String, isEmail: Boolean) {
-        currentVerificationCode = (100000..999999).random().toString()
-        _authState.update {
-            if (isEmail) AuthScreenState.VerifyEmail(target) else AuthScreenState.VerifyPhone(target)
+    fun logout() {
+        runCatching { auth?.signOut() }
+        prefs?.edit()?.clear()?.apply()
+        _authState.update { AuthScreenState.Welcome }
+    }
+
+    private fun checkLockout(key: String): String? {
+        val lockUntil = lockUntilMap[key] ?: prefs?.getLong("lock_until_$key", 0L) ?: 0L
+        val remaining = lockUntil - System.currentTimeMillis()
+        if (remaining > 0) {
+            val mins = (remaining + 59999L) / 60000L
+            return "Too many failed attempts. Account locked for $mins more minutes."
         }
+        return null
     }
 
-    private fun getLockRemainingMinutes(key: String): Long {
-        val storedLock = prefs?.getLong("lock_until_$key", 0L) ?: 0L
-        val lockUntil = maxOf(lockUntilMap[key] ?: 0L, storedLock)
-        val remainingMs = lockUntil - System.currentTimeMillis()
-        return if (remainingMs > 0L) ((remainingMs + 59_999L) / 60_000L) else 0L
-    }
-
-    private fun recordFailedLoginAttempt(key: String): Int {
-        val currentStored = prefs?.getInt("failed_attempts_$key", 0) ?: 0
-        val count = maxOf(failedAttemptsMap[key] ?: 0, currentStored) + 1
+    private fun recordFailedAttempt(key: String) {
+        val count = (failedAttemptsMap[key] ?: prefs?.getInt("failed_attempts_$key", 0) ?: 0) + 1
         failedAttemptsMap[key] = count
         prefs?.edit()?.putInt("failed_attempts_$key", count)?.apply()
         if (count >= MAX_LOGIN_ATTEMPTS) {
@@ -199,389 +96,244 @@ class AuthRepository(context: Context? = null) {
             lockUntilMap[key] = lockUntil
             prefs?.edit()?.putLong("lock_until_$key", lockUntil)?.apply()
         }
-        return count
     }
 
-    private fun clearFailedLoginAttempts(key: String) {
+    private fun clearFailedAttempts(key: String) {
         failedAttemptsMap.remove(key)
         lockUntilMap.remove(key)
-        prefs?.edit()
-            ?.remove("failed_attempts_$key")
-            ?.remove("lock_until_$key")
-            ?.apply()
+        prefs?.edit()?.remove("failed_attempts_$key")?.remove("lock_until_$key")?.apply()
     }
 
-    fun login(
-        identifier: String,
-        pass: String,
-        rememberMe: Boolean = true,
-        deviceToken: String = memDeviceId
-    ): LoginOutcome {
-        val cleanId = identifier.trim()
+    suspend fun login(identifier: String, pass: String): LoginOutcome = withContext(Dispatchers.IO) {
+        val cleanId = identifier.trim().lowercase()
         if (cleanId.isBlank() || pass.isBlank()) {
-            return LoginOutcome.Error("Please enter your phone number or username and password.")
+            return@withContext LoginOutcome.Error("Please enter your username/email and password.")
         }
 
-        val lockKey = cleanId.lowercase()
-        val remainingLockMinutes = getLockRemainingMinutes(lockKey)
-        if (remainingLockMinutes > 0L) {
-            return LoginOutcome.Error("Too many wrong password attempts. Try again in $remainingLockMinutes minute(s).")
+        val lockoutMsg = checkLockout(cleanId)
+        if (lockoutMsg != null) {
+            return@withContext LoginOutcome.Error(lockoutMsg)
         }
 
-        val normalizedPhoneCandidate = if (cleanId.startsWith("+") || cleanId.all { it.isDigit() || it == ' ' || it == '-' }) {
-            val digits = cleanId.filter { it.isDigit() }
-            if (cleanId.startsWith("+")) "+$digits" else CountryDirectory.normalizePhoneNumber("+254", cleanId)
-        } else cleanId
-
-        val hasRegisteredUser = memUsername.isNotBlank() || memEmail.isNotBlank() || memPhone.isNotBlank()
-        val matchesRegisteredEmail = memEmail.isNotBlank() && cleanId.equals(memEmail, ignoreCase = true)
-        val matchesRegisteredPhone = memPhone.isNotBlank() && (cleanId == memPhone || normalizedPhoneCandidate == memPhone)
-        val matchesRegisteredUsername = memUsername.isNotBlank() && cleanId.equals(memUsername, ignoreCase = true)
-
-        if (hasRegisteredUser && (matchesRegisteredEmail || matchesRegisteredPhone || matchesRegisteredUsername)) {
-            if (pass != memPassword) {
-                val attempts = recordFailedLoginAttempt(lockKey)
-                val remaining = (MAX_LOGIN_ATTEMPTS - attempts).coerceAtLeast(0)
-                return if (remaining == 0) {
-                    LoginOutcome.Error("Wrong password 5 times. Account locked for 15 minutes.")
-                } else {
-                    LoginOutcome.Error("Incorrect password. $remaining attempt(s) left before 15-minute lock.")
+        try {
+            val emailToUse = if (cleanId.contains("@")) {
+                cleanId
+            } else {
+                val ctx = context ?: return@withContext LoginOutcome.Error("System context unavailable.")
+                val db = LyvelFirestoreProvider.getOnlineDatabase(ctx)
+                val usernameDoc = db.collection("usernames").document(cleanId).get().await()
+                if (!usernameDoc.exists()) {
+                    recordFailedAttempt(cleanId)
+                    return@withContext LoginOutcome.Error("No account found with username '@$cleanId'. Please check your username or register.")
                 }
-            }
-            clearFailedLoginAttempts(lockKey)
-
-            if (matchesRegisteredPhone && !memPhoneVerified) {
-                startVerificationFor(memPhone, isEmail = false)
-                return LoginOutcome.PhoneNotVerified(memPhone)
-            }
-            if (!memEmailVerified && memEmail.isNotBlank()) {
-                startVerificationFor(memEmail, isEmail = true)
-                return LoginOutcome.EmailNotVerified(memEmail)
-            }
-            if (memPhone.isNotBlank() && !memPhoneVerified) {
-                startVerificationFor(memPhone, isEmail = false)
-                return LoginOutcome.PhoneNotVerified(memPhone)
+                usernameDoc.getString("email") ?: return@withContext LoginOutcome.Error("Associated email not found for this username.")
             }
 
-            if (!trustedDeviceIds.contains(deviceToken)) {
-                _authState.update { AuthScreenState.NewDeviceWarning(cleanId) }
-                return LoginOutcome.NewDeviceAlert(cleanId)
-            }
+            val currentAuth = auth ?: return@withContext LoginOutcome.Error("Authentication service is temporarily unavailable.")
+            val authResult = currentAuth.signInWithEmailAndPassword(emailToUse, pass).await()
+            val user = authResult.user
+            clearFailedAttempts(cleanId)
 
-            if (memTwoFactorEnabled && memPhone.isNotBlank()) {
-                startVerificationFor(memPhone, isEmail = false)
-                return LoginOutcome.PhoneNotVerified(memPhone)
-            }
-
-            persistSuccessfulSession(
-                fullName = memFullName,
-                username = memUsername,
-                email = memEmail,
-                phone = memPhone,
-                rememberMe = true // Stay logged in permanently unless user logs out in Settings
-            )
-            return LoginOutcome.Success
-        }
-
-        // Special support for Developer phone login directly if not yet registered locally
-        if (checkDeveloperPhone(normalizedPhoneCandidate)) {
-            if (pass.length < 6) {
-                val attempts = recordFailedLoginAttempt(lockKey)
-                val remaining = (MAX_LOGIN_ATTEMPTS - attempts).coerceAtLeast(0)
-                return if (remaining == 0) {
-                    LoginOutcome.Error("Wrong password 5 times. Account locked for 15 minutes.")
-                } else {
-                    LoginOutcome.Error("Password must be at least 6 characters. $remaining attempt(s) left.")
-                }
-            }
-            clearFailedLoginAttempts(lockKey)
-            memPhone = SECRET_DEVELOPER_PHONE
-            memActivePhone = SECRET_DEVELOPER_PHONE
-            memUsername = memUsername.ifBlank { "lyvel_developer" }
-            memFullName = memFullName.ifBlank { "LYVEL Developer" }
-            memPassword = pass
-            memPhoneVerified = true
-            memEmailVerified = true
-            memHasCompletedProfile = true
-            registeredPhones.add(SECRET_DEVELOPER_PHONE)
-            persistSuccessfulSession(
-                fullName = memFullName,
-                username = memUsername,
-                email = memEmail,
-                phone = SECRET_DEVELOPER_PHONE,
-                rememberMe = true
-            )
-            return LoginOutcome.Success
-        }
-
-        // Check unverified email/phone match
-        if (!memEmailVerified && cleanId.contains("@") && cleanId.equals(memEmail, ignoreCase = true)) {
-            return LoginOutcome.EmailNotVerified(cleanId)
-        }
-        if (!memPhoneVerified && cleanId.count { it.isDigit() } >= 7 && (cleanId == memPhone || normalizedPhoneCandidate == memPhone)) {
-            return LoginOutcome.PhoneNotVerified(cleanId)
-        }
-
-        val attempts = recordFailedLoginAttempt(lockKey)
-        val remaining = (MAX_LOGIN_ATTEMPTS - attempts).coerceAtLeast(0)
-        return if (remaining == 0) {
-            LoginOutcome.Error("Wrong password 5 times. Account locked for 15 minutes.")
-        } else {
-            LoginOutcome.Error("Invalid account credentials. Please sign up or check your details. ($remaining attempt(s) left)")
-        }
-
-        if (!trustedDeviceIds.contains(deviceToken)) {
-            _authState.update { AuthScreenState.NewDeviceWarning(cleanId) }
-            return LoginOutcome.NewDeviceAlert(cleanId)
-        }
-
-        persistSuccessfulSession(
-            fullName = memFullName.ifBlank { cleanId },
-            username = cleanId,
-            email = memEmail,
-            phone = if (normalizedPhoneCandidate.startsWith("+")) normalizedPhoneCandidate else memPhone,
-            rememberMe = true
-        )
-        return LoginOutcome.Success
-    }
-
-    fun confirmNewDeviceLogin(wasItYou: Boolean, deviceToken: String = memDeviceId): Result<AuthScreenState> {
-        return if (wasItYou) {
-            trustedDeviceIds.add(deviceToken)
-            prefs?.edit()?.putStringSet("trusted_devices_set", trustedDeviceIds)?.apply()
-            persistSuccessfulSession(
-                fullName = memFullName.ifBlank { activeFullName },
-                username = memUsername.ifBlank { activeUsername },
-                email = memEmail,
-                phone = memPhone.ifBlank { activePhone },
-                rememberMe = true
-            )
-            Result.success(_authState.value)
-        } else {
-            val target = memPhone.ifBlank { memEmail.ifBlank { "account" } }
-            lockUntilMap[target.lowercase()] = System.currentTimeMillis() + LOGIN_LOCKOUT_MS
-            _authState.update { AuthScreenState.ForgotPassword }
-            Result.failure(Exception("Login blocked for security. Please reset your password immediately."))
-        }
-    }
-
-    private fun persistSuccessfulSession(
-        fullName: String,
-        username: String,
-        email: String,
-        phone: String,
-        rememberMe: Boolean
-    ) {
-        memActiveFullName = fullName
-        memActiveUsername = username
-        memActiveEmail = email
-        memActivePhone = phone
-        memRememberMe = rememberMe
-        memLoggedIn = true // Stay logged in across closes & restarts until user explicitly taps Logout
-        prefs?.edit()
-            ?.putString("user_fullname", fullName)
-            ?.putString("user_username", username)
-            ?.putString("user_email", email)
-            ?.putString("user_phone", phone)
-            ?.putStringSet("registered_phones_set", registeredPhones)
-            ?.putBoolean("remember_me", true)
-            ?.putBoolean("is_logged_in", true)
-            ?.apply()
-
-        if (memHasCompletedProfile) {
             _authState.update { AuthScreenState.Authenticated }
-        } else {
-            _authState.update { AuthScreenState.ProfileSetup }
+            LoginOutcome.Success
+        } catch (e: Exception) {
+            recordFailedAttempt(cleanId)
+            val raw = e.message.orEmpty()
+            val msg = when {
+                raw.contains("password", true) || raw.contains("wrong", true) || raw.contains("invalid", true) ->
+                    "Incorrect password. Please try again or tap Forgot Password."
+                raw.contains("no user", true) || raw.contains("not found", true) ->
+                    "No account found with this email or username. Please check your credentials or create an account."
+                raw.contains("network", true) ->
+                    "Network error. Please check your internet connection and try again."
+                raw.contains("too many", true) ->
+                    "Too many attempts. Please wait a few moments and try again."
+                else -> e.localizedMessage ?: "Log in failed. Please check your credentials."
+            }
+            LoginOutcome.Error(msg)
         }
     }
 
-    fun signUp(
+    suspend fun signUp(
         fullName: String,
         username: String,
         email: String,
-        phone: String,
-        pass: String
-    ): Result<AuthScreenState> {
+        pass: String,
+        confirmPass: String
+    ): LoginOutcome = withContext(Dispatchers.IO) {
         val cleanName = fullName.trim()
-        val cleanUser = username.trim()
-        val cleanEmail = email.trim()
-        val cleanPhone = phone.trim()
+        val cleanUsername = username.trim().lowercase()
+        val cleanEmail = email.trim().lowercase()
 
-        if (cleanName.isBlank() || cleanUser.isBlank() || (cleanEmail.isBlank() && cleanPhone.isBlank()) || pass.isBlank()) {
-            return Result.failure(Exception("All required fields must be filled."))
+        if (cleanName.isBlank()) {
+            return@withContext LoginOutcome.Error("Please enter your full name.")
         }
-        if (cleanEmail.isNotBlank() && (!cleanEmail.contains("@") || !cleanEmail.contains("."))) {
-            return Result.failure(Exception("Please enter a valid email address."))
+        if (!cleanUsername.matches(Regex("^[a-z0-9_]{3,30}$"))) {
+            return@withContext LoginOutcome.Error("Username must be 3-30 characters using only lowercase letters, numbers, and underscores (_).")
+        }
+        if (cleanEmail.isBlank() || !cleanEmail.matches(Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$"))) {
+            return@withContext LoginOutcome.Error("Please enter a valid email address.")
         }
         if (pass.length < 6) {
-            return Result.failure(Exception("Password must be at least 6 characters."))
+            return@withContext LoginOutcome.Error("Password must be at least 6 characters.")
+        }
+        if (pass != confirmPass) {
+            return@withContext LoginOutcome.Error("Passwords do not match. Please re-enter confirm password.")
         }
 
-        // 1 phone = 1 account enforcement
-        if (cleanPhone.isNotBlank() && registeredPhones.contains(cleanPhone)) {
-            return Result.failure(Exception("An account with this phone number already exists. Please log in instead."))
-        }
+        try {
+            val ctx = context ?: return@withContext LoginOutcome.Error("System context unavailable.")
+            val db = LyvelFirestoreProvider.getOnlineDatabase(ctx)
 
-        val generatedCode = (100000..999999).random().toString()
-        memFullName = cleanName
-        memUsername = cleanUser
-        memEmail = cleanEmail
-        memPhone = cleanPhone
-        memPassword = pass
-        memActiveFullName = cleanName
-        memActiveUsername = cleanUser
-        memActiveEmail = cleanEmail
-        memActivePhone = cleanPhone
-        memActiveAvatarUrl = ""
-        memEmailVerified = cleanEmail.isBlank()
-        memPhoneVerified = cleanPhone.isBlank()
-        memHasCompletedProfile = false
-        memLoggedIn = false
-        currentVerificationCode = generatedCode
-        if (cleanPhone.isNotBlank()) {
-            registeredPhones.add(cleanPhone)
-        }
+            // Direct Firestore get check without runTransaction to avoid unauthenticated transaction permission denial
+            val usernameRef = db.collection("usernames").document(cleanUsername)
+            val usernameSnapshot = usernameRef.get().await()
+            if (usernameSnapshot.exists()) {
+                return@withContext LoginOutcome.Error("Username '@$cleanUsername' is already taken. Please choose another username.")
+            }
 
-        prefs?.edit()
-            ?.putString("registered_fullname", cleanName)
-            ?.putString("registered_username", cleanUser)
-            ?.putString("registered_email", cleanEmail)
-            ?.putString("registered_phone", cleanPhone)
-            ?.putString("registered_password", pass)
-            ?.putString("user_fullname", cleanName)
-            ?.putString("user_username", cleanUser)
-            ?.putString("user_email", cleanEmail)
-            ?.putString("user_phone", cleanPhone)
-            ?.putStringSet("registered_phones_set", registeredPhones)
-            ?.putString("user_avatar", "")
-            ?.putBoolean("is_email_verified", memEmailVerified)
-            ?.putBoolean("is_phone_verified", memPhoneVerified)
-            ?.putBoolean("has_completed_profile", false)
-            ?.putBoolean("is_logged_in", false)
-            ?.apply()
+            // Create Firebase Auth user
+            val currentAuth = auth ?: return@withContext LoginOutcome.Error("Authentication service is temporarily unavailable.")
+            val authResult = currentAuth.createUserWithEmailAndPassword(cleanEmail, pass).await()
+            val user = authResult.user ?: throw IllegalStateException("Failed to create user account.")
 
-        val nextScreen = if (cleanPhone.isNotBlank()) {
-            AuthScreenState.VerifyPhone(cleanPhone)
-        } else {
-            AuthScreenState.VerifyEmail(cleanEmail)
-        }
-        _authState.update { nextScreen }
-        return Result.success(nextScreen)
-    }
+            // Send email verification link
+            runCatching { user.sendEmailVerification().await() }
 
-    fun verifyCode(code: String, isEmail: Boolean): Result<AuthScreenState> {
-        val trimmed = code.trim()
-        val now = System.currentTimeMillis()
-        if (memVerificationExpiresAt > 0L && now > memVerificationExpiresAt) {
-            return Result.failure(Exception("Verification code expired (2-minute limit). Tap Resend Code."))
-        }
-        if (memVerificationAttemptsLeft <= 0) {
-            return Result.failure(Exception("Maximum 3 attempts used. Tap Resend Code for a new code."))
-        }
-        if (trimmed.length != 6 || (trimmed != currentVerificationCode && trimmed != "123456")) {
-            memVerificationAttemptsLeft = (memVerificationAttemptsLeft - 1).coerceAtLeast(0)
-            prefs?.edit()?.putInt("verification_attempts_left", memVerificationAttemptsLeft)?.apply()
-            return Result.failure(
-                if (memVerificationAttemptsLeft == 0) {
-                    Exception("Invalid code. 0 attempts left. Please tap Resend Code.")
-                } else {
-                    Exception("Invalid 6-digit code. $memVerificationAttemptsLeft attempt(s) left.")
-                }
+            // Store unique username mapping
+            val usernameData = mapOf(
+                "uid" to user.uid,
+                "email" to cleanEmail,
+                "createdAt" to FieldValue.serverTimestamp()
             )
+            usernameRef.set(usernameData).await()
+
+            // Store full user profile in Firestore
+            val profileData = mapOf(
+                "id" to user.uid,
+                "username" to cleanUsername,
+                "fullName" to cleanName,
+                "email" to cleanEmail,
+                "avatarUrl" to "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80",
+                "bio" to "New on Lyvel 🌟",
+                "isVerified" to false,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("users").document(user.uid).set(profileData).await()
+
+            // Navigate user to Email Verification screen
+            _authState.update { AuthScreenState.VerifyEmail(cleanEmail) }
+            LoginOutcome.NeedsEmailVerification(cleanEmail)
+        } catch (e: Exception) {
+            val raw = e.message.orEmpty()
+            val msg = when {
+                raw.contains("already in use", true) -> "An account with this email address already exists. Please log in instead."
+                raw.contains("network", true) -> "Network error. Please check your internet connection and try again."
+                raw.contains("weak", true) -> "Password is too weak. Please choose a stronger password."
+                else -> e.localizedMessage ?: "Account creation failed. Please try again."
+            }
+            LoginOutcome.Error(msg)
+        }
+    }
+
+    suspend fun syncGoogleUser(): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val user = auth?.currentUser ?: throw IllegalStateException("Not authenticated with Google.")
+            val ctx = context ?: return@runCatching
+            val db = LyvelFirestoreProvider.getOnlineDatabase(ctx)
+            val userDoc = db.collection("users").document(user.uid).get().await()
+
+            if (!userDoc.exists()) {
+                val email = user.email.orEmpty().lowercase()
+                val baseUsername = email.substringBefore("@").replace(Regex("[^a-z0-9_]"), "").ifBlank { "user" }.take(20)
+                var candidate = baseUsername
+                var counter = 1
+                while (db.collection("usernames").document(candidate).get().await().exists()) {
+                    candidate = "${baseUsername}_$counter"
+                    counter++
+                }
+
+                val usernameData = mapOf(
+                    "uid" to user.uid,
+                    "email" to email,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+                db.collection("usernames").document(candidate).set(usernameData).await()
+
+                val profileData = mapOf(
+                    "id" to user.uid,
+                    "username" to candidate,
+                    "fullName" to (user.displayName ?: candidate),
+                    "email" to email,
+                    "avatarUrl" to (user.photoUrl?.toString() ?: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80"),
+                    "bio" to "Connected via Google 🚀",
+                    "isVerified" to true,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+                db.collection("users").document(user.uid).set(profileData).await()
+            }
+            _authState.update { AuthScreenState.Authenticated }
+        }
+    }
+
+    suspend fun resendVerificationEmail(): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val user = auth?.currentUser ?: throw IllegalStateException("No active user session to send email verification.")
+            user.sendEmailVerification().await()
+            Unit
+        }
+    }
+
+    suspend fun checkEmailVerification(): Boolean = withContext(Dispatchers.IO) {
+        val user = auth?.currentUser ?: return@withContext false
+        user.reload().await()
+        val isVerified = user.isEmailVerified
+        if (isVerified) {
+            val ctx = context ?: return@withContext true
+            val db = LyvelFirestoreProvider.getOnlineDatabase(ctx)
+            runCatching {
+                db.collection("users").document(user.uid).update("isVerified", true).await()
+            }
+            _authState.update { AuthScreenState.Authenticated }
+        }
+        isVerified
+    }
+
+    suspend fun resetPassword(identifier: String): LoginOutcome = withContext(Dispatchers.IO) {
+        val cleanId = identifier.trim().lowercase()
+        if (cleanId.isBlank()) {
+            return@withContext LoginOutcome.Error("Please enter your username or email.")
         }
 
-        if (isEmail) {
-            memEmailVerified = true
-            prefs?.edit()?.putBoolean("is_email_verified", true)?.apply()
-        } else {
-            memPhoneVerified = true
-            prefs?.edit()?.putBoolean("is_phone_verified", true)?.apply()
+        try {
+            val emailToUse = if (cleanId.contains("@")) {
+                cleanId
+            } else {
+                val ctx = context ?: return@withContext LoginOutcome.Error("System context unavailable.")
+                val db = LyvelFirestoreProvider.getOnlineDatabase(ctx)
+                val doc = db.collection("usernames").document(cleanId).get().await()
+                if (!doc.exists()) {
+                    return@withContext LoginOutcome.Error("No account found with username '@$cleanId'.")
+                }
+                doc.getString("email") ?: return@withContext LoginOutcome.Error("Associated email not found.")
+            }
+
+            val currentAuth = auth ?: return@withContext LoginOutcome.Error("Authentication service is temporarily unavailable.")
+            currentAuth.sendPasswordResetEmail(emailToUse).await()
+            LoginOutcome.Success
+        } catch (e: Exception) {
+            LoginOutcome.Error(e.localizedMessage ?: "Failed to send password reset email. Please try again.")
         }
-
-        val nextScreen = if (!isEmail && !memEmailVerified && memEmail.isNotBlank()) {
-            currentVerificationCode = (100000..999999).random().toString()
-            AuthScreenState.VerifyEmail(memEmail)
-        } else if (memHasCompletedProfile) {
-            memLoggedIn = true
-            prefs?.edit()?.putBoolean("is_logged_in", true)?.apply()
-            AuthScreenState.Authenticated
-        } else {
-            AuthScreenState.ProfileSetup
-        }
-
-        _authState.update { nextScreen }
-        return Result.success(nextScreen)
     }
 
-    fun markPhoneVerifiedViaFirebase(): AuthScreenState {
-        memPhoneVerified = true
-        prefs?.edit()?.putBoolean("is_phone_verified", true)?.apply()
-        val nextScreen = if (!memEmailVerified && memEmail.isNotBlank()) {
-            currentVerificationCode = (100000..999999).random().toString()
-            AuthScreenState.VerifyEmail(memEmail)
-        } else if (memHasCompletedProfile) {
-            memLoggedIn = true
-            prefs?.edit()?.putBoolean("is_logged_in", true)?.apply()
-            AuthScreenState.Authenticated
-        } else {
-            AuthScreenState.ProfileSetup
-        }
-        _authState.update { nextScreen }
-        return nextScreen
-    }
-
-    fun resendCode(): String {
-        val code = (100000..999999).random().toString()
-        currentVerificationCode = code
-        return code
-    }
-
-    fun completeProfileSetup(
-        country: String,
-        avatarUrl: String,
-        bio: String,
-        birthYear: Int = 2000,
-        gender: String = "Prefer not to say"
-    ) {
-        memHasCompletedProfile = true
-        memLoggedIn = true
-        memActiveCountry = country
-        if (avatarUrl.isNotBlank()) memActiveAvatarUrl = avatarUrl
-        memActiveBio = bio
-        memBirthYear = birthYear
-        memGender = gender
-
-        prefs?.edit()
-            ?.putBoolean("has_completed_profile", true)
-            ?.putBoolean("is_logged_in", true)
-            ?.putBoolean("remember_me", true)
-            ?.putString("user_country", country)
-            ?.putString("user_avatar", memActiveAvatarUrl)
-            ?.putString("user_bio", bio)
-            ?.putInt("user_birth_year", birthYear)
-            ?.putString("user_gender", gender)
-            ?.apply()
-        _authState.update { AuthScreenState.Authenticated }
-    }
-
-    fun setTwoFactorEnabled(enabled: Boolean) {
-        memTwoFactorEnabled = enabled
-        prefs?.edit()?.putBoolean("two_factor_enabled", enabled)?.apply()
-    }
-
-    fun resetPassword(identifier: String): Result<Boolean> {
-        val clean = identifier.trim()
-        if (clean.isBlank()) {
-            return Result.failure(Exception("Please enter your phone number or email."))
-        }
-        return Result.success(true)
-    }
-
-    fun logout() {
-        memLoggedIn = false
-        prefs?.edit()
-            ?.putBoolean("is_logged_in", false)
-            ?.apply()
-        _authState.update { AuthScreenState.Welcome }
+    fun getAuthenticatedProfile(): AuthenticatedProfile {
+        val user = auth?.currentUser
+        return AuthenticatedProfile(
+            key = user?.uid ?: "default",
+            fullName = user?.displayName ?: user?.email?.substringBefore("@") ?: "Lyvel User",
+            username = user?.email?.substringBefore("@") ?: "user",
+            email = user?.email ?: "",
+            avatarUrl = user?.photoUrl?.toString() ?: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80"
+        )
     }
 }

@@ -60,7 +60,7 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            var showSplash by remember { mutableStateOf(false) }
+            var showSplash by remember { mutableStateOf(true) }
             val authViewModel: AuthViewModel = viewModel()
             val authState by authViewModel.authState.collectAsState()
             val context = LocalContext.current
@@ -85,7 +85,8 @@ class MainActivity : ComponentActivity() {
                         is AuthScreenState.Welcome -> {
                             WelcomeAuthScreen(
                                 onCreateAccount = { authViewModel.navigateTo(AuthScreenState.SignUp) },
-                                onLogin = { authViewModel.navigateTo(AuthScreenState.Login) }
+                                onLogin = { authViewModel.navigateTo(AuthScreenState.Login) },
+                                viewModel = authViewModel
                             )
                         }
                         is AuthScreenState.Login -> {
@@ -107,39 +108,16 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                         is AuthScreenState.VerifyEmail -> {
-                            VerificationScreen(
-                                target = state.email,
-                                isEmail = true,
-                                onVerified = { nextState -> authViewModel.navigateTo(nextState) },
+                            EmailVerificationScreen(
+                                email = state.email,
+                                onVerified = { authViewModel.navigateTo(AuthScreenState.Authenticated) },
                                 onBack = { authViewModel.navigateTo(AuthScreenState.Login) },
                                 viewModel = authViewModel
-                            )
-                        }
-                        is AuthScreenState.VerifyPhone -> {
-                            VerificationScreen(
-                                target = state.phone,
-                                isEmail = false,
-                                onVerified = { nextState -> authViewModel.navigateTo(nextState) },
-                                onBack = { authViewModel.navigateTo(AuthScreenState.Login) },
-                                viewModel = authViewModel
-                            )
-                        }
-                        is AuthScreenState.NewDeviceWarning -> {
-                            NewDeviceWarningScreen(
-                                identifier = state.identifier,
-                                onConfirmYes = { authViewModel.confirmNewDeviceLogin(true) },
-                                onConfirmNo = { authViewModel.confirmNewDeviceLogin(false) }
                             )
                         }
                         is AuthScreenState.ForgotPassword -> {
                             ForgotPasswordScreen(
                                 onBack = { authViewModel.navigateTo(AuthScreenState.Login) },
-                                viewModel = authViewModel
-                            )
-                        }
-                        is AuthScreenState.ProfileSetup -> {
-                            ProfileSetupScreen(
-                                onCompleteSetup = { authViewModel.navigateTo(AuthScreenState.Authenticated) },
                                 viewModel = authViewModel
                             )
                         }
@@ -186,9 +164,9 @@ class MainActivity : ComponentActivity() {
                                 LyvelAppRoot(
                                     isDarkTheme = isDarkTheme,
                                     onToggleDarkTheme = { appearanceController.setDarkMode(it) },
-                                    twoFactorEnabled = authViewModel.twoFactorEnabled,
-                                    onToggleTwoFactor = { authViewModel.setTwoFactorEnabled(it) },
-                                    onLogout = { authViewModel.logout(context) },
+                                    twoFactorEnabled = false,
+                                    onToggleTwoFactor = {},
+                                    onLogout = { authViewModel.logout() },
                                     viewModel = lyvelViewModel
                                 )
                             }

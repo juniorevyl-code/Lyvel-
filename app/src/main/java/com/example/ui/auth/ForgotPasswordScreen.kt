@@ -21,6 +21,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.LyvelSunsetCoral
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -30,8 +31,10 @@ fun ForgotPasswordScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var email by remember { mutableStateOf("") }
+    val coroutineScope = rememberCoroutineScope()
+    var identifier by remember { mutableStateOf("") }
     var isSubmitted by remember { mutableStateOf(false) }
+    var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     Box(
@@ -77,7 +80,7 @@ fun ForgotPasswordScreen(
             Spacer(modifier = Modifier.height(8.dp))
 
             Text(
-                text = "Enter your email and we'll send you a secure verification link to reset your password.",
+                text = "Enter your username or email and we'll send you a secure password reset link.",
                 fontSize = 13.sp,
                 color = Color.White.copy(alpha = 0.7f),
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -87,9 +90,9 @@ fun ForgotPasswordScreen(
 
             if (!isSubmitted) {
                 OutlinedTextField(
-                    value = email,
-                    onValueChange = { email = it },
-                    label = { Text("Email Address") },
+                    value = identifier,
+                    onValueChange = { identifier = it; errorMessage = null },
+                    label = { Text("Username or Email") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                     shape = RoundedCornerShape(14.dp),
@@ -113,23 +116,39 @@ fun ForgotPasswordScreen(
 
                 Button(
                     onClick = {
-                        val res = viewModel.resetPassword(email)
-                        if (res.isSuccess) {
-                            isSubmitted = true
-                            Toast.makeText(context, "Password reset link sent to $email", Toast.LENGTH_LONG).show()
-                        } else {
-                            errorMessage = res.exceptionOrNull()?.message
+                        if (identifier.isBlank()) {
+                            errorMessage = "Please enter your username or email."
+                            return@Button
+                        }
+                        coroutineScope.launch {
+                            isLoading = true
+                            errorMessage = null
+                            when (val outcome = viewModel.resetPassword(identifier)) {
+                                is LoginOutcome.Success, is LoginOutcome.NeedsEmailVerification -> {
+                                    isSubmitted = true
+                                    Toast.makeText(context, "Password reset link sent successfully!", Toast.LENGTH_LONG).show()
+                                }
+                                is LoginOutcome.Error -> {
+                                    errorMessage = outcome.message
+                                }
+                            }
+                            isLoading = false
                         }
                     },
+                    enabled = !isLoading,
                     colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
                     shape = RoundedCornerShape(28.dp),
                     modifier = Modifier.fillMaxWidth().height(52.dp).testTag("forgot_submit_btn")
                 ) {
-                    Text(text = "Send Reset Link", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    if (isLoading) {
+                        CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp))
+                    } else {
+                        Text(text = "Send Reset Link", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    }
                 }
             } else {
                 Text(
-                    text = "Verification email sent successfully! Please check your inbox.",
+                    text = "Password reset email sent successfully! Please check your inbox and spam folder.",
                     color = Color.Green,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
