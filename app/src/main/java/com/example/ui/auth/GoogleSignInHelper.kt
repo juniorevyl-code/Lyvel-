@@ -8,12 +8,13 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
-import com.example.R
+import com.example.BuildConfig
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -41,29 +42,30 @@ object GoogleSignInHelper {
             return
         }
 
-        val clientId = try {
-            context.getString(R.string.default_web_client_id)
-        } catch (_: Exception) {
-            onError("Google Sign-In configuration missing: default_web_client_id not found.")
-            return
-        }
-
-        val credentialManager = CredentialManager.create(context)
-        val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-        val request = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
+        val clientId = BuildConfig.GOOGLE_WEB_CLIENT_ID.trim()
 
         scope.launch {
             try {
-                val result = credentialManager.getCredential(activity, request)
-                val credential = result.credential
-                if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                    val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
-                    val idToken = googleIdTokenCredential.idToken
-                    val authCredential = GoogleAuthProvider.getCredential(idToken, null)
-                    Firebase.auth.signInWithCredential(authCredential).await()
-                    onSuccess()
+                if (clientId.isNotEmpty()) {
+                    val credentialManager = CredentialManager.create(context)
+                    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+                    val request = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
+
+                    val result = credentialManager.getCredential(activity, request)
+                    val credential = result.credential
+                    if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                        val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
+                        val idToken = googleIdTokenCredential.idToken
+                        val authCredential = GoogleAuthProvider.getCredential(idToken, null)
+                        Firebase.auth.signInWithCredential(authCredential).await()
+                        onSuccess()
+                    } else {
+                        onError("Unexpected credential format received.")
+                    }
                 } else {
-                    onError("Unexpected credential format received.")
+                    val provider = OAuthProvider.newBuilder("google.com").build()
+                    Firebase.auth.startActivityForSignInWithProvider(activity, provider).await()
+                    onSuccess()
                 }
             } catch (e: GetCredentialCancellationException) {
                 Log.w(TAG, "Google Sign-In was cancelled by user: ${e.message}")

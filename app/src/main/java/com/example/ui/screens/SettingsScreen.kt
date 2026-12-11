@@ -195,7 +195,7 @@ fun SettingsScreen(
                             onCheckedChange = {
                                 twoFactorAuth = it
                                 onToggleTwoFactor?.invoke(it)
-                                Toast.makeText(context, if (it) "Two-step SMS verification enabled" else "2-step verification disabled", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, if (it) "Two-step email verification enabled" else "2-step verification disabled", Toast.LENGTH_SHORT).show()
                             }
                         )
                     }
