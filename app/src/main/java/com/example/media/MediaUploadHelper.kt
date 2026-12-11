@@ -92,3 +92,95 @@ object MediaUploadHelper {
     }
     suspend fun compressImageToJpeg(context: Context, inputUri: Uri): File = withContext(Dispatchers.IO) {
         val outFile = File
+    suspend fun compressImageToJpeg(context: Context, inputUri: Uri): File = withContext(Dispatchers.IO) {
+        val outFile = File(context.cacheDir, "lyvel_img_${System.currentTimeMillis()}.jpg")
+        try {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(inputUri)?.use { stream -> BitmapFactory.decodeStream(stream, null, boundsOpts) }
+            val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
+            var sampleSize = 1
+            while (maxDim / sampleSize > 1600) { sampleSize *= 2 }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val bitmap = context.contentResolver.openInputStream(inputUri)?.use { stream -> BitmapFactory.decodeStream(stream, null, decodeOpts) }
+            if (bitmap != null) {
+                FileOutputStream(outFile).use { fos -> bitmap.compress(Bitmap.CompressFormat.JPEG, 85, fos) }
+                bitmap.recycle()
+                return@withContext outFile
+            }
+        } catch (e: Exception) { Log.w(MEDIA_TAG, "Image fallback: ${e.message}") }
+        copyUriToCacheFile(context, inputUri, outFile.name)
+    }
+
+    private suspend fun copyUriToCacheFile(context: Context, uri: Uri, fileName: String): File = withContext(Dispatchers.IO) {
+        val outFile = File(context.cacheDir, fileName)
+        context.contentResolver.openInputStream(uri)?.use { input -> FileOutputStream(outFile).use { output -> input.copyTo(output) } } ?: throw IllegalStateException("Unable to read file.")
+        outFile
+    }
+
+    suspend fun uploadImageToCloudinary(context: Context, localImageFile: File, folder: String = "lyvel_posts", onProgress: (Float) -> Unit = {}): CloudinaryMediaResult = withContext(Dispatchers.IO) {
+        onProgress(0.1f)
+        val url = "https://api.cloudinary.com/v1_1/$DEFAULT_CLOUDINARY_CLOUD_NAME/image/upload"
+        val requestBody = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("upload_preset", DEFAULT_CLOUDINARY_UPLOAD_PRESET)
+            .addFormDataPart("folder", folder)
+            .addFormDataPart("file", localImageFile.name, localImageFile.asRequestBody("image/jpeg".toMediaTypeOrNull())).build()
+        onProgress(0.4f)
+        val request = Request.Builder().url(url).post(requestBody).build()
+        onProgress(0.7f)
+        httpClient.newCall(request).execute().use { response ->
+            val bodyString = response.body?.string() ?: throw IllegalStateException("Empty response")
+            if (!response.isSuccessful) throw IllegalStateException("Image upload failed (${response.code}): $bodyString")
+            val json = JSONObject(bodyString)
+            onProgress(1f)
+            CloudinaryMediaResult(json.getString("secure_url"), json.optString("public_id", ""))
+        }
+    }
+
+    suspend fun uploadVideoToCloudinary(context: Context, localVideoFile: File, folder: String = "lyvel_videos", onProgress: (Float) -> Unit = {}): CloudinaryMediaResult = withContext(Dispatchers.IO) {
+        onProgress(0.1f)
+        val url = "https://api.cloudinary.com/v1_1/$DEFAULT_CLOUDINARY_CLOUD_NAME/video/upload"
+        val requestBody = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("upload_preset", DEFAULT_CLOUDINARY_UPLOAD_PRESET)
+            .addFormDataPart("folder", folder)
+            .addFormDataPart("file", localVideoFile.name, localVideoFile.asRequestBody("video/mp4".toMediaTypeOrNull())).build()
+        onProgress(0.4f)
+        val request = Request.Builder().url(url).post(requestBody).build()
+        onProgress(0.7f)
+        httpClient.newCall(request).execute().use { response ->
+            val bodyString = response.body?.string() ?: throw IllegalStateException("Empty response")
+            if (!response.isSuccessful) throw IllegalStateException("Video upload failed (${response.code}): $bodyString")
+            val json = JSONObject(bodyString)
+            onProgress(1f)
+            CloudinaryMediaResult(json.getString("secure_url"), json.optString("public_id", ""))
+        }
+    }
+
+    fun optimizeCloudinaryUrl(url: String?, maxWidth: Int = 1080, isCropFill: Boolean = false, height: Int? = null): String {
+        if (url.isNullOrBlank()) return ""
+        if (!url.contains("cloudinary.com") || url.contains("/f_auto,q_auto") || url.contains("/f_auto/")) return url
+        val uploadMarker = "/upload/"
+        val uploadIdx = url.indexOf(uploadMarker)
+        if (uploadIdx == -1) return url
+        val transform = buildString {
+            append("f_auto,q_auto")
+            if (maxWidth > 0) append(",w_$maxWidth")
+            if (height != null && height > 0) append(",h_$height")
+            if (isCropFill) append(",c_fill") else append(",c_limit")
+        }
+        val prefix = url.substring(0, uploadIdx + uploadMarker.length)
+        val rest = url.substring(uploadIdx + uploadMarker.length)
+        return "$prefix$transform/$rest"
+    }
+
+    fun optimizeCloudinaryVideoUrl(url: String?, maxResolution: Int = 720): String {
+        if (url.isNullOrBlank()) return ""
+        if (!url.contains("cloudinary.com") || url.contains("/q_auto,vc_auto") || url.contains("/vc_auto/")) return url
+        val uploadMarker = "/upload/"
+        val uploadIdx = url.indexOf(uploadMarker)
+        if (uploadIdx == -1) return url
+        val transform = "q_auto,vc_auto,w_$maxResolution,c_limit"
+        val prefix = url.substring(0, uploadIdx + uploadMarker.length)
+        val rest = url.substring(uploadIdx + uploadMarker.length)
+        return "$prefix$transform/$rest"
+    }
+    }
