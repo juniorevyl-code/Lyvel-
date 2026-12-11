@@ -176,7 +176,10 @@ fun LiveStreamScreen(
         }
         if (backdropUrl.isNotBlank()) {
             AsyncImage(
-                model = backdropUrl,
+                model = com.example.media.MediaUploadHelper.optimizeCloudinaryUrl(
+                    url = backdropUrl,
+                    maxWidth = 1080
+                ),
                 contentDescription = "Live Broadcast",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()

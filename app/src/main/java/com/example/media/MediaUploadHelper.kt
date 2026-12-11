@@ -37,8 +37,8 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 private const val MEDIA_TAG = "LyvelCloudinaryUpload"
-private const val CLOUDINARY_CLOUD_NAME = "lyvel"
-private const val CLOUDINARY_UPLOAD_PRESET = "ml_default"
+private const val DEFAULT_CLOUDINARY_CLOUD_NAME = "lyvel"
+private const val DEFAULT_CLOUDINARY_UPLOAD_PRESET = "ml_default"
 
 data class CloudinaryMediaResult(
     val secureUrl: String,
@@ -228,14 +228,17 @@ object MediaUploadHelper {
     suspend fun uploadImageToCloudinary(
         context: Context,
         localImageFile: File,
-        onProgress: (Float) -> Unit
+        folder: String = "lyvel_posts",
+        onProgress: (Float) -> Unit = {}
     ): CloudinaryMediaResult = withContext(Dispatchers.IO) {
         onProgress(0.1f)
-        val url = "https://api.cloudinary.com/v1_1/$CLOUDINARY_CLOUD_NAME/image/upload"
+        val cloud = DEFAULT_CLOUDINARY_CLOUD_NAME
+        val preset = DEFAULT_CLOUDINARY_UPLOAD_PRESET
+        val url = "https://api.cloudinary.com/v1_1/$cloud/image/upload"
         val requestBody = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
-            .addFormDataPart("upload_preset", CLOUDINARY_UPLOAD_PRESET)
-            .addFormDataPart("folder", "lyvel_posts")
+            .addFormDataPart("upload_preset", preset)
+            .addFormDataPart("folder", folder)
             .addFormDataPart(
                 "file",
                 localImageFile.name,
@@ -266,14 +269,17 @@ object MediaUploadHelper {
     suspend fun uploadVideoToCloudinary(
         context: Context,
         localVideoFile: File,
-        onProgress: (Float) -> Unit
+        folder: String = "lyvel_videos",
+        onProgress: (Float) -> Unit = {}
     ): CloudinaryMediaResult = withContext(Dispatchers.IO) {
         onProgress(0.1f)
-        val url = "https://api.cloudinary.com/v1_1/$CLOUDINARY_CLOUD_NAME/video/upload"
+        val cloud = DEFAULT_CLOUDINARY_CLOUD_NAME
+        val preset = DEFAULT_CLOUDINARY_UPLOAD_PRESET
+        val url = "https://api.cloudinary.com/v1_1/$cloud/video/upload"
         val requestBody = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
-            .addFormDataPart("upload_preset", CLOUDINARY_UPLOAD_PRESET)
-            .addFormDataPart("folder", "lyvel_videos")
+            .addFormDataPart("upload_preset", preset)
+            .addFormDataPart("folder", folder)
             .addFormDataPart(
                 "file",
                 localVideoFile.name,
@@ -299,5 +305,61 @@ object MediaUploadHelper {
             onProgress(1f)
             CloudinaryMediaResult(secureUrl, publicId)
         }
+    }
+
+    /**
+     * Injects Cloudinary optimization transformations (f_auto, q_auto, dimension limits).
+     * Preserves legacy Firebase Storage links and other URLs completely intact.
+     */
+    fun optimizeCloudinaryUrl(
+        url: String?,
+        maxWidth: Int = 1080,
+        isCropFill: Boolean = false,
+        height: Int? = null
+    ): String {
+        if (url.isNullOrBlank()) return ""
+        // Keep Firebase Storage or already transformed URLs intact
+        if (!url.contains("cloudinary.com") || url.contains("/f_auto,q_auto") || url.contains("/f_auto/")) {
+            return url
+        }
+        val uploadMarker = "/upload/"
+        val uploadIdx = url.indexOf(uploadMarker)
+        if (uploadIdx == -1) return url
+
+        val transform = buildString {
+            append("f_auto,q_auto")
+            if (maxWidth > 0) {
+                append(",w_$maxWidth")
+            }
+            if (height != null && height > 0) {
+                append(",h_$height")
+            }
+            if (isCropFill) {
+                append(",c_fill")
+            } else {
+                append(",c_limit")
+            }
+        }
+        val prefix = url.substring(0, uploadIdx + uploadMarker.length)
+        val rest = url.substring(uploadIdx + uploadMarker.length)
+        return "$prefix$transform/$rest"
+    }
+
+    /**
+     * Injects Cloudinary video optimizations (auto bitrate & quality).
+     */
+    fun optimizeCloudinaryVideoUrl(url: String?, maxResolution: Int = 720): String {
+        if (url.isNullOrBlank()) return ""
+        if (!url.contains("cloudinary.com") || url.contains("/q_auto,vc_auto") || url.contains("/vc_auto/")) {
+            return url
+        }
+        val uploadMarker = "/upload/"
+        val uploadIdx = url.indexOf(uploadMarker)
+        if (uploadIdx == -1) return url
+
+        val transform = "q_auto,vc_auto,w_$maxResolution,c_limit"
+        val prefix = url.substring(0, uploadIdx + uploadMarker.length)
+        val rest = url.substring(uploadIdx + uploadMarker.length)
+        return "$prefix$transform/$rest"
     }
 }

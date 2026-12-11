@@ -145,4 +145,49 @@ class LyvelSocialRepositoryTest {
         val emptyLogin = authRepo.login("", "")
         assertTrue(emptyLogin is LoginOutcome.Error)
     }
+
+    @Test
+    fun cloudinary_urlOptimizationAndLegacyFirebasePreservation_workCorrectly() {
+        val rawCloudinaryImg = "https://res.cloudinary.com/lyvel/image/upload/v1700000000/lyvel_posts/sample.jpg"
+        val optimizedImg = com.example.media.MediaUploadHelper.optimizeCloudinaryUrl(
+            url = rawCloudinaryImg,
+            maxWidth = 1080
+        )
+        assertEquals(
+            "https://res.cloudinary.com/lyvel/image/upload/f_auto,q_auto,w_1080,c_limit/v1700000000/lyvel_posts/sample.jpg",
+            optimizedImg
+        )
+
+        val rawCloudinaryVid = "https://res.cloudinary.com/lyvel/video/upload/v1700000000/lyvel_videos/clip.mp4"
+        val optimizedVid = com.example.media.MediaUploadHelper.optimizeCloudinaryVideoUrl(rawCloudinaryVid, 720)
+        assertEquals(
+            "https://res.cloudinary.com/lyvel/video/upload/q_auto,vc_auto,w_720,c_limit/v1700000000/lyvel_videos/clip.mp4",
+            optimizedVid
+        )
+
+        // Legacy Firebase Storage links must be preserved untouched
+        val legacyFirebaseUrl = "https://firebasestorage.googleapis.com/v0/b/mybucket/o/old_post.jpg?alt=media&token=abc"
+        assertEquals(
+            legacyFirebaseUrl,
+            com.example.media.MediaUploadHelper.optimizeCloudinaryUrl(legacyFirebaseUrl, 1080)
+        )
+        assertEquals(
+            legacyFirebaseUrl,
+            com.example.media.MediaUploadHelper.optimizeCloudinaryVideoUrl(legacyFirebaseUrl, 720)
+        )
+    }
+
+    @Test
+    fun repository_rejectsTemporaryLocalUrisInChatsAndProfiles() {
+        val repo = LyvelSocialRepository()
+        val user = com.example.model.UserSummary("u_2", "sam", "Sam", "")
+        val thread = repo.getOrCreateChatWithUser(user)
+
+        repo.sendMessage(thread.id, "", "content://media/external/images/media/123")
+        assertTrue(repo.state.value.messagesByChatId[thread.id].orEmpty().isEmpty())
+        assertNotNull(repo.state.value.uploadError)
+
+        repo.updateProfile("Sam", "Bio", "", "file:///data/user/0/com.example/cache/temp.jpg")
+        assertEquals("", repo.state.value.currentUser.avatarUrl)
+    }
 }

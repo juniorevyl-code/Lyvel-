@@ -328,7 +328,12 @@ fun ExploreScreen(
                                 .clickable { onPostClick(post) }
                         ) {
                             AsyncImage(
-                                model = post.mediaUrl,
+                                model = com.example.media.MediaUploadHelper.optimizeCloudinaryUrl(
+                                    url = post.mediaUrl,
+                                    maxWidth = 500,
+                                    isCropFill = true,
+                                    height = 500
+                                ),
                                 contentDescription = if (isVideo) "Explore video" else "Explore photo",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()

@@ -49,6 +49,7 @@ import com.example.ui.theme.TextBackgroundPreset
 import com.example.ui.theme.lyvelTextBackground
 import com.example.ui.viewmodel.LyvelViewModel
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import kotlinx.coroutines.launch
 
 @Composable
 fun MessagesScreen(
@@ -62,6 +63,7 @@ fun MessagesScreen(
         BackHandler {
             viewModel.setActiveChatThread(null)
         }
+        val context = LocalContext.current
         ChatRoomView(
             thread = thread,
             allThreads = state.chatThreads,
@@ -76,6 +78,9 @@ fun MessagesScreen(
             },
             onSendMessage = { text, mediaUrl ->
                 viewModel.sendMessage(thread.id, text, mediaUrl)
+            },
+            onSendMediaMessage = { uriString, isVideo ->
+                viewModel.sendMediaMessage(context, thread.id, uriString, isVideo)
             },
             onReact = { msgId, emoji ->
                 viewModel.reactToMessage(thread.id, msgId, emoji)
@@ -458,6 +463,7 @@ private fun ChatRoomView(
     onMarkChatRead: () -> Unit,
     onToggleMessageRead: (String, Boolean) -> Unit,
     onSendMessage: (String, String?) -> Unit,
+    onSendMediaMessage: suspend (String, Boolean) -> Result<Unit>,
     onReact: (String, String) -> Unit,
     onDelete: (String, Boolean) -> Unit,
     onDeleteChat: () -> Unit,
@@ -467,9 +473,11 @@ private fun ChatRoomView(
 ) {
     val context = LocalContext.current
     val globalAppearance = LocalLyvelAppearance.current
+    val scope = rememberCoroutineScope()
     var inputText by remember { mutableStateOf("") }
     var selectedMessageForOptions by remember { mutableStateOf<DirectMessage?>(null) }
     var showChatOptions by remember { mutableStateOf(false) }
+    var isUploadingMedia by remember { mutableStateOf(false) }
 
     // Mark messages in this chat as read only once the user opens/views the chat room
     LaunchedEffect(thread.id, messages.size) {
@@ -484,8 +492,26 @@ private fun ChatRoomView(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            onSendMessage("", uri.toString())
-            Toast.makeText(context, "Photo sent from phone!", Toast.LENGTH_SHORT).show()
+            scope.launch {
+                isUploadingMedia = true
+                val uriStr = uri.toString()
+                val isVideo = com.example.media.MediaUploadHelper.isVideoUri(context, uriStr)
+                val result = onSendMediaMessage(uriStr, isVideo)
+                isUploadingMedia = false
+                if (result.isSuccess) {
+                    Toast.makeText(
+                        context,
+                        if (isVideo) "Video uploaded & sent!" else "Photo uploaded & sent!",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    Toast.makeText(
+                        context,
+                        "Upload failed: ${result.exceptionOrNull()?.localizedMessage ?: "Please check your internet connection."}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
         }
     }
 
@@ -584,13 +610,21 @@ private fun ChatRoomView(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         IconButton(
+                            enabled = !isUploadingMedia,
                             onClick = {
                                 mediaAttachmentLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                                 )
                             }
                         ) {
-                            Icon(Icons.Outlined.Image, contentDescription = "Attach Photo", tint = MaterialTheme.colorScheme.primary)
+                            if (isUploadingMedia) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(Icons.Outlined.Image, contentDescription = "Attach Photo or Video", tint = MaterialTheme.colorScheme.primary)
+                            }
                         }
 
                         OutlinedTextField(
@@ -763,15 +797,33 @@ private fun ChatRoomView(
                             ) {
                                 Column {
                                     if (msg.mediaUrl != null) {
-                                        AsyncImage(
-                                            model = msg.mediaUrl,
-                                            contentDescription = "Message media",
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(160.dp)
-                                                .clip(RoundedCornerShape(8.dp))
-                                        )
+                                        val isChatVideo = msg.mediaType == "video" ||
+                                            com.example.media.MediaUploadHelper.isVideoUri(context, msg.mediaUrl)
+                                        if (isChatVideo) {
+                                            com.example.ui.components.LyvelVideoPlayer(
+                                                videoUrl = msg.mediaUrl,
+                                                autoPlay = false,
+                                                initiallyMuted = true,
+                                                showNativeController = true,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(180.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                            )
+                                        } else {
+                                            AsyncImage(
+                                                model = com.example.media.MediaUploadHelper.optimizeCloudinaryUrl(
+                                                    url = msg.mediaUrl,
+                                                    maxWidth = 800
+                                                ),
+                                                contentDescription = "Message media",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(160.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                            )
+                                        }
                                         if (msg.text.isNotBlank()) {
                                             Spacer(modifier = Modifier.height(6.dp))
                                         }

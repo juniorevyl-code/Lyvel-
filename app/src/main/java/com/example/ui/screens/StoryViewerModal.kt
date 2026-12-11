@@ -117,7 +117,10 @@ fun StoryViewerModal(
             )
         } else {
             AsyncImage(
-                model = story.mediaUrl,
+                model = com.example.media.MediaUploadHelper.optimizeCloudinaryUrl(
+                    url = story.mediaUrl,
+                    maxWidth = 1080
+                ),
                 contentDescription = "Story Media",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()

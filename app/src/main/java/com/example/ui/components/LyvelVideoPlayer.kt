@@ -47,14 +47,18 @@ fun LyvelVideoPlayer(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    var isMuted by remember(videoUrl) { mutableStateOf(initiallyMuted) }
-    var isPlaying by remember(videoUrl) { mutableStateOf(autoPlay) }
-    var isBuffering by remember(videoUrl) { mutableStateOf(true) }
-    var reportedView by remember(videoUrl) { mutableStateOf(false) }
+    val optimizedUrl = remember(videoUrl) {
+        com.example.media.MediaUploadHelper.optimizeCloudinaryVideoUrl(videoUrl, maxResolution = 720)
+    }
 
-    val exoPlayer = remember(videoUrl) {
+    var isMuted by remember(optimizedUrl) { mutableStateOf(initiallyMuted) }
+    var isPlaying by remember(optimizedUrl) { mutableStateOf(autoPlay) }
+    var isBuffering by remember(optimizedUrl) { mutableStateOf(true) }
+    var reportedView by remember(optimizedUrl) { mutableStateOf(false) }
+
+    val exoPlayer = remember(optimizedUrl) {
         ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(Uri.parse(videoUrl)))
+            setMediaItem(MediaItem.fromUri(Uri.parse(optimizedUrl)))
             repeatMode = Player.REPEAT_MODE_ONE
             volume = if (initiallyMuted) 0f else 1f
             playWhenReady = autoPlay

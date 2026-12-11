@@ -386,7 +386,12 @@ fun LyvelAvatar(
         }
 
         AsyncImage(
-            model = avatarUrl,
+            model = com.example.media.MediaUploadHelper.optimizeCloudinaryUrl(
+                url = avatarUrl,
+                maxWidth = 300,
+                isCropFill = true,
+                height = 300
+            ),
             contentDescription = "Avatar",
             contentScale = ContentScale.Crop,
             modifier = Modifier

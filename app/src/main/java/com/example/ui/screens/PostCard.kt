@@ -258,7 +258,10 @@ fun PostCard(
                     modifier = Modifier.fillMaxSize()
                 ) { page ->
                     AsyncImage(
-                        model = allMedia[page],
+                        model = com.example.media.MediaUploadHelper.optimizeCloudinaryUrl(
+                            url = allMedia[page],
+                            maxWidth = 1080
+                        ),
                         contentDescription = "Post Media",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

@@ -394,7 +394,10 @@ private fun ReelItemPage(
             )
         } else {
             AsyncImage(
-                model = thumbnailSource,
+                model = com.example.media.MediaUploadHelper.optimizeCloudinaryUrl(
+                    url = thumbnailSource,
+                    maxWidth = 720
+                ),
                 contentDescription = "Reel Content",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()

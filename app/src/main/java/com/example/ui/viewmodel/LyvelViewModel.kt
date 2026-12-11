@@ -131,6 +131,13 @@ class LyvelViewModel(
     ) = repository.createReel(thumbnailUrl, description, hashtags, musicTitle, videoUrl, learnCategory, isAgeRestricted)
 
     // Messaging & Read/Unread Interactions
+    suspend fun sendMediaMessage(
+        context: Context,
+        chatId: String,
+        mediaUriString: String,
+        isVideo: Boolean
+    ): Result<Unit> = repository.sendMediaMessage(context, chatId, mediaUriString, isVideo)
+
     fun sendMessage(chatId: String, text: String, mediaUrl: String? = null) =
         repository.sendMessage(chatId, text, mediaUrl)
     fun markChatAsRead(chatId: String) = repository.markChatAsRead(chatId)

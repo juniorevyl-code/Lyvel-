@@ -150,6 +150,7 @@ data class FirestorePost(
     val type: String = "image",
     val mediaUrl: String = "",
     val videoUrl: String? = null,
+    val cloudinaryPublicId: String? = null,
     val additionalMediaUrls: List<String> = emptyList(),
     val caption: String = "",
     val hashtags: List<String> = emptyList(),
@@ -181,6 +182,7 @@ data class FirestorePost(
             type = resolvedType,
             mediaUrl = resolvedMedia,
             videoUrl = videoUrl ?: if (resolvedType == "video") resolvedMedia else null,
+            cloudinaryPublicId = cloudinaryPublicId,
             additionalMediaUrls = additionalMediaUrls,
             caption = caption,
             hashtags = hashtags,
@@ -211,6 +213,7 @@ data class FirestoreStory(
     val mediaType: String = "image",
     val mediaUrl: String = "",
     val videoUrl: String? = null,
+    val cloudinaryPublicId: String? = null,
     val caption: String = "",
     val stickers: List<String> = emptyList(),
     val musicTrack: String? = null,
@@ -238,6 +241,7 @@ data class FirestoreStory(
             mediaType = resolvedType,
             mediaUrl = resolvedMedia,
             videoUrl = videoUrl ?: if (resolvedType == "video") resolvedMedia else null,
+            cloudinaryPublicId = cloudinaryPublicId,
             caption = caption,
             stickers = stickers,
             musicTrack = musicTrack,
@@ -382,6 +386,8 @@ data class FirestoreDirectMessage(
     val senderName: String = "",
     val text: String = "",
     val mediaUrl: String? = null,
+    val mediaType: String? = null,
+    val cloudinaryPublicId: String? = null,
     val read: Boolean = false,
     val delivered: Boolean = true,
     val reactionEmoji: String? = null,
@@ -395,11 +401,22 @@ data class FirestoreDirectMessage(
         senderName = senderName,
         text = text,
         mediaUrl = mediaUrl,
+        mediaType = mediaType,
+        cloudinaryPublicId = cloudinaryPublicId,
         timestamp = createdAt?.toDate()?.time ?: System.currentTimeMillis(),
         isRead = read,
         isDelivered = delivered,
         reactionEmoji = reactionEmoji
     )
+}
+
+private fun isTemporaryLocalUri(url: String?): Boolean {
+    if (url.isNullOrBlank()) return false
+    val lower = url.trim().lowercase()
+    return lower.startsWith("content://") ||
+        lower.startsWith("file://") ||
+        lower.startsWith("/data/") ||
+        lower.startsWith("/storage/")
 }
 
 class FirestoreSocialDataSource(
@@ -728,12 +745,16 @@ class FirestoreSocialDataSource(
         hashtags: List<String>,
         location: String?,
         learnCategory: String? = null,
-        ageRestricted: Boolean = false
+        ageRestricted: Boolean = false,
+        cloudinaryPublicId: String? = null
     ): Result<Unit> {
         var docPath = "posts/$postId"
         return try {
             val uid = requireUserId()
             require(postId.matches(Regex("^[a-zA-Z0-9_\\-]+$"))) { "Invalid post ID" }
+            require(!isTemporaryLocalUri(mediaUrl) && !isTemporaryLocalUri(videoUrl)) {
+                "Temporary local URI cannot be stored in Firestore. Upload media to Cloudinary first."
+            }
             db.enableNetwork().await()
             val cleanType = if (type == "video") "video" else "image"
             val validLearnCategory = learnCategory?.trim()?.lowercase()
@@ -748,6 +769,7 @@ class FirestoreSocialDataSource(
                 "type" to cleanType,
                 "mediaUrl" to mediaUrl.take(2048),
                 "videoUrl" to if (cleanType == "video") (videoUrl ?: mediaUrl).take(2048) else null,
+                "cloudinaryPublicId" to cloudinaryPublicId?.take(256),
                 "caption" to caption.take(2200),
                 "hashtags" to hashtags.take(30),
                 "location" to location?.takeIf { it.isNotBlank() }?.take(120),
@@ -768,6 +790,38 @@ class FirestoreSocialDataSource(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateUserProfile(
+        userId: String,
+        fullName: String,
+        bio: String,
+        website: String,
+        avatarUrl: String
+    ): Result<Unit> {
+        val docPath = "users/$userId"
+        return try {
+            val uid = requireUserId()
+            if (uid != userId) {
+                return Result.failure(IllegalStateException("Cannot modify another user's profile."))
+            }
+            require(!isTemporaryLocalUri(avatarUrl)) {
+                "Temporary local avatar URI cannot be stored in Firestore. Upload photo to Cloudinary first."
+            }
+            db.enableNetwork().await()
+            val updates = mapOf(
+                "fullName" to fullName.take(64).ifBlank { "Lyvel User" },
+                "bio" to bio.take(500),
+                "website" to website.take(200),
+                "avatarUrl" to avatarUrl.take(2048),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("users").document(userId).update(updates).await()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
         }
     }
@@ -818,12 +872,16 @@ class FirestoreSocialDataSource(
         caption: String,
         stickers: List<String>,
         musicTrack: String?,
-        expiresAtMs: Long
+        expiresAtMs: Long,
+        cloudinaryPublicId: String? = null
     ): Result<Unit> {
         var docPath = "stories/$storyId"
         return try {
             val uid = requireUserId()
             require(storyId.matches(Regex("^[a-zA-Z0-9_\\-]+$"))) { "Invalid story ID" }
+            require(!isTemporaryLocalUri(mediaUrl) && !isTemporaryLocalUri(videoUrl)) {
+                "Temporary local URI cannot be stored in Firestore. Upload story media to Cloudinary first."
+            }
             db.enableNetwork().await()
             val cleanType = if (mediaType == "video") "video" else "image"
             val docRef = db.collection("stories").document(storyId)
@@ -836,6 +894,7 @@ class FirestoreSocialDataSource(
                 "mediaType" to cleanType,
                 "mediaUrl" to mediaUrl.take(2048),
                 "videoUrl" to if (cleanType == "video") (videoUrl ?: mediaUrl).take(2048) else null,
+                "cloudinaryPublicId" to cloudinaryPublicId?.take(256),
                 "caption" to caption.take(500),
                 "stickers" to stickers.take(10),
                 "musicTrack" to musicTrack?.takeIf { it.isNotBlank() }?.take(120),
@@ -1031,7 +1090,9 @@ class FirestoreSocialDataSource(
         senderName: String,
         text: String,
         mediaUrl: String?,
-        markRead: Boolean
+        markRead: Boolean,
+        mediaType: String? = null,
+        cloudinaryPublicId: String? = null
     ): Result<Unit> {
         val uid = try {
             requireUserId()
@@ -1040,11 +1101,14 @@ class FirestoreSocialDataSource(
         }
         val chatPath = "users/$uid/chats/${thread.id}"
         return try {
+            require(!isTemporaryLocalUri(mediaUrl)) {
+                "Temporary local URI cannot be sent in chat messages. Upload media to Cloudinary first."
+            }
             db.enableNetwork().await()
             val chatRef = db.collection("users").document(uid).collection("chats").document(thread.id)
             val existingChat = chatRef.get(Source.SERVER).await()
             val nowMs = System.currentTimeMillis()
-            val preview = if (text.isNotBlank()) text.take(1000) else "Shared media"
+            val preview = if (text.isNotBlank()) text.take(1000) else if (mediaType == "video") "Sent a video" else "Shared photo"
             if (!existingChat.exists()) {
                 val threadPayload = mapOf(
                     "userId" to uid,
@@ -1081,6 +1145,8 @@ class FirestoreSocialDataSource(
                 "senderName" to senderName.take(64),
                 "text" to text.take(2000),
                 "mediaUrl" to mediaUrl?.take(2048),
+                "mediaType" to mediaType,
+                "cloudinaryPublicId" to cloudinaryPublicId?.take(256),
                 "read" to markRead,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()

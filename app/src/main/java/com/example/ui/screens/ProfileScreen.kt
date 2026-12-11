@@ -329,7 +329,12 @@ fun ProfileScreen(
                                     modifier = Modifier.width(62.dp)
                                 ) {
                                     AsyncImage(
-                                        model = highlight.coverUrl,
+                                        model = com.example.media.MediaUploadHelper.optimizeCloudinaryUrl(
+                                            url = highlight.coverUrl,
+                                            maxWidth = 300,
+                                            isCropFill = true,
+                                            height = 300
+                                        ),
                                         contentDescription = highlight.title,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier
@@ -416,7 +421,12 @@ fun ProfileScreen(
                                                     .clickable { onPostClick(post) }
                                             ) {
                                                 AsyncImage(
-                                                    model = post.mediaUrl,
+                                                    model = com.example.media.MediaUploadHelper.optimizeCloudinaryUrl(
+                                                        url = post.mediaUrl,
+                                                        maxWidth = 500,
+                                                        isCropFill = true,
+                                                        height = 500
+                                                    ),
                                                     contentDescription = if (isVideo) "Post video" else "Post photo",
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier.fillMaxSize()
@@ -467,7 +477,12 @@ fun ProfileScreen(
                                                     .clickable { onReelClick() }
                                             ) {
                                                 AsyncImage(
-                                                    model = reel.displayThumbnailSource(),
+                                                    model = com.example.media.MediaUploadHelper.optimizeCloudinaryUrl(
+                                                        url = reel.displayThumbnailSource(),
+                                                        maxWidth = 500,
+                                                        isCropFill = true,
+                                                        height = 660
+                                                    ),
                                                     contentDescription = "Short video",
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier.fillMaxSize()
@@ -650,14 +665,20 @@ private fun EditProfileSheet(
         if (uri != null) {
             coroutineScope.launch {
                 isUploadingAvatar = true
+                var compressed: java.io.File? = null
                 try {
-                    val compressed = MediaUploadHelper.compressImageToJpeg(context, uri)
-                    val result = MediaUploadHelper.uploadImageToCloudinary(context, compressed) { _ -> }
+                    compressed = MediaUploadHelper.compressImageToJpeg(context, uri)
+                    val result = MediaUploadHelper.uploadImageToCloudinary(
+                        context = context,
+                        localImageFile = compressed,
+                        folder = "lyvel_avatars"
+                    ) { _ -> }
                     avatarUrl = result.secureUrl
-                    Toast.makeText(context, "Profile picture uploaded to Cloudinary!", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Profile picture uploaded! Tap Save to keep changes.", Toast.LENGTH_SHORT).show()
                 } catch (e: Exception) {
                     Toast.makeText(context, "Upload failed: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
                 } finally {
+                    runCatching { compressed?.delete() }
                     isUploadingAvatar = false
                 }
             }
@@ -677,7 +698,12 @@ private fun EditProfileSheet(
 
             // Current Avatar Preview
             AsyncImage(
-                model = avatarUrl,
+                model = com.example.media.MediaUploadHelper.optimizeCloudinaryUrl(
+                    url = avatarUrl,
+                    maxWidth = 300,
+                    isCropFill = true,
+                    height = 300
+                ),
                 contentDescription = "Profile Picture",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier

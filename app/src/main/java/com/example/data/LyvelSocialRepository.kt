@@ -11,7 +11,6 @@ import com.example.model.*
 import com.example.network.NetworkConnectivityObserver
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
-import com.google.firebase.storage.storage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -707,7 +706,8 @@ class LyvelSocialRepository(
                     hashtags = hashtags,
                     location = location,
                     learnCategory = validLearnCategory,
-                    ageRestricted = isAgeRestricted
+                    ageRestricted = isAgeRestricted,
+                    cloudinaryPublicId = uploadResult.publicId
                 )
                 createResult.getOrThrow()
 
@@ -776,7 +776,13 @@ class LyvelSocialRepository(
             var compressedImage: java.io.File? = null
             return try {
                 var finalMediaUrl = mediaUriString
-                if (isLocalMedia && isCloudAuthenticated()) {
+                var cloudinaryPublicId: String? = null
+                if (isLocalMedia) {
+                    if (!isCloudAuthenticated()) {
+                        val msg = "Please sign in to upload and publish photos."
+                        _state.update { it.copy(uploadState = UploadProgressState.Idle, uploadError = msg) }
+                        return Result.failure(IllegalStateException(msg))
+                    }
                     _state.update {
                         it.copy(uploadState = UploadProgressState.Compressing(0.5f), uploadError = null)
                     }
@@ -784,11 +790,13 @@ class LyvelSocialRepository(
                     _state.update { it.copy(uploadState = UploadProgressState.Uploading(0f)) }
                     val uploadResult = MediaUploadHelper.uploadImageToCloudinary(
                         context = context,
-                        localImageFile = compressedImage
+                        localImageFile = compressedImage,
+                        folder = "lyvel_posts"
                     ) { pct ->
                         _state.update { it.copy(uploadState = UploadProgressState.Uploading(pct)) }
                     }
                     finalMediaUrl = uploadResult.secureUrl
+                    cloudinaryPublicId = uploadResult.publicId
                 }
 
                 if (isCloudAuthenticated()) {
@@ -805,7 +813,8 @@ class LyvelSocialRepository(
                         hashtags = hashtags,
                         location = location,
                         learnCategory = validLearnCategory,
-                        ageRestricted = isAgeRestricted
+                        ageRestricted = isAgeRestricted,
+                        cloudinaryPublicId = cloudinaryPublicId
                     ).getOrThrow()
                 }
 
@@ -818,6 +827,7 @@ class LyvelSocialRepository(
                     type = "image",
                     mediaUrl = finalMediaUrl,
                     videoUrl = null,
+                    cloudinaryPublicId = cloudinaryPublicId,
                     caption = cleanCaption,
                     hashtags = hashtags,
                     location = location,
@@ -1119,13 +1129,8 @@ class LyvelSocialRepository(
         }
         if (isCloudAuthenticated()) {
             repoScope.launch {
+                // Media cleanup (Cloudinary / legacy Storage) runs strictly server-side via Firestore onDelete Cloud Function
                 firestoreDataSource?.deletePost(postId)
-                val urlsToClean = listOfNotNull(targetPost?.mediaUrl, targetPost?.videoUrl)
-                    .distinct()
-                    .filter { it.startsWith("https://firebasestorage") }
-                urlsToClean.forEach { storageUrl ->
-                    runCatching { Firebase.storage.getReferenceFromUrl(storageUrl).delete().await() }
-                }
             }
         }
     }
@@ -1373,7 +1378,13 @@ class LyvelSocialRepository(
         return try {
             var finalMediaUrl = mediaUriString
             var finalVideoUrl: String? = if (isVideo) mediaUriString else null
-            if (isLocalMedia && isCloudAuthenticated()) {
+            var cloudinaryPublicId: String? = null
+            if (isLocalMedia) {
+                if (!isCloudAuthenticated()) {
+                    val msg = "Please sign in to upload and publish stories."
+                    _state.update { it.copy(uploadState = UploadProgressState.Idle, uploadError = msg) }
+                    return Result.failure(IllegalStateException(msg))
+                }
                 if (isVideo) {
                     _state.update { it.copy(uploadState = UploadProgressState.Compressing(0f), uploadError = null) }
                     compressedFile = MediaUploadHelper.compressVideoToMp4(context, parsedUri) { pct ->
@@ -1382,24 +1393,28 @@ class LyvelSocialRepository(
                     _state.update { it.copy(uploadState = UploadProgressState.Uploading(0f)) }
                     val uploadResult = MediaUploadHelper.uploadVideoToCloudinary(
                         context = context,
-                        localVideoFile = compressedFile
+                        localVideoFile = compressedFile,
+                        folder = "lyvel_stories"
                     ) { pct ->
                         _state.update { it.copy(uploadState = UploadProgressState.Uploading(pct)) }
                     }
                     val uploadedUrl = uploadResult.secureUrl
                     finalMediaUrl = uploadedUrl
                     finalVideoUrl = uploadedUrl
+                    cloudinaryPublicId = uploadResult.publicId
                 } else {
                     _state.update { it.copy(uploadState = UploadProgressState.Compressing(0.5f), uploadError = null) }
                     compressedFile = MediaUploadHelper.compressImageToJpeg(context, parsedUri)
                     _state.update { it.copy(uploadState = UploadProgressState.Uploading(0f)) }
                     val uploadResult = MediaUploadHelper.uploadImageToCloudinary(
                         context = context,
-                        localImageFile = compressedFile
+                        localImageFile = compressedFile,
+                        folder = "lyvel_stories"
                     ) { pct ->
                         _state.update { it.copy(uploadState = UploadProgressState.Uploading(pct)) }
                     }
                     finalMediaUrl = uploadResult.secureUrl
+                    cloudinaryPublicId = uploadResult.publicId
                 }
             }
 
@@ -1416,7 +1431,8 @@ class LyvelSocialRepository(
                     caption = cleanCaption,
                     stickers = stickers,
                     musicTrack = musicTrack,
-                    expiresAtMs = expiresAtMs
+                    expiresAtMs = expiresAtMs,
+                    cloudinaryPublicId = cloudinaryPublicId
                 )?.getOrThrow()
             }
 
@@ -1429,6 +1445,7 @@ class LyvelSocialRepository(
                 mediaType = if (isVideo) "video" else "image",
                 mediaUrl = finalMediaUrl,
                 videoUrl = finalVideoUrl,
+                cloudinaryPublicId = cloudinaryPublicId,
                 caption = cleanCaption,
                 stickers = stickers,
                 musicTrack = musicTrack,
@@ -2087,8 +2104,89 @@ class LyvelSocialRepository(
 
     // --- Direct Messaging & Read/Unread Operations ---
 
-    fun sendMessage(chatId: String, text: String, mediaUrl: String? = null) {
+    suspend fun sendMediaMessage(
+        context: Context,
+        chatId: String,
+        mediaUriString: String,
+        isVideo: Boolean
+    ): Result<Unit> {
+        val me = _state.value.currentUser
+        val thread = _state.value.chatThreads.firstOrNull { it.id == chatId }
+        if (thread != null && me.blockedUserIds.contains(thread.otherUser.id)) {
+            val msg = "Cannot send message to blocked user."
+            _state.update { it.copy(uploadError = msg) }
+            return Result.failure(IllegalStateException(msg))
+        }
+        val parsedUri = Uri.parse(mediaUriString)
+        val isLocal = parsedUri.scheme == "content" || parsedUri.scheme == "file"
+        if (isLocal && !isCloudAuthenticated()) {
+            val msg = "Please sign in to upload and send media in chat."
+            _state.update { it.copy(uploadError = msg) }
+            return Result.failure(IllegalStateException(msg))
+        }
+        var compressedFile: java.io.File? = null
+        return try {
+            val result = if (isLocal) {
+                if (isVideo) {
+                    _state.update { it.copy(uploadState = UploadProgressState.Compressing(0f), uploadError = null) }
+                    compressedFile = MediaUploadHelper.compressVideoToMp4(context, parsedUri) { pct ->
+                        _state.update { it.copy(uploadState = UploadProgressState.Compressing(pct)) }
+                    }
+                    _state.update { it.copy(uploadState = UploadProgressState.Uploading(0f)) }
+                    MediaUploadHelper.uploadVideoToCloudinary(
+                        context = context,
+                        localVideoFile = compressedFile,
+                        folder = "lyvel_chats"
+                    ) { pct ->
+                        _state.update { it.copy(uploadState = UploadProgressState.Uploading(pct)) }
+                    }
+                } else {
+                    _state.update { it.copy(uploadState = UploadProgressState.Compressing(0.5f), uploadError = null) }
+                    compressedFile = MediaUploadHelper.compressImageToJpeg(context, parsedUri)
+                    _state.update { it.copy(uploadState = UploadProgressState.Uploading(0f)) }
+                    MediaUploadHelper.uploadImageToCloudinary(
+                        context = context,
+                        localImageFile = compressedFile,
+                        folder = "lyvel_chats"
+                    ) { pct ->
+                        _state.update { it.copy(uploadState = UploadProgressState.Uploading(pct)) }
+                    }
+                }
+            } else {
+                com.example.media.CloudinaryMediaResult(mediaUriString, "")
+            }
+
+            _state.update { it.copy(uploadState = UploadProgressState.Idle, uploadError = null) }
+            sendMessage(
+                chatId = chatId,
+                text = "",
+                mediaUrl = result.secureUrl,
+                mediaType = if (isVideo) "video" else "image",
+                cloudinaryPublicId = result.publicId.takeIf { it.isNotBlank() }
+            )
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e("LyvelRepo", "Chat media upload failed", e)
+            val msg = e.localizedMessage ?: "Failed to upload chat media."
+            _state.update { it.copy(uploadState = UploadProgressState.Idle, uploadError = msg) }
+            Result.failure(e)
+        } finally {
+            runCatching { compressedFile?.delete() }
+        }
+    }
+
+    fun sendMessage(
+        chatId: String,
+        text: String,
+        mediaUrl: String? = null,
+        mediaType: String? = null,
+        cloudinaryPublicId: String? = null
+    ) {
         if (text.isBlank() && mediaUrl == null) return
+        if (mediaUrl != null && (mediaUrl.startsWith("content://") || mediaUrl.startsWith("file://"))) {
+            _state.update { it.copy(uploadError = "Temporary media links cannot be sent. Upload to Cloudinary first.") }
+            return
+        }
         val me = _state.value.currentUser
         val thread = _state.value.chatThreads.firstOrNull { it.id == chatId }
         if (thread != null && me.blockedUserIds.contains(thread.otherUser.id)) {
@@ -2102,6 +2200,8 @@ class LyvelSocialRepository(
             senderName = me.username,
             text = text,
             mediaUrl = mediaUrl,
+            mediaType = mediaType,
+            cloudinaryPublicId = cloudinaryPublicId,
             timestamp = System.currentTimeMillis(),
             isRead = false,
             isDelivered = true
@@ -2113,7 +2213,7 @@ class LyvelSocialRepository(
             val updatedThreads = current.chatThreads.map { t ->
                 if (t.id == chatId) {
                     t.copy(
-                        lastMessage = if (text.isNotBlank()) text else "📷 Shared media",
+                        lastMessage = if (text.isNotBlank()) text else if (mediaType == "video") "🎬 Sent a video" else "📷 Shared photo",
                         lastTimestamp = System.currentTimeMillis()
                     )
                 } else t
@@ -2150,7 +2250,9 @@ class LyvelSocialRepository(
                     senderName = me.username,
                     text = text,
                     mediaUrl = mediaUrl,
-                    markRead = false
+                    markRead = false,
+                    mediaType = mediaType,
+                    cloudinaryPublicId = cloudinaryPublicId
                 )
             }
         }
@@ -2547,6 +2649,11 @@ class LyvelSocialRepository(
     // --- Profile Operations ---
 
     fun updateProfile(fullName: String, bio: String, website: String, avatarUrl: String) {
+        val me = _state.value.currentUser
+        if (avatarUrl.startsWith("content://") || avatarUrl.startsWith("file://")) {
+            _state.update { it.copy(uploadError = "Temporary avatar URI cannot be saved. Upload to Cloudinary first.") }
+            return
+        }
         _state.update { current ->
             current.copy(
                 currentUser = current.currentUser.copy(
@@ -2556,6 +2663,17 @@ class LyvelSocialRepository(
                     avatarUrl = avatarUrl
                 )
             )
+        }
+        if (isCloudAuthenticated() && me.id.isNotBlank()) {
+            repoScope.launch {
+                firestoreDataSource?.updateUserProfile(
+                    userId = me.id,
+                    fullName = fullName,
+                    bio = bio,
+                    website = website,
+                    avatarUrl = avatarUrl
+                )
+            }
         }
     }
 

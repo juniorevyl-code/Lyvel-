@@ -200,7 +200,12 @@ private fun NotificationRow(
         if (notification.targetMediaUrl != null) {
             Spacer(modifier = Modifier.width(8.dp))
             AsyncImage(
-                model = notification.targetMediaUrl,
+                model = com.example.media.MediaUploadHelper.optimizeCloudinaryUrl(
+                    url = notification.targetMediaUrl,
+                    maxWidth = 200,
+                    isCropFill = true,
+                    height = 200
+                ),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
