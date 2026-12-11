@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 class AuthViewModel(
@@ -12,6 +13,7 @@ class AuthViewModel(
     private val repository = AuthRepository(application)
 
     val authState: StateFlow<AuthScreenState> = repository.authState
+    val activeAvatarUrl = MutableStateFlow<String?>(null)
 
     fun getAuthenticatedProfile(): AuthenticatedProfile = repository.getAuthenticatedProfile()
 
