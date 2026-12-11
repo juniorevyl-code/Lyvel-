@@ -74,118 +74,148 @@ object MediaUploadHelper {
         return false
     }
 
-    fun optimizeCloudinaryUrl(url: String, maxWidth: Int? = null, maxHeight: Int? = null, quality: String = "auto"): String {
-        if (url.isBlank() || !url.contains("/upload/")) return url
-        val w = maxWidth ?: 1080
-        val t = "f_auto,q_$quality,w_$w,c_limit"
-        return url.replace("/upload/", "/upload/$t/")
-    }
-
-    fun optimizeCloudinaryVideoUrl(url: String, maxWidth: Int? = null, quality: String = "auto"): String {
-        if (url.isBlank() || !url.contains("/upload/")) return url
-        val w = maxWidth ?: 720
-        val t = "f_auto,q_$quality,w_$w,c_limit"
-        return url.replace("/upload/", "/upload/$t/")
-    }
-
-    suspend fun compressImageToJpeg(context: Context, imageUri: Uri, onProgress: (Float) -> Unit = {}): File {
-        return withContext(Dispatchers.IO) {
-            val input = context.contentResolver.openInputStream(imageUri) ?: throw IllegalStateException("Cannot open image")
-            val bmp = BitmapFactory.decodeStream(input)
-            input.close()
-            val out = File(context.cacheDir, "lyvel_img_${System.currentTimeMillis()}.jpg")
-            FileOutputStream(out).use { fos -> bmp.compress(Bitmap.CompressFormat.JPEG, 82, fos) }
-            onProgress(1f)
-            out
-        }
-    }
-
     @OptIn(UnstableApi::class)
     suspend fun compressVideoToMp4(context: Context, inputUri: Uri, onProgress: (Float) -> Unit = {}): File {
-        val out = File(context.cacheDir, "lyvel_vid_${System.currentTimeMillis()}.mp4")
+        val outputFile = File(context.cacheDir, "lyvel_vid_${System.currentTimeMillis()}.mp4")
+        if (outputFile.exists()) outputFile.delete()
         return try {
-            transformVideo(context, inputUri, out, onProgress)
+            transformVideoWithMedia3(context, inputUri, outputFile, onProgress)
         } catch (e: CancellationException) {
-            out.delete()
+            outputFile.delete()
             throw e
         } catch (e: Exception) {
             Log.w(MEDIA_TAG, "Media3 fallback: ${e.message}", e)
-            out.delete()
-            copyUriToCache(context, inputUri, "lyvel_vid_raw_${System.currentTimeMillis()}.mp4").also { onProgress(1f) }
+            outputFile.delete()
+            copyUriToCacheFile(context, inputUri, "lyvel_vid_raw_${System.currentTimeMillis()}.mp4").also { onProgress(1f) }
         }
     }
 
     @OptIn(UnstableApi::class)
-    private suspend fun transformVideo(context: Context, inputUri: Uri, out: File, onProgress: (Float) -> Unit): File = withContext(Dispatchers.Main) {
-        suspendCancellableCoroutine { cont ->
-            val handler = Handler(Looper.getMainLooper())
-            val item = MediaItem.fromUri(inputUri)
-            val effects = Effects(emptyList(), listOf(Presentation.createForHeight(720)))
-            val edited = EditedMediaItem.Builder(item).setEffects(effects).build()
-            var runnable: Runnable? = null
+    private suspend fun transformVideoWithMedia3(context: Context, inputUri: Uri, outputFile: File, onProgress: (Float) -> Unit): File = withContext(Dispatchers.Main) {
+        suspendCancellableCoroutine { continuation ->
+            val mainHandler = Handler(Looper.getMainLooper())
+            val mediaItem = MediaItem.fromUri(inputUri)
+            val videoEffects = listOf(Presentation.createForHeight(720))
+            val editedMediaItem = EditedMediaItem.Builder(mediaItem).setEffects(Effects(emptyList(), videoEffects)).build()
+            var progressRunnable: Runnable? = null
             var transformer: Transformer? = null
             val listener = object : Transformer.Listener {
-                override fun onCompleted(c: Composition, r: ExportResult) {
-                    runnable?.let { handler.removeCallbacks(it) }
+                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                    progressRunnable?.let { mainHandler.removeCallbacks(it) }
                     onProgress(1f)
-                    if (cont.isActive) cont.resume(out)
+                    if (continuation.isActive) continuation.resume(outputFile)
                 }
-                override fun onError(c: Composition, r: ExportResult, e: ExportException) {
-                    runnable?.let { handler.removeCallbacks(it) }
-                    if (cont.isActive) cont.resumeWithException(e)
+                override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                    progressRunnable?.let { mainHandler.removeCallbacks(it) }
+                    if (continuation.isActive) continuation.resumeWithException(exportException)
                 }
             }
             transformer = Transformer.Builder(context).setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC).addListener(listener).build()
-            transformer.start(edited, out.absolutePath)
+            transformer.start(editedMediaItem, outputFile.absolutePath)
             val holder = ProgressHolder()
-            runnable = object : Runnable {
+            progressRunnable = object : Runnable {
                 override fun run() {
-                    val t = transformer ?: return
-                    val s = t.getProgress(holder)
-                    if (s == Transformer.PROGRESS_STATE_AVAILABLE) onProgress((holder.progress / 100f).coerceIn(0f, 0.99f))
-                    if (cont.isActive) handler.postDelayed(this, 200L)
+                    val activeTransformer = transformer ?: return
+                    val state = activeTransformer.getProgress(holder)
+                    if (state == Transformer.PROGRESS_STATE_AVAILABLE) onProgress((holder.progress / 100f).coerceIn(0f, 0.99f))
+                    if (state != Transformer.PROGRESS_STATE_NOT_STARTED && continuation.isActive) mainHandler.postDelayed(this, 200L)
                 }
             }
-            handler.post(runnable)
-            cont.invokeOnCancellation {
-                runnable?.let { handler.removeCallbacks(it) }
+            mainHandler.post(progressRunnable)
+            continuation.invokeOnCancellation {
+                progressRunnable?.let { mainHandler.removeCallbacks(it) }
                 runCatching { transformer?.cancel() }
-                out.delete()
+                outputFile.delete()
             }
         }
     }
 
-    private fun copyUriToCache(context: Context, uri: Uri, name: String): File {
-        val out = File(context.cacheDir, name)
+    suspend fun compressImageToJpeg(context: Context, imageUri: Uri, onProgress: (Float) -> Unit = {}): File = withContext(Dispatchers.IO) {
+        onProgress(0.1f)
+        val input = context.contentResolver.openInputStream(imageUri) ?: throw IllegalArgumentException("Cannot open image")
+        val bitmap = input.use { BitmapFactory.decodeStream(it) } ?: throw IllegalArgumentException("Cannot decode image")
+        onProgress(0.5f)
+        val outFile = File(context.cacheDir, "lyvel_img_${System.currentTimeMillis()}.jpg")
+        FileOutputStream(outFile).use { out -> bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out) }
+        if (!bitmap.isRecycled) bitmap.recycle()
+        onProgress(1f)
+        outFile
+    }
+
+    fun copyUriToCacheFile(context: Context, uri: Uri, fileName: String): File {
+        val outFile = File(context.cacheDir, fileName)
         context.contentResolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(out).use { output -> input.copyTo(output) }
+            FileOutputStream(outFile).use { output -> input.copyTo(output) }
         }
-        return out
+        return outFile
     }
 
-    suspend fun uploadImageToCloudinary(context: Context, localImageFile: File, onProgress: (Float) -> Unit = {}): CloudinaryMediaResult {
-        return uploadFileToCloudinary(localImageFile, "image", onProgress)
+    suspend fun uploadVideoToCloudinary(context: Context, localVideoFile: File, folder: String? = null, onProgress: (Float) -> Unit = {}): CloudinaryMediaResult {
+        return uploadFileToCloudinary(context, localVideoFile, "video", folder, onProgress)
     }
 
-    suspend fun uploadVideoToCloudinary(context: Context, localVideoFile: File, onProgress: (Float) -> Unit = {}): CloudinaryMediaResult {
-        return uploadFileToCloudinary(localVideoFile, "video", onProgress)
+    suspend fun uploadImageToCloudinary(context: Context, localImageFile: File, folder: String? = null, onProgress: (Float) -> Unit = {}): CloudinaryMediaResult {
+        return uploadFileToCloudinary(context, localImageFile, "image", folder, onProgress)
     }
 
-    private suspend fun uploadFileToCloudinary(file: File, resourceType: String, onProgress: (Float) -> Unit): CloudinaryMediaResult = withContext(Dispatchers.IO) {
+    private suspend fun uploadFileToCloudinary(context: Context, file: File, resourceType: String, folder: String?, onProgress: (Float) -> Unit): CloudinaryMediaResult = withContext(Dispatchers.IO) {
+        onProgress(0.1f)
         val mime = if (resourceType == "video") "video/mp4" else "image/jpeg"
-        val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+        val bodyBuilder = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart("file", file.name, file.asRequestBody(mime.toMediaTypeOrNull()))
             .addFormDataPart("upload_preset", UPLOAD_PRESET)
+        if (!folder.isNullOrBlank()) bodyBuilder.addFormDataPart("folder", folder)
+        val request = Request.Builder()
+            .url("https://api.cloudinary.com/v1_1/$CLOUD_NAME/$resourceType/upload")
+            .post(bodyBuilder.build())
             .build()
-        val req = Request.Builder().url("https://api.cloudinary.com/v1_1/$CLOUD_NAME/$resourceType/upload").post(body).build()
-        httpClient.newCall(req).execute().use { resp ->
-            val text = resp.body?.string() ?: ""
-            if (!resp.isSuccessful) throw IllegalStateException("Cloudinary upload failed: $text")
-            val json = JSONObject(text)
-            onProgress(1f)
-            CloudinaryMediaResult(json.optString("secure_url"), json.optString("public_id"))
-        }
+        val response = httpClient.newCall(request).execute()
+        val responseBody = response.body?.string() ?: ""
+        if (!response.isSuccessful) throw IllegalStateException("Cloudinary upload failed: ${response.code} $responseBody")
+        onProgress(1f)
+        val json = JSONObject(responseBody)
+        CloudinaryMediaResult(json.optString("secure_url"), json.optString("public_id"))
+    }
+
+    fun optimizeCloudinaryUrl(url: String, maxWidth: Int? = null, width: Int? = null, height: Int? = null, isCropFill: Boolean = false, quality: String = "auto", folder: String? = null): String {
+        if (url.isBlank() || !url.contains("/upload/")) return url
+        val w = maxWidth ?: width ?: 1080
+        val crop = if (isCropFill) "c_fill" else "c_limit"
+        val hPart = if (height != null) ",h_$height" else ""
+        val transform = "f_auto,q_$quality,w_$w$hPart,$crop"
+        return url.replace("/upload/", "/upload/$transform/")
+    }
+
+    fun optimizeCloudinaryVideoUrl(url: String, maxWidth: Int? = null, width: Int? = null, height: Int? = null, isCropFill: Boolean = false, quality: String = "auto", folder: String? = null): String {
+        if (url.isBlank() || !url.contains("/upload/")) return url
+        val w = maxWidth ?: width ?: 720
+        val crop = if (isCropFill) "c_fill" else "c_limit"
+        val hPart = if (height != null) ",h_$height" else ""
+        val transform = "f_auto,q_$quality,w_$w$hPart,$crop"
+        return url.replace("/upload/", "/upload/$transform/")
     }
 }
 
-fun optimizeCloudinaryUrl(url: String, maxWidth: Int? = null, maxHeight: Int? = null, quality: String = "
+fun optimizeCloudinaryUrl(url: String, maxWidth: Int? = null, width: Int? = null, height: Int? = null, isCropFill: Boolean = false, quality: String = "auto", folder: String? = null): String {
+    return MediaUploadHelper.optimizeCloudinaryUrl(url, maxWidth, width, height, isCropFill, quality, folder)
+}
+
+fun optimizeCloudinaryVideoUrl(url: String, maxWidth: Int? = null, width: Int? = null, height: Int? = null, isCropFill: Boolean = false, quality: String = "auto", folder: String? = null): String {
+    return MediaUploadHelper.optimizeCloudinaryVideoUrl(url, maxWidth, width, height, isCropFill, quality, folder)
+}
+
+suspend fun compressVideoToMp4(context: Context, inputUri: Uri, onProgress: (Float) -> Unit = {}): File {
+    return MediaUploadHelper.compressVideoToMp4(context, inputUri, onProgress)
+}
+
+suspend fun compressImageToJpeg(context: Context, imageUri: Uri, onProgress: (Float) -> Unit = {}): File {
+    return MediaUploadHelper.compressImageToJpeg(context, imageUri, onProgress)
+}
+
+suspend fun uploadVideoToCloudinary(context: Context, localVideoFile: File, folder: String? = null, onProgress: (Float) -> Unit = {}): CloudinaryMediaResult {
+    return MediaUploadHelper.uploadVideoToCloudinary(context, localVideoFile, folder, onProgress)
+}
+
+suspend fun uploadImageToCloudinary(context: Context, localImageFile: File, folder: String? = null, onProgress: (Float) -> Unit = {}): CloudinaryMediaResult {
+    return MediaUploadHelper.uploadImageToCloudinary(context, localImageFile, folder, onProgress)
+}
