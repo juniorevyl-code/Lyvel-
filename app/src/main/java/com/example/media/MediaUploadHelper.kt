@@ -184,3 +184,90 @@ object MediaUploadHelper {
         return "$prefix$transform/$rest"
     }
     }
+    suspend fun compressImageToJpeg(context: Context, uri: Uri): File = withContext(Dispatchers.IO) {
+        val outFile = File(context.cacheDir, "lyvel_img_${System.currentTimeMillis()}.jpg")
+        val bitmap = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+            ?: throw IllegalStateException("Cannot decode image")
+        var quality = 85
+        var bytes: ByteArray
+        do {
+            val stream = java.io.ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, quality, stream)
+            bytes = stream.toByteArray()
+            quality -= 15
+        } while (bytes.size > 1_500_000 && quality > 30)
+        FileOutputStream(outFile).use { it.write(bytes) }
+        if (!bitmap.isRecycled) bitmap.recycle()
+        outFile
+    }
+
+    private fun copyUriToCacheFile(context: Context, uri: Uri, name: String): File {
+        val outFile = File(context.cacheDir, name)
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(outFile).use { output -> input.copyTo(output) }
+        } ?: throw IllegalStateException("Cannot read uri")
+        return outFile
+    }
+
+    private suspend fun uploadToCloudinary(file: File, resourceType: String, onProgress: (Float) -> Unit): CloudinaryMediaResult = withContext(Dispatchers.IO) {
+        val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("file", file.name, file.asRequestBody("application/octet-stream".toMediaTypeOrNull()))
+            .addFormDataPart("upload_preset", DEFAULT_CLOUDINARY_UPLOAD_PRESET)
+            .build()
+        val request = Request.Builder()
+            .url("https://api.cloudinary.com/v1_1/$DEFAULT_CLOUDINARY_CLOUD_NAME/$resourceType/upload")
+            .post(body).build()
+        onProgress(0.1f)
+        httpClient.newCall(request).execute().use { response ->
+            val text = response.body?.string() ?: ""
+            if (!response.isSuccessful) throw IllegalStateException("Cloudinary failed: ${response.code} $text")
+            val json = JSONObject(text)
+            onProgress(1f)
+            CloudinaryMediaResult(json.getString("secure_url"), json.optString("public_id", ""))
+        }
+    }
+
+    suspend fun uploadImageToCloudinary(context: Context, uri: Uri, onProgress: (Float) -> Unit = {}): CloudinaryMediaResult {
+        val file = compressImageToJpeg(context, uri)
+        return try { uploadToCloudinary(file, "image", onProgress) } finally { file.delete() }
+    }
+
+    suspend fun uploadImageToCloudinary(context: Context, file: File, onProgress: (Float) -> Unit = {}): CloudinaryMediaResult {
+        return uploadToCloudinary(file, "image", onProgress)
+    }
+
+    suspend fun uploadVideoToCloudinary(context: Context, uri: Uri, onProgress: (Float) -> Unit = {}): CloudinaryMediaResult {
+        val file = compressVideoToMp4(context, uri, onProgress)
+        return try { uploadToCloudinary(file, "video", onProgress) } finally { file.delete() }
+    }
+
+    suspend fun uploadVideoToCloudinary(context: Context, file: File, onProgress: (Float) -> Unit = {}): CloudinaryMediaResult {
+        return uploadToCloudinary(file, "video", onProgress)
+    }
+
+    fun optimizeCloudinaryUrl(url: String): String {
+        if (!url.contains("/upload/")) return url
+        return url.replace("/upload/", "/upload/f_auto,q_auto,w_1200/")
+    }
+
+    fun optimizeCloudinaryVideoUrl(url: String): String {
+        if (!url.contains("/upload/")) return url
+        return url.replace("/upload/", "/upload/f_auto,q_auto,w_720/")
+    }
+}
+
+fun optimizeCloudinaryUrl(url: String): String {
+    return MediaUploadHelper.optimizeCloudinaryUrl(url)
+}
+
+fun optimizeCloudinaryVideoUrl(url: String): String {
+    return MediaUploadHelper.optimizeCloudinaryVideoUrl(url)
+}
+
+suspend fun uploadVideoToCloudinary(context: Context, uri: Uri, onProgress: (Float) -> Unit = {}): CloudinaryMediaResult {
+    return MediaUploadHelper.uploadVideoToCloudinary(context, uri, onProgress)
+}
+
+suspend fun uploadImageToCloudinary(context: Context, uri: Uri, onProgress: (Float) -> Unit = {}): CloudinaryMediaResult {
+    return MediaUploadHelper.uploadImageToCloudinary(context, uri, onProgress)
+}
