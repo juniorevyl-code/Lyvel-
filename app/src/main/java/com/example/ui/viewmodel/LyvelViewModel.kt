@@ -71,6 +71,12 @@ class LyvelViewModel(
     )
 
     fun clearUploadError() = repository.clearUploadError()
+    fun loadPendingUploads(context: Context) = repository.loadPendingUploads(context)
+    suspend fun retryPendingUpload(context: Context, uploadId: String): Result<Unit> =
+        repository.retryPendingUpload(context, uploadId)
+    fun retryAllPendingUploads(context: Context) = repository.retryAllPendingUploads(context)
+    fun dismissPendingUpload(context: Context, uploadId: String) =
+        repository.dismissPendingUpload(context, uploadId)
     fun deletePost(postId: String) = repository.deletePost(postId)
     fun reportEntity(
         entityId: String,

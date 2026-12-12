@@ -41,6 +41,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.ConnectionStatus
+import com.example.media.MediaUploadHelper
+import com.example.media.PendingMediaUpload
+import com.example.media.PendingUploadKind
+import com.example.media.PendingUploadStatus
 import com.example.model.ChatThread
 import com.example.model.DirectMessage
 import com.example.model.MessageSendStatus
@@ -65,17 +69,25 @@ fun MessagesScreen(
 ) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
-    LaunchedEffect(state.uploadError) {
+    LaunchedEffect(state.uploadError, state.activeChatThread) {
         val err = state.uploadError
         if (!err.isNullOrBlank()) {
-            Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+            val isQueuedOfflineBanner = state.activeChatThread != null &&
+                err == MediaUploadHelper.FRIENDLY_NO_INTERNET_MESSAGE
+            if (!isQueuedOfflineBanner) {
+                Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+            }
             viewModel.clearUploadError()
         }
     }
 
     if (state.activeChatThread != null) {
         val thread = state.activeChatThread!!
+        val chatPendingUploads = remember(state.pendingUploads, thread.id) {
+            state.pendingUploads.filter { it.kind == PendingUploadKind.CHAT_MEDIA && it.chatId == thread.id }
+        }
         BackHandler {
             viewModel.setActiveChatThread(null)
         }
@@ -84,8 +96,12 @@ fun MessagesScreen(
             allThreads = state.chatThreads,
             currentUser = state.currentUser,
             messages = state.messagesByChatId[thread.id] ?: emptyList(),
+            pendingUploads = chatPendingUploads,
             connectionStatus = state.connectionStatus,
-            onRefresh = { viewModel.refreshFromServer() },
+            onRefresh = {
+                viewModel.refreshFromServer()
+                viewModel.retryAllPendingUploads(context)
+            },
             onBack = { viewModel.setActiveChatThread(null) },
             onMarkChatRead = { viewModel.markChatAsRead(thread.id) },
             onToggleMessageRead = { msgId, isRead ->
@@ -96,6 +112,17 @@ fun MessagesScreen(
             },
             onSendMediaMessage = { uriString, isVideo ->
                 viewModel.sendMediaMessage(context, thread.id, uriString, isVideo)
+            },
+            onRetryPendingUpload = { uploadId ->
+                scope.launch {
+                    val res = viewModel.retryPendingUpload(context, uploadId)
+                    if (res.isSuccess) {
+                        Toast.makeText(context, "Media uploaded & sent!", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onDismissPendingUpload = { uploadId ->
+                viewModel.dismissPendingUpload(context, uploadId)
             },
             onRetryMessage = { msgId ->
                 viewModel.retryMessage(thread.id, msgId)
@@ -679,6 +706,7 @@ private fun ChatRoomView(
     allThreads: List<ChatThread>,
     currentUser: User,
     messages: List<DirectMessage>,
+    pendingUploads: List<PendingMediaUpload>,
     connectionStatus: ConnectionStatus,
     onRefresh: () -> Unit,
     onBack: () -> Unit,
@@ -686,6 +714,8 @@ private fun ChatRoomView(
     onToggleMessageRead: (String, Boolean) -> Unit,
     onSendMessage: (String, String?) -> Unit,
     onSendMediaMessage: suspend (String, Boolean) -> Result<Unit>,
+    onRetryPendingUpload: (String) -> Unit,
+    onDismissPendingUpload: (String) -> Unit,
     onRetryMessage: (String) -> Unit,
     onReact: (String, String) -> Unit,
     onDelete: (String, Boolean) -> Unit,
@@ -744,11 +774,10 @@ private fun ChatRoomView(
                         Toast.LENGTH_SHORT
                     ).show()
                 } else {
-                    Toast.makeText(
-                        context,
-                        "Upload failed: ${result.exceptionOrNull()?.localizedMessage ?: "Please check your internet connection."}",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    val friendly = MediaUploadHelper.friendlyUploadErrorMessage(result.exceptionOrNull())
+                    if (friendly != MediaUploadHelper.FRIENDLY_NO_INTERNET_MESSAGE) {
+                        Toast.makeText(context, friendly, Toast.LENGTH_LONG).show()
+                    }
                 }
             }
         }
@@ -992,6 +1021,82 @@ private fun ChatRoomView(
                     connectionStatus = connectionStatus,
                     onRetryClick = onRefresh
                 )
+                if (pendingUploads.isNotEmpty()) {
+                    val item = pendingUploads.first()
+                    val isRetrying = item.status == PendingUploadStatus.UPLOADING
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        tonalElevation = 1.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .testTag("chat_pending_upload_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (isRetrying) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.WifiOff,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isRetrying) {
+                                        "Retrying upload..."
+                                    } else {
+                                        item.errorMessage.ifBlank { MediaUploadHelper.FRIENDLY_NO_INTERNET_MESSAGE }
+                                    },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Text(
+                                    text = "${if (item.isVideo) "Video" else "Photo"} queued — will send when internet returns",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                                )
+                            }
+                            FilledTonalButton(
+                                onClick = { onRetryPendingUpload(item.id) },
+                                enabled = !isRetrying,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("chat_retry_upload_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Retry", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            IconButton(
+                                onClick = { onDismissPendingUpload(item.id) },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Cancel queued media",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
                 PullToRefreshBox(
                     isRefreshing = connectionStatus.isRefreshing,
                     onRefresh = onRefresh,

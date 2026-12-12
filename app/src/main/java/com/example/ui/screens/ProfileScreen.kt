@@ -658,29 +658,39 @@ private fun EditProfileSheet(
 
     val coroutineScope = rememberCoroutineScope()
     var isUploadingAvatar by remember { mutableStateOf(false) }
+    var pendingAvatarUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var avatarUploadError by remember { mutableStateOf<String?>(null) }
+
+    suspend fun uploadAvatar(uri: android.net.Uri) {
+        isUploadingAvatar = true
+        avatarUploadError = null
+        var compressed: java.io.File? = null
+        try {
+            compressed = MediaUploadHelper.compressImageToJpeg(context, uri)
+            val result = MediaUploadHelper.uploadImageToCloudinary(
+                context = context,
+                localImageFile = compressed,
+                folder = "lyvel_avatars"
+            ) { _ -> }
+            avatarUrl = result.secureUrl
+            pendingAvatarUri = null
+            avatarUploadError = null
+            Toast.makeText(context, "Profile picture uploaded! Tap Save to keep changes.", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            avatarUploadError = MediaUploadHelper.friendlyUploadErrorMessage(e)
+        } finally {
+            runCatching { compressed?.delete() }
+            isUploadingAvatar = false
+        }
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
+            pendingAvatarUri = uri
             coroutineScope.launch {
-                isUploadingAvatar = true
-                var compressed: java.io.File? = null
-                try {
-                    compressed = MediaUploadHelper.compressImageToJpeg(context, uri)
-                    val result = MediaUploadHelper.uploadImageToCloudinary(
-                        context = context,
-                        localImageFile = compressed,
-                        folder = "lyvel_avatars"
-                    ) { _ -> }
-                    avatarUrl = result.secureUrl
-                    Toast.makeText(context, "Profile picture uploaded! Tap Save to keep changes.", Toast.LENGTH_SHORT).show()
-                } catch (e: Exception) {
-                    Toast.makeText(context, "Upload failed: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
-                } finally {
-                    runCatching { compressed?.delete() }
-                    isUploadingAvatar = false
-                }
+                uploadAvatar(uri)
             }
         }
     }
@@ -698,7 +708,7 @@ private fun EditProfileSheet(
 
             // Current Avatar Preview
             AsyncImage(
-                model = com.example.media.MediaUploadHelper.optimizeCloudinaryUrl(
+                model = MediaUploadHelper.optimizeCloudinaryUrl(
                     url = avatarUrl,
                     maxWidth = 300,
                     isCropFill = true,
@@ -717,12 +727,65 @@ private fun EditProfileSheet(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                     )
                 },
+                enabled = !isUploadingAvatar,
                 shape = RoundedCornerShape(20.dp),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = LyvelSunsetCoral)
             ) {
-                Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Change Profile Picture from Phone", fontSize = 12.sp)
+                if (isUploadingAvatar) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Uploading...", fontSize = 12.sp)
+                } else {
+                    Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Change Profile Picture from Phone", fontSize = 12.sp)
+                }
+            }
+
+            if (avatarUploadError != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("avatar_upload_error_card")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.WifiOff,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = avatarUploadError!!,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (pendingAvatarUri != null) {
+                            FilledTonalButton(
+                                onClick = {
+                                    coroutineScope.launch {
+                                        pendingAvatarUri?.let { uploadAvatar(it) }
+                                    }
+                                },
+                                enabled = !isUploadingAvatar,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("avatar_retry_upload_button")
+                            ) {
+                                Text("Retry", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
             }
 
             OutlinedTextField(

@@ -1,8 +1,21 @@
 package com.example.media
 
-// Simple background upload helper - no extra library needed
-class MediaUploadWorker {
-    suspend fun doWork(): Boolean {
-        return true
+import android.content.Context
+import androidx.work.CoroutineWorker
+import androidx.work.WorkerParameters
+
+@Suppress("unused")
+class MediaUploadWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result {
+        val outcome = PendingUploadCoordinator.processPendingQueue(applicationContext)
+        return if (outcome.needsNetworkRetry) {
+            Result.retry()
+        } else {
+            Result.success()
+        }
     }
 }

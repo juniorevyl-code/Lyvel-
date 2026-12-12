@@ -523,7 +523,7 @@ data class FirestoreSharedMessage(
 @Keep
 @IgnoreExtraProperties
 data class FirestorePublicProfile(
-    @DocumentId val id: String = "",
+    @DocumentId val documentId: String = "",
     val username: String = "",
     val fullName: String = "",
     val avatarUrl: String = "",
@@ -535,7 +535,7 @@ data class FirestorePublicProfile(
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun toDomain() = User(
-        id = id,
+        id = documentId,
         username = username,
         fullName = fullName.ifBlank { username },
         avatarUrl = avatarUrl,
@@ -1895,7 +1895,7 @@ class FirestoreSocialDataSource(
                 .snapshots(MetadataChanges.INCLUDE)
                 .map { snap ->
                     snap.toObjects(FirestorePublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .filter { it.id.isNotBlank() && it.id != uid }
+                        .filter { it.documentId.isNotBlank() && it.documentId != uid }
                         .map { it.toDomain() }
                 }
                 .catch { error ->

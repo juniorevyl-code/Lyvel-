@@ -175,6 +175,7 @@ class MainActivity : ComponentActivity() {
                                     lyvelViewModel.loadPrivacyPreferences(appContext)
                                     lyvelViewModel.pruneExpiredStories()
                                     lyvelViewModel.loadOfflineSaves(appContext)
+                                    lyvelViewModel.loadPendingUploads(appContext)
                                     lyvelViewModel.syncAuthenticatedUser(
                                         fullName = profile.fullName,
                                         username = profile.username,

@@ -3,9 +3,15 @@ package com.example.data
 import android.content.Context
 import android.net.Uri
 import android.util.Log
+import com.example.media.CloudinaryNetworkException
+import com.example.media.CompletedUploadResult
 import com.example.media.MediaUploadHelper
 import com.example.media.OfflineMediaStore
 import com.example.media.OfflineSavedItem
+import com.example.media.PendingMediaUpload
+import com.example.media.PendingUploadCoordinator
+import com.example.media.PendingUploadKind
+import com.example.media.PendingUploadQueueStore
 import com.example.media.UploadProgressState
 import com.example.model.*
 import com.example.network.NetworkConnectivityObserver
@@ -59,6 +65,7 @@ data class LyvelSocialState(
     val ghostModeEnabled: Boolean = false,
     val uploadState: UploadProgressState = UploadProgressState.Idle,
     val uploadError: String? = null,
+    val pendingUploads: List<PendingMediaUpload> = emptyList(),
     val connectionStatus: ConnectionStatus = ConnectionStatus()
 )
 
@@ -106,6 +113,9 @@ class LyvelSocialRepository(
     private var blockedSyncJob: Job? = null
     private var profilesSyncJob: Job? = null
     private var reportsSyncJob: Job? = null
+    private var pendingQueueJob: Job? = null
+    private var pendingCompletedJob: Job? = null
+    private var appContextRef: Context? = null
     private var joinedLiveSessionId: String? = null
     private var activeLiveObservedId: String? = null
 
@@ -142,6 +152,9 @@ class LyvelSocialRepository(
                 if (online) {
                     firestoreDataSource?.ensureNetworkEnabled()
                     retryPendingMessages()
+                    appContextRef?.let { ctx ->
+                        PendingUploadCoordinator.processPendingQueueAsync(ctx)
+                    }
                     if (wasOnline == false) {
                         // Internet returned: re-attach listeners and force fresh server sync
                         startRealtimeSync(scope)
@@ -784,6 +797,7 @@ class LyvelSocialRepository(
             ?.takeIf { it in setOf("school", "business", "farming", "tech") }
         val cleanPostId = "post_${UUID.randomUUID().toString().replace("-", "").take(16)}"
 
+        appContextRef = context.applicationContext
         val parsedUri = Uri.parse(mediaUriString)
         val isLocalMedia = parsedUri.scheme == "content" || parsedUri.scheme == "file"
 
@@ -888,7 +902,48 @@ class LyvelSocialRepository(
                 Result.success(createdPost)
             } catch (e: Exception) {
                 Log.e("LyvelRepo", "Video publish failed", e)
-                val msg = e.localizedMessage ?: "Failed to compress and upload video."
+                if (MediaUploadHelper.isNetworkError(e)) {
+                    val durableFile = runCatching {
+                        when {
+                            compressedFile != null && compressedFile.exists() ->
+                                PendingUploadQueueStore.copyToDurableFile(context, compressedFile, cleanPostId, isVideo = true)
+                            isLocalMedia ->
+                                PendingUploadQueueStore.copyUriToDurableFile(context, parsedUri, cleanPostId, isVideo = true)
+                            else -> null
+                        }
+                    }.getOrNull()
+                    if (durableFile != null && durableFile.exists()) {
+                        PendingUploadCoordinator.enqueue(
+                            context = context,
+                            item = PendingMediaUpload(
+                                id = cleanPostId,
+                                kind = PendingUploadKind.POST,
+                                localFilePath = durableFile.absolutePath,
+                                isVideo = true,
+                                cloudinaryFolder = "lyvel_videos",
+                                authorId = me.id,
+                                authorName = me.username,
+                                authorAvatar = me.avatarUrl,
+                                authorVerified = me.isVerified,
+                                caption = cleanCaption,
+                                hashtags = hashtags,
+                                location = location,
+                                alsoAddReel = alsoAddReel,
+                                learnCategory = validLearnCategory,
+                                isAgeRestricted = isAgeRestricted,
+                                errorMessage = MediaUploadHelper.FRIENDLY_NO_INTERNET_MESSAGE
+                            )
+                        )
+                    }
+                    _state.update {
+                        it.copy(
+                            uploadState = UploadProgressState.Idle,
+                            uploadError = MediaUploadHelper.FRIENDLY_NO_INTERNET_MESSAGE
+                        )
+                    }
+                    return Result.failure(CloudinaryNetworkException(MediaUploadHelper.FRIENDLY_NO_INTERNET_MESSAGE, e))
+                }
+                val msg = MediaUploadHelper.friendlyUploadErrorMessage(e)
                 _state.update {
                     it.copy(uploadState = UploadProgressState.Idle, uploadError = msg)
                 }
@@ -975,7 +1030,47 @@ class LyvelSocialRepository(
                 Result.success(createdPost)
             } catch (e: Exception) {
                 Log.e("LyvelRepo", "Picture publish failed", e)
-                val msg = e.localizedMessage ?: "Failed to publish photo."
+                if (isLocalMedia && MediaUploadHelper.isNetworkError(e)) {
+                    val durableFile = runCatching {
+                        when {
+                            compressedImage != null && compressedImage.exists() ->
+                                PendingUploadQueueStore.copyToDurableFile(context, compressedImage, cleanPostId, isVideo = false)
+                            else ->
+                                PendingUploadQueueStore.copyUriToDurableFile(context, parsedUri, cleanPostId, isVideo = false)
+                        }
+                    }.getOrNull()
+                    if (durableFile != null && durableFile.exists()) {
+                        PendingUploadCoordinator.enqueue(
+                            context = context,
+                            item = PendingMediaUpload(
+                                id = cleanPostId,
+                                kind = PendingUploadKind.POST,
+                                localFilePath = durableFile.absolutePath,
+                                isVideo = false,
+                                cloudinaryFolder = "lyvel_posts",
+                                authorId = me.id,
+                                authorName = me.username,
+                                authorAvatar = me.avatarUrl,
+                                authorVerified = me.isVerified,
+                                caption = cleanCaption,
+                                hashtags = hashtags,
+                                location = location,
+                                alsoAddReel = false,
+                                learnCategory = validLearnCategory,
+                                isAgeRestricted = isAgeRestricted,
+                                errorMessage = MediaUploadHelper.FRIENDLY_NO_INTERNET_MESSAGE
+                            )
+                        )
+                    }
+                    _state.update {
+                        it.copy(
+                            uploadState = UploadProgressState.Idle,
+                            uploadError = MediaUploadHelper.FRIENDLY_NO_INTERNET_MESSAGE
+                        )
+                    }
+                    return Result.failure(CloudinaryNetworkException(MediaUploadHelper.FRIENDLY_NO_INTERNET_MESSAGE, e))
+                }
+                val msg = MediaUploadHelper.friendlyUploadErrorMessage(e)
                 _state.update {
                     it.copy(uploadState = UploadProgressState.Idle, uploadError = msg)
                 }
@@ -1630,7 +1725,45 @@ class LyvelSocialRepository(
             Result.success(createdStory)
         } catch (e: Exception) {
             Log.e("LyvelRepo", "Story publish failed", e)
-            val msg = e.localizedMessage ?: "Failed to publish story."
+            if (isLocalMedia && MediaUploadHelper.isNetworkError(e)) {
+                val durableFile = runCatching {
+                    when {
+                        compressedFile != null && compressedFile.exists() ->
+                            PendingUploadQueueStore.copyToDurableFile(context, compressedFile, storyId, isVideo = isVideo)
+                        else ->
+                            PendingUploadQueueStore.copyUriToDurableFile(context, parsedUri, storyId, isVideo = isVideo)
+                    }
+                }.getOrNull()
+                if (durableFile != null && durableFile.exists()) {
+                    PendingUploadCoordinator.enqueue(
+                        context = context,
+                        item = PendingMediaUpload(
+                            id = storyId,
+                            kind = PendingUploadKind.STORY,
+                            localFilePath = durableFile.absolutePath,
+                            isVideo = isVideo,
+                            cloudinaryFolder = "lyvel_stories",
+                            authorId = me.id,
+                            authorName = me.username,
+                            authorAvatar = me.avatarUrl,
+                            authorVerified = me.isVerified,
+                            caption = cleanCaption,
+                            stickers = stickers,
+                            musicTrack = musicTrack,
+                            expiresAtMs = expiresAtMs,
+                            errorMessage = MediaUploadHelper.FRIENDLY_NO_INTERNET_MESSAGE
+                        )
+                    )
+                }
+                _state.update {
+                    it.copy(
+                        uploadState = UploadProgressState.Idle,
+                        uploadError = MediaUploadHelper.FRIENDLY_NO_INTERNET_MESSAGE
+                    )
+                }
+                return Result.failure(CloudinaryNetworkException(MediaUploadHelper.FRIENDLY_NO_INTERNET_MESSAGE, e))
+            }
+            val msg = MediaUploadHelper.friendlyUploadErrorMessage(e)
             _state.update { it.copy(uploadState = UploadProgressState.Idle, uploadError = msg) }
             Result.failure(e)
         } finally {
@@ -1705,7 +1838,129 @@ class LyvelSocialRepository(
         )
     }
 
+    fun loadPendingUploads(context: Context) {
+        val appCtx = context.applicationContext
+        appContextRef = appCtx
+        val initialQueue = PendingUploadCoordinator.refreshQueue(appCtx)
+        _state.update { it.copy(pendingUploads = initialQueue) }
+
+        if (pendingQueueJob == null || pendingQueueJob?.isActive != true) {
+            pendingQueueJob = repoScope.launch {
+                PendingUploadCoordinator.queueFlow.collect { items ->
+                    _state.update { it.copy(pendingUploads = items) }
+                }
+            }
+        }
+        if (pendingCompletedJob == null || pendingCompletedJob?.isActive != true) {
+            pendingCompletedJob = repoScope.launch {
+                PendingUploadCoordinator.completedEvents.collect { evt ->
+                    applyCompletedQueuedUpload(evt)
+                }
+            }
+        }
+        if (_state.value.connectionStatus.isDeviceOnline && initialQueue.isNotEmpty()) {
+            PendingUploadCoordinator.processPendingQueueAsync(appCtx)
+        }
+    }
+
+    private fun applyCompletedQueuedUpload(evt: CompletedUploadResult) {
+        when (evt) {
+            is CompletedUploadResult.PostCreated -> {
+                _state.update { current ->
+                    val dedupedPosts = listOf(evt.post) + current.posts.filterNot { it.id == evt.post.id }
+                    val updatedReels = if (evt.alsoAddReel && evt.reel != null) {
+                        listOf(evt.reel) + current.reels.filterNot { it.id == evt.reel.id }
+                    } else current.reels
+                    current.copy(
+                        posts = dedupedPosts,
+                        reels = updatedReels,
+                        currentUser = current.currentUser.copy(
+                            postsCount = dedupedPosts.count { it.authorId == current.currentUser.id }
+                        ),
+                        uploadError = null
+                    )
+                }
+            }
+
+            is CompletedUploadResult.StoryCreated -> {
+                val nowMs = System.currentTimeMillis()
+                _state.update { current ->
+                    val active = current.stories.filterNot { it.isExpired(nowMs) || it.id == evt.story.id }
+                    current.copy(
+                        stories = listOf(evt.story) + active,
+                        uploadError = null
+                    )
+                }
+            }
+
+            is CompletedUploadResult.ChatMediaSent -> {
+                if (evt.writtenToCloud) {
+                    _state.update { current ->
+                        val existing = current.messagesByChatId[evt.chatId] ?: emptyList()
+                        val updatedMessages = existing.filterNot {
+                            it.id == evt.message.id || (!evt.message.clientId.isNullOrBlank() && it.clientId == evt.message.clientId)
+                        } + evt.message
+                        val preview = if (evt.message.mediaType == "video") "🎬 Sent a video" else "📷 Shared photo"
+                        val updatedThreads = current.chatThreads.map { t ->
+                            if (t.id == evt.chatId) {
+                                t.copy(
+                                    lastMessage = preview,
+                                    lastTimestamp = evt.message.timestamp,
+                                    lastSenderId = current.currentUser.id
+                                )
+                            } else t
+                        }.sortedByDescending { it.lastTimestamp }
+                        current.copy(
+                            messagesByChatId = current.messagesByChatId + (evt.chatId to updatedMessages),
+                            chatThreads = updatedThreads,
+                            uploadError = null
+                        )
+                    }
+                } else {
+                    sendMessage(
+                        chatId = evt.chatId,
+                        text = "",
+                        mediaUrl = evt.message.mediaUrl,
+                        mediaType = evt.message.mediaType,
+                        cloudinaryPublicId = evt.message.cloudinaryPublicId
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun retryPendingUpload(context: Context, uploadId: String): Result<Unit> {
+        loadPendingUploads(context)
+        val outcome = PendingUploadCoordinator.processPendingQueue(context, targetUploadId = uploadId)
+        return if (outcome.succeededCount > 0) {
+            _state.update { it.copy(uploadError = null) }
+            Result.success(Unit)
+        } else {
+            val friendly = _state.value.pendingUploads.firstOrNull { it.id == uploadId }?.errorMessage
+                ?: MediaUploadHelper.FRIENDLY_NO_INTERNET_MESSAGE
+            _state.update { it.copy(uploadError = friendly) }
+            Result.failure(CloudinaryNetworkException(friendly))
+        }
+    }
+
+    fun retryAllPendingUploads(context: Context) {
+        loadPendingUploads(context)
+        PendingUploadCoordinator.processPendingQueueAsync(context)
+    }
+
+    fun dismissPendingUpload(context: Context, uploadId: String) {
+        PendingUploadCoordinator.dismiss(context, uploadId)
+        _state.update { current ->
+            val remaining = current.pendingUploads.filterNot { it.id == uploadId }
+            current.copy(
+                pendingUploads = remaining,
+                uploadError = if (remaining.isEmpty()) null else current.uploadError
+            )
+        }
+    }
+
     fun loadOfflineSaves(context: Context) {
+        appContextRef = context.applicationContext
         repoScope.launch(Dispatchers.IO) {
             val savedItems = OfflineMediaStore.loadSavedItems(context)
             applyLoadedOfflineSaves(savedItems)
@@ -2331,7 +2586,52 @@ class LyvelSocialRepository(
             Result.success(Unit)
         } catch (e: Exception) {
             Log.e("LyvelRepo", "Chat media upload failed", e)
-            val msg = e.localizedMessage ?: "Failed to upload chat media."
+            if (isLocal && MediaUploadHelper.isNetworkError(e)) {
+                val uploadId = "chatm_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+                val activeThread = _state.value.chatThreads.firstOrNull { it.id == chatId }
+                    ?: _state.value.activeChatThread?.takeIf { it.id == chatId }
+                val durableFile = runCatching {
+                    when {
+                        compressedFile != null && compressedFile.exists() ->
+                            PendingUploadQueueStore.copyToDurableFile(context, compressedFile, uploadId, isVideo = isVideo)
+                        else ->
+                            PendingUploadQueueStore.copyUriToDurableFile(context, parsedUri, uploadId, isVideo = isVideo)
+                    }
+                }.getOrNull()
+                if (durableFile != null && durableFile.exists()) {
+                    PendingUploadCoordinator.enqueue(
+                        context = context,
+                        item = PendingMediaUpload(
+                            id = uploadId,
+                            kind = PendingUploadKind.CHAT_MEDIA,
+                            localFilePath = durableFile.absolutePath,
+                            isVideo = isVideo,
+                            cloudinaryFolder = "lyvel_chats",
+                            authorId = me.id,
+                            authorName = me.username,
+                            authorAvatar = me.avatarUrl,
+                            authorVerified = me.isVerified,
+                            chatId = chatId,
+                            otherUserId = activeThread?.otherUser?.id,
+                            otherUsername = activeThread?.otherUser?.username,
+                            otherFullName = activeThread?.otherUser?.fullName,
+                            otherAvatarUrl = activeThread?.otherUser?.avatarUrl,
+                            otherVerified = activeThread?.otherUser?.isVerified ?: false,
+                            isGroupChat = activeThread?.isGroup ?: false,
+                            groupName = activeThread?.groupName,
+                            errorMessage = MediaUploadHelper.FRIENDLY_NO_INTERNET_MESSAGE
+                        )
+                    )
+                }
+                _state.update {
+                    it.copy(
+                        uploadState = UploadProgressState.Idle,
+                        uploadError = MediaUploadHelper.FRIENDLY_NO_INTERNET_MESSAGE
+                    )
+                }
+                return Result.failure(CloudinaryNetworkException(MediaUploadHelper.FRIENDLY_NO_INTERNET_MESSAGE, e))
+            }
+            val msg = MediaUploadHelper.friendlyUploadErrorMessage(e)
             _state.update { it.copy(uploadState = UploadProgressState.Idle, uploadError = msg) }
             Result.failure(e)
         } finally {

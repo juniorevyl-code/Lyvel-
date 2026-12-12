@@ -11,9 +11,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
@@ -26,6 +29,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.media.MediaUploadHelper
+import com.example.media.PendingUploadKind
+import com.example.media.PendingUploadStatus
 import com.example.model.HomeFeedMode
 import com.example.model.LearnTopic
 import com.example.ui.components.LyvelTopAppBar
@@ -33,6 +39,7 @@ import com.example.ui.components.OfflineConnectionBanner
 import com.example.ui.theme.LyvelCyan
 import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.viewmodel.LyvelViewModel
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -48,7 +55,11 @@ fun HomeScreen(
 ) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val unreadNotifs = remember(state.notifications) { state.notifications.count { !it.isRead } }
+    val feedPendingUploads = remember(state.pendingUploads) {
+        state.pendingUploads.filter { it.kind == PendingUploadKind.POST || it.kind == PendingUploadKind.STORY }
+    }
 
     val activeStories = remember(state.stories) {
         state.stories.filterNot { it.isExpired() }
@@ -91,8 +102,105 @@ fun HomeScreen(
             // Offline / Reconnect Banner
             OfflineConnectionBanner(
                 connectionStatus = state.connectionStatus,
-                onRetryClick = { viewModel.refreshFromServer() }
+                onRetryClick = {
+                    viewModel.refreshFromServer()
+                    viewModel.retryAllPendingUploads(context)
+                }
             )
+
+            // Queued Post/Story Uploads Banner
+            if (feedPendingUploads.isNotEmpty()) {
+                val item = feedPendingUploads.first()
+                val isRetrying = item.status == PendingUploadStatus.UPLOADING
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    tonalElevation = 1.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("home_pending_upload_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (isRetrying) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.WifiOff,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isRetrying) {
+                                    "Retrying upload..."
+                                } else {
+                                    item.errorMessage.ifBlank { MediaUploadHelper.FRIENDLY_NO_INTERNET_MESSAGE }
+                                },
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            val label = when {
+                                item.kind == PendingUploadKind.STORY -> "Story"
+                                item.isVideo -> "Video"
+                                else -> "Photo"
+                            }
+                            Text(
+                                text = if (feedPendingUploads.size > 1) {
+                                    "$label queued (+${feedPendingUploads.size - 1} more) — auto-retries online"
+                                } else {
+                                    "$label queued — auto-retries when internet returns"
+                                },
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                scope.launch {
+                                    val res = viewModel.retryPendingUpload(context, item.id)
+                                    if (res.isSuccess) {
+                                        Toast.makeText(context, "Queued upload published!", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            enabled = !isRetrying,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("home_retry_upload_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Retry", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        IconButton(
+                            onClick = { viewModel.dismissPendingUpload(context, item.id) },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Dismiss queued upload",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
 
             // Top Switcher: Feed | LYVEL Learn (+ Under-18 Safe Mode indicator)
             Row(

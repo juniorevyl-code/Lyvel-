@@ -40,17 +40,67 @@ private const val MEDIA_TAG = "LyvelCloudinaryUpload"
 internal const val DEFAULT_CLOUDINARY_CLOUD_NAME = "slja9szp"
 internal const val DEFAULT_CLOUDINARY_UPLOAD_PRESET = "Lyvel_post"
 
+class CloudinaryNetworkException(
+    message: String = MediaUploadHelper.FRIENDLY_NO_INTERNET_MESSAGE,
+    cause: Throwable? = null
+) : java.io.IOException(message, cause)
+
 data class CloudinaryMediaResult(
     val secureUrl: String,
     val publicId: String
 )
 
 object MediaUploadHelper {
+    const val FRIENDLY_NO_INTERNET_MESSAGE = "No internet, check connection and retry"
+
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(60, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
+
+    fun hasActiveInternet(context: Context): Boolean {
+        return runCatching {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE)
+                as? android.net.ConnectivityManager ?: return true
+            val active = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(active) ?: return false
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }.getOrDefault(true)
+    }
+
+    fun isNetworkError(error: Throwable?): Boolean {
+        var cur: Throwable? = error
+        while (cur != null) {
+            val msg = cur.message.orEmpty().lowercase()
+            if (cur is CloudinaryNetworkException ||
+                cur is java.net.UnknownHostException ||
+                cur is java.net.ConnectException ||
+                cur is java.net.SocketTimeoutException ||
+                cur is java.net.UnknownServiceException ||
+                cur is javax.net.ssl.SSLException ||
+                msg.contains("unable to resolve host") ||
+                msg.contains("failed to connect") ||
+                msg.contains("network is unreachable") ||
+                msg.contains("no address associated with hostname") ||
+                msg.contains("connection reset") ||
+                msg.contains("software caused connection abort") ||
+                msg.contains("timeout") ||
+                msg.contains("no internet")
+            ) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
+    }
+
+    fun friendlyUploadErrorMessage(error: Throwable?): String {
+        if (isNetworkError(error)) return FRIENDLY_NO_INTERNET_MESSAGE
+        val raw = error?.localizedMessage?.trim().orEmpty()
+        return if (raw.isBlank()) "Upload failed. Please check your connection and try again." else raw
+    }
 
     fun isVideoUri(context: Context, uriString: String): Boolean {
         if (uriString.isBlank()) return false
@@ -224,6 +274,9 @@ object MediaUploadHelper {
         folder: String = "lyvel_posts",
         onProgress: (Float) -> Unit = {}
     ): CloudinaryMediaResult = withContext(Dispatchers.IO) {
+        if (!hasActiveInternet(context)) {
+            throw CloudinaryNetworkException(FRIENDLY_NO_INTERNET_MESSAGE)
+        }
         onProgress(0.1f)
         val cloud = DEFAULT_CLOUDINARY_CLOUD_NAME
         val preset = DEFAULT_CLOUDINARY_UPLOAD_PRESET
@@ -246,16 +299,22 @@ object MediaUploadHelper {
             .build()
 
         onProgress(0.7f)
-        httpClient.newCall(request).execute().use { response ->
-            val bodyString = response.body?.string() ?: throw IllegalStateException("Empty response from Cloudinary image upload.")
-            if (!response.isSuccessful) {
-                throw IllegalStateException("Cloudinary image upload failed (${response.code}): $bodyString")
+        try {
+            httpClient.newCall(request).execute().use { response ->
+                val bodyString = response.body?.string()
+                    ?: throw IllegalStateException("Empty response from Cloudinary image upload.")
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("Cloudinary image upload failed (${response.code}): $bodyString")
+                }
+                val json = JSONObject(bodyString)
+                val secureUrl = json.getString("secure_url")
+                val publicId = json.optString("public_id", "")
+                onProgress(1f)
+                CloudinaryMediaResult(secureUrl, publicId)
             }
-            val json = JSONObject(bodyString)
-            val secureUrl = json.getString("secure_url")
-            val publicId = json.optString("public_id", "")
-            onProgress(1f)
-            CloudinaryMediaResult(secureUrl, publicId)
+        } catch (e: java.io.IOException) {
+            Log.w(MEDIA_TAG, "Cloudinary image upload network error: ${e.message}")
+            throw CloudinaryNetworkException(FRIENDLY_NO_INTERNET_MESSAGE, e)
         }
     }
 
@@ -265,6 +324,9 @@ object MediaUploadHelper {
         folder: String = "lyvel_videos",
         onProgress: (Float) -> Unit = {}
     ): CloudinaryMediaResult = withContext(Dispatchers.IO) {
+        if (!hasActiveInternet(context)) {
+            throw CloudinaryNetworkException(FRIENDLY_NO_INTERNET_MESSAGE)
+        }
         onProgress(0.1f)
         val cloud = DEFAULT_CLOUDINARY_CLOUD_NAME
         val preset = DEFAULT_CLOUDINARY_UPLOAD_PRESET
@@ -287,16 +349,22 @@ object MediaUploadHelper {
             .build()
 
         onProgress(0.7f)
-        httpClient.newCall(request).execute().use { response ->
-            val bodyString = response.body?.string() ?: throw IllegalStateException("Empty response from Cloudinary video upload.")
-            if (!response.isSuccessful) {
-                throw IllegalStateException("Cloudinary video upload failed (${response.code}): $bodyString")
+        try {
+            httpClient.newCall(request).execute().use { response ->
+                val bodyString = response.body?.string()
+                    ?: throw IllegalStateException("Empty response from Cloudinary video upload.")
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("Cloudinary video upload failed (${response.code}): $bodyString")
+                }
+                val json = JSONObject(bodyString)
+                val secureUrl = json.getString("secure_url")
+                val publicId = json.optString("public_id", "")
+                onProgress(1f)
+                CloudinaryMediaResult(secureUrl, publicId)
             }
-            val json = JSONObject(bodyString)
-            val secureUrl = json.getString("secure_url")
-            val publicId = json.optString("public_id", "")
-            onProgress(1f)
-            CloudinaryMediaResult(secureUrl, publicId)
+        } catch (e: java.io.IOException) {
+            Log.w(MEDIA_TAG, "Cloudinary video upload network error: ${e.message}")
+            throw CloudinaryNetworkException(FRIENDLY_NO_INTERNET_MESSAGE, e)
         }
     }
 

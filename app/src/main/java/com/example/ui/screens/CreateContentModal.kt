@@ -28,6 +28,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.media.MediaUploadHelper
+import com.example.media.PendingUploadKind
+import com.example.media.PendingUploadStatus
 import com.example.media.UploadProgressState
 import com.example.ui.components.LyvelVideoPlayer
 import com.example.ui.theme.LocalLyvelAppearance
@@ -224,7 +226,7 @@ fun CreateContentModal(
                     is UploadProgressState.Compressing ->
                         "Compressing video (${(uploadState.progress * 100).toInt()}%)..." to uploadState.progress
                     is UploadProgressState.Uploading ->
-                        "Uploading to Firebase Storage (${(uploadState.progress * 100).toInt()}%)..." to uploadState.progress
+                        "Uploading media (${(uploadState.progress * 100).toInt()}%)..." to uploadState.progress
                     UploadProgressState.SavingPost ->
                         "Publishing post..." to 1f
                     UploadProgressState.Idle -> "" to 0f
@@ -258,19 +260,139 @@ fun CreateContentModal(
                 }
             }
 
-            // Upload Error Banner
+            // Friendly Upload Error & Auto-Retry Queue Card
             if (uploadError != null) {
+                val targetKind = if (selectedType == 1) PendingUploadKind.STORY else PendingUploadKind.POST
+                val matchingQueued = state.pendingUploads.lastOrNull { it.kind == targetKind }
+                val isRetryingQueued = matchingQueued?.status == PendingUploadStatus.UPLOADING
+                val isNetworkMsg = uploadError == MediaUploadHelper.FRIENDLY_NO_INTERNET_MESSAGE ||
+                    uploadError.contains("No internet", ignoreCase = true)
+
                 Surface(
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    tonalElevation = 2.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("upload_error_card")
                 ) {
-                    Text(
-                        text = uploadError,
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(12.dp)
-                    )
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isNetworkMsg) Icons.Default.WifiOff else Icons.Default.Info,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = uploadError,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                if (isNetworkMsg) {
+                                    Text(
+                                        text = "Saved & queued — will auto-upload when internet returns.",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (matchingQueued != null) {
+                                TextButton(onClick = onDismiss) {
+                                    Text("Keep in Queue")
+                                }
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    scope.launch {
+                                        if (matchingQueued != null) {
+                                            val res = viewModel.retryPendingUpload(context, matchingQueued.id)
+                                            if (res.isSuccess) {
+                                                Toast.makeText(context, "Uploaded & published!", Toast.LENGTH_SHORT).show()
+                                                onDismiss()
+                                            }
+                                        } else {
+                                            when (selectedType) {
+                                                0 -> {
+                                                    val tags = hashtagsText.split(" ").filter { it.isNotBlank() }
+                                                    val res = viewModel.publishMediaPost(
+                                                        context = context,
+                                                        mediaUriString = selectedMediaUrl,
+                                                        isVideo = isSelectedVideo,
+                                                        caption = captionText,
+                                                        hashtags = tags,
+                                                        location = locationText.ifBlank { null },
+                                                        alsoAddReel = isSelectedVideo,
+                                                        learnCategory = selectedLearnCategory,
+                                                        isAgeRestricted = if (state.currentUser.isUnder18) false else isAgeRestricted
+                                                    )
+                                                    if (res.isSuccess) {
+                                                        Toast.makeText(context, "Published to feed!", Toast.LENGTH_SHORT).show()
+                                                        onDismiss()
+                                                    }
+                                                }
+                                                1 -> {
+                                                    val res = viewModel.publishStory(
+                                                        context = context,
+                                                        mediaUriString = selectedMediaUrl,
+                                                        isVideo = isSelectedVideo,
+                                                        caption = captionText.ifBlank { "Daily vibes on Lyvel ✨" },
+                                                        stickers = listOf("✨ 24h Story", "🔥 Lyvel Vibe"),
+                                                        musicTrack = "Golden Hour Sound"
+                                                    )
+                                                    if (res.isSuccess) {
+                                                        Toast.makeText(context, "Story published!", Toast.LENGTH_SHORT).show()
+                                                        onDismiss()
+                                                    }
+                                                }
+                                                2 -> if (isSelectedVideo) {
+                                                    val res = viewModel.publishMediaPost(
+                                                        context = context,
+                                                        mediaUriString = selectedMediaUrl,
+                                                        isVideo = true,
+                                                        caption = captionText.ifBlank { "Fresh short video clip! Feel the energy ⚡" },
+                                                        hashtags = listOf("#lyvelshorts", "#trending", "#explore"),
+                                                        location = null,
+                                                        alsoAddReel = true,
+                                                        learnCategory = selectedLearnCategory,
+                                                        isAgeRestricted = if (state.currentUser.isUnder18) false else isAgeRestricted
+                                                    )
+                                                    if (res.isSuccess) {
+                                                        Toast.makeText(context, "Short video published!", Toast.LENGTH_SHORT).show()
+                                                        onDismiss()
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                enabled = !isUploading && !isRetryingQueued,
+                                modifier = Modifier.testTag("retry_upload_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (isRetryingQueued) "Retrying..." else "Retry")
+                            }
+                        }
+                    }
                 }
             }
 
