@@ -239,6 +239,13 @@ private fun MessagesInboxView(
         }
     }
 
+    val nowMs by produceState(initialValue = System.currentTimeMillis()) {
+        while (true) {
+            kotlinx.coroutines.delay(10_000L)
+            value = System.currentTimeMillis()
+        }
+    }
+
     val totalUnreadThreads = remember(threads) { threads.count { it.unreadCount > 0 } }
     val filteredThreads = remember(threads, searchInbox, showUnreadOnly) {
         threads.filter { thread ->
@@ -359,7 +366,8 @@ private fun MessagesInboxView(
                             size = 52.dp,
                             isVerified = thread.otherUser.isVerified
                         )
-                        if (thread.isOnline) {
+                        val isUserOnline = PresenceUtils.isEffectivelyOnline(thread.isOnline, thread.otherLastSeenMs, nowMs)
+                        if (isUserOnline) {
                             Box(
                                 modifier = Modifier
                                     .size(14.dp)
@@ -511,7 +519,8 @@ private fun MessagesInboxView(
                                         size = 52.dp,
                                         isVerified = thread.otherUser.isVerified
                                     )
-                                    if (thread.isOnline) {
+                                    val isUserOnline = PresenceUtils.isEffectivelyOnline(thread.isOnline, thread.otherLastSeenMs, nowMs)
+                                    if (isUserOnline) {
                                         Box(
                                             modifier = Modifier
                                                 .size(13.dp)
@@ -737,6 +746,13 @@ private fun ChatRoomView(
     var showChatOptions by remember { mutableStateOf(false) }
     var isUploadingMedia by remember { mutableStateOf(false) }
 
+    val nowMs by produceState(initialValue = System.currentTimeMillis()) {
+        while (true) {
+            kotlinx.coroutines.delay(10_000L)
+            value = System.currentTimeMillis()
+        }
+    }
+
     DisposableEffect(thread.id) {
         ActiveChatTracker.activeChatId = thread.id
         onDispose {
@@ -820,18 +836,18 @@ private fun ChatRoomView(
                                     )
                                 }
                             }
+                            val effectiveOnline = PresenceUtils.isEffectivelyOnline(thread.isOnline, thread.otherLastSeenMs, nowMs)
                             Text(
                                 text = when {
                                     isOtherBlocked -> "Blocked user"
                                     isOwnerBroadcastGroup && isDeveloper -> "Developer Controls • ${thread.participants.size} members joined"
                                     isOwnerBroadcastGroup -> "Official LYVEL Updates (Read-Only)"
-                                    thread.isOnline -> "Active now"
-                                    else -> PresenceUtils.formatLastSeen(thread.isOnline, thread.otherLastSeenMs)
+                                    else -> PresenceUtils.formatChatPresence(thread.isOnline, thread.otherLastSeenMs, nowMs)
                                 },
                                 fontSize = 11.sp,
                                 color = when {
                                     isOtherBlocked -> MaterialTheme.colorScheme.error
-                                    thread.isOnline -> LyvelGreen
+                                    effectiveOnline -> LyvelGreen
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 }
                             )

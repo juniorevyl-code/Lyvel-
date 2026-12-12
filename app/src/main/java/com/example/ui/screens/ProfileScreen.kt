@@ -84,6 +84,13 @@ fun ProfileScreen(
         }
     }
 
+    val nowMs by produceState(initialValue = System.currentTimeMillis()) {
+        while (true) {
+            kotlinx.coroutines.delay(10_000L)
+            value = System.currentTimeMillis()
+        }
+    }
+
     val userPosts = remember(state.posts, targetUser.id) {
         state.posts.filter { it.authorId == targetUser.id }
     }
@@ -211,6 +218,7 @@ fun ProfileScreen(
                         fontSize = 14.sp
                     )
                     if (isViewingOther) {
+                        val effectiveOnline = PresenceUtils.isEffectivelyOnline(targetUser.isOnline, targetUser.lastSeenMs, nowMs)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -223,15 +231,15 @@ fun ProfileScreen(
                                     .size(8.dp)
                                     .clip(CircleShape)
                                     .background(
-                                        if (targetUser.isOnline) LyvelGreen
+                                        if (effectiveOnline) LyvelGreen
                                         else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                                     )
                             )
                             Text(
-                                text = PresenceUtils.formatLastSeen(targetUser.isOnline, targetUser.lastSeenMs),
+                                text = PresenceUtils.formatChatPresence(targetUser.isOnline, targetUser.lastSeenMs, nowMs),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = if (targetUser.isOnline) LyvelGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (effectiveOnline) LyvelGreen else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }

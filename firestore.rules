@@ -193,6 +193,8 @@ service cloud.firestore {
              (!('bio' in data) || (data.bio is string && data.bio.size() <= 500)) &&
              (!('isVerified' in data) || data.isVerified is bool) &&
              (!('online' in data) || data.online is bool) &&
+             (!('status' in data) || (data.status is string && data.status in ['online', 'offline'])) &&
+             (!('lastSeen' in data) || data.lastSeen is timestamp) &&
              (!('lastSeenMs' in data) || (data.lastSeenMs is int && data.lastSeenMs >= 0)) &&
              (!('followersCount' in data) || (data.followersCount is int && data.followersCount >= 0)) &&
              (!('followingCount' in data) || (data.followingCount is int && data.followingCount >= 0));
@@ -229,16 +231,16 @@ service cloud.firestore {
                        incoming().id == request.auth.uid &&
                        isValidPublicProfile(incoming()) &&
                        incoming().keys().hasAll(['id', 'username', 'fullName', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['id', 'username', 'fullName', 'avatarUrl', 'bio', 'isVerified', 'online', 'lastSeenMs', 'followersCount', 'followingCount', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['id', 'username', 'fullName', 'avatarUrl', 'bio', 'isVerified', 'online', 'status', 'lastSeen', 'lastSeenMs', 'followersCount', 'followingCount', 'updatedAt']) &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
       allow update: if isSignedIn() &&
                        request.auth.uid == userId &&
                        isValidId(userId) &&
-                       incoming().id == existing().id &&
+                       (!('id' in existing()) || incoming().id == existing().id) &&
                        incoming().id == request.auth.uid &&
                        isValidPublicProfile(incoming()) &&
                        incoming().keys().hasAll(['id', 'username', 'fullName', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['id', 'username', 'fullName', 'avatarUrl', 'bio', 'isVerified', 'online', 'lastSeenMs', 'followersCount', 'followingCount', 'updatedAt']) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['id', 'username', 'fullName', 'avatarUrl', 'bio', 'isVerified', 'online', 'status', 'lastSeen', 'lastSeenMs', 'followersCount', 'followingCount', 'updatedAt']) &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
       allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(userId);
     }
@@ -257,6 +259,7 @@ service cloud.firestore {
                        (!('bio' in incoming()) || (incoming().bio is string && incoming().bio.size() <= 500)) &&
                        (!('website' in incoming()) || (incoming().website is string && incoming().website.size() <= 200)) &&
                        (!('isVerified' in incoming()) || incoming().isVerified is bool) &&
+                       (!('presence' in incoming()) || incoming().presence is map) &&
                        (!('fcmToken' in incoming()) || (incoming().fcmToken is string && incoming().fcmToken.size() <= 512)) &&
                        (!('notificationsEnabled' in incoming()) || incoming().notificationsEnabled is bool);
 
@@ -271,12 +274,18 @@ service cloud.firestore {
                        (!('website' in incoming()) || (incoming().website is string && incoming().website.size() <= 200)) &&
                        (!('avatarUrl' in incoming()) || (incoming().avatarUrl is string && incoming().avatarUrl.size() <= 2048)) &&
                        (!('isVerified' in incoming()) || incoming().isVerified is bool) &&
+                       (!('presence' in incoming()) || incoming().presence is map) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'fullName', 'bio', 'website', 'avatarUrl', 'isVerified',
-                         'fcmToken', 'fcmTokenUpdatedAt', 'notificationsEnabled', 'updatedAt'
-                       ]);
+                          'fullName', 'bio', 'website', 'avatarUrl', 'isVerified',
+                          'fcmToken', 'fcmTokenUpdatedAt', 'notificationsEnabled', 'presence', 'updatedAt'
+                        ]);
 
       allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(userId);
+
+      match /presence/{docId} {
+        allow get, list: if isSignedIn();
+        allow write: if isSignedIn() && request.auth.uid == userId;
+      }
 
       match /blockedUsers/{blockedUid} {
         allow get, list: if isSignedIn() && request.auth.uid == userId;

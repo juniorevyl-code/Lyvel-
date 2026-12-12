@@ -64,14 +64,28 @@ class AuthViewModel(
                 if (!uid.isNullOrBlank()) {
                     runCatching {
                         val db = com.example.data.LyvelFirestoreProvider.getOnlineDatabase(appContext)
-                        db.collection("public_profiles").document(uid)
-                            .update(
-                                mapOf(
-                                    "online" to false,
-                                    "lastSeenMs" to System.currentTimeMillis(),
-                                    "updatedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()
-                                )
-                            ).await()
+                        val nowMs = System.currentTimeMillis()
+                        val publicUpdates = mapOf(
+                            "online" to false,
+                            "status" to "offline",
+                            "lastSeen" to com.google.firebase.firestore.FieldValue.serverTimestamp(),
+                            "lastSeenMs" to nowMs,
+                            "updatedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()
+                        )
+                        val userUpdates = mapOf(
+                            "presence" to mapOf(
+                                "status" to "offline",
+                                "lastSeen" to com.google.firebase.firestore.FieldValue.serverTimestamp(),
+                                "lastSeenMs" to nowMs
+                            ),
+                            "updatedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()
+                        )
+                        runCatching {
+                            db.collection("public_profiles").document(uid).update(publicUpdates).await()
+                        }
+                        runCatching {
+                            db.collection("users").document(uid).update(userUpdates).await()
+                        }
                     }
                 }
                 com.example.notifications.LyvelNotificationHelper.clearFcmTokenBeforeLogout(appContext)

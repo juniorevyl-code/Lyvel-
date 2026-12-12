@@ -26,6 +26,15 @@ class Step12LikesPresenceAndNotificationsTest {
         assertEquals("Offline • Last seen 5m ago", PresenceUtils.formatLastSeen(false, now - 5 * 60_000L, now))
         assertEquals("Offline • Last seen 3h ago", PresenceUtils.formatLastSeen(false, now - 3 * 3_600_000L, now))
         assertEquals("Offline • Last seen 2d ago", PresenceUtils.formatLastSeen(false, now - 2 * 86_400_000L, now))
+
+        assertEquals("Online", PresenceUtils.formatChatPresence(true, now - 5_000L, now))
+        assertEquals("Online", PresenceUtils.formatChatPresence(true, now - PresenceUtils.ONLINE_TTL_MS, now))
+        assertEquals("Last seen 2m ago", PresenceUtils.formatChatPresence(true, now - PresenceUtils.ONLINE_TTL_MS - 1L, now))
+        assertEquals("Offline", PresenceUtils.formatChatPresence(false, 0L, now))
+        assertEquals("Last seen just now", PresenceUtils.formatChatPresence(false, now - 20_000L, now))
+        assertEquals("Last seen 5m ago", PresenceUtils.formatChatPresence(false, now - 5 * 60_000L, now))
+        assertEquals("Last seen 3h ago", PresenceUtils.formatChatPresence(false, now - 3 * 3_600_000L, now))
+        assertEquals("Last seen 2d ago", PresenceUtils.formatChatPresence(false, now - 2 * 86_400_000L, now))
     }
 
     @Test

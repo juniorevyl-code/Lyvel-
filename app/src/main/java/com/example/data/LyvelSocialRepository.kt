@@ -20,6 +20,7 @@ import com.google.firebase.auth.auth
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -135,6 +136,8 @@ class LyvelSocialRepository(
     private var likedPostsSyncJob: Job? = null
     private var likedCommentsSyncJob: Job? = null
     private var presenceHeartbeatJob: Job? = null
+    private var activeChatPresenceJob: Job? = null
+    private var activeProfilePresenceJob: Job? = null
     private var reportsSyncJob: Job? = null
     private var pendingQueueJob: Job? = null
     private var pendingCompletedJob: Job? = null
@@ -220,7 +223,7 @@ class LyvelSocialRepository(
         presenceHeartbeatJob?.cancel()
         if (!isCloudAuthenticated()) return
         val ds = firestoreDataSource ?: return
-        repoScope.launch {
+        repoScope.launch(NonCancellable) {
             val res = ds.updatePublicPresence(effectiveOnline, nowMs)
             if (res.isFailure && _state.value.currentUser.id.isNotBlank()) {
                 ds.upsertPublicProfile(_state.value.currentUser, isOnline = effectiveOnline)
@@ -229,7 +232,7 @@ class LyvelSocialRepository(
         if (effectiveOnline) {
             presenceHeartbeatJob = repoScope.launch {
                 while (isForegroundActive && isCloudAuthenticated()) {
-                    delay(45_000L)
+                    delay(30_000L)
                     val stillOnline = connectivityObserver?.checkNow() ?: _state.value.connectionStatus.isDeviceOnline
                     if (isForegroundActive && stillOnline && isCloudAuthenticated()) {
                         ds.updatePublicPresence(true, System.currentTimeMillis())
@@ -1409,33 +1412,56 @@ class LyvelSocialRepository(
     fun toggleLikePost(postId: String) {
         val currentMe = _state.value.currentUser
         val targetPost = _state.value.posts.firstOrNull { it.id == postId }
+            ?: _state.value.selectedPostDetail?.takeIf { it.id == postId }
+        if (targetPost == null) return
+        val newLiked = !targetPost.isLiked
         val linkedReelId = "reel_$postId"
-        var newLikedState: Boolean? = null
+
+        if (isCloudAuthenticated() && firestoreDataSource != null) {
+            if (inFlightPostLikeIds.contains(postId)) return
+            inFlightPostLikeIds.add(postId)
+            repoScope.launch {
+                try {
+                    val result = firestoreDataSource.setPostLikeState(
+                        postId = postId,
+                        postAuthorId = targetPost.authorId,
+                        likerName = currentMe.username,
+                        likerAvatar = currentMe.avatarUrl,
+                        liked = newLiked
+                    )
+                    if (result.isSuccess) {
+                        applyPostLikeLocal(postId, linkedReelId, newLiked)
+                    }
+                } finally {
+                    inFlightPostLikeIds.remove(postId)
+                }
+            }
+        } else {
+            applyPostLikeLocal(postId, linkedReelId, newLiked)
+        }
+    }
+
+    private fun applyPostLikeLocal(postId: String, linkedReelId: String, newLiked: Boolean) {
+        if (newLiked) {
+            likedPostIds.add(postId)
+            likedReelIds.add(linkedReelId)
+        } else {
+            likedPostIds.remove(postId)
+            likedReelIds.remove(linkedReelId)
+        }
         _state.update { current ->
             val updatedPosts = current.posts.map { post ->
                 if (post.id == postId) {
-                    val newLiked = !post.isLiked
-                    newLikedState = newLiked
-                    if (newLiked) {
-                        likedPostIds.add(postId)
-                        likedReelIds.add(linkedReelId)
-                    } else {
-                        likedPostIds.remove(postId)
-                        likedReelIds.remove(linkedReelId)
-                    }
                     val newCount = if (newLiked) post.likesCount + 1 else maxOf(0, post.likesCount - 1)
                     post.copy(isLiked = newLiked, likesCount = newCount)
                 } else post
             }
-            val updatedReels = if (newLikedState != null) {
-                val liked = newLikedState == true
-                current.reels.map { reel ->
-                    if (reel.id == linkedReelId) {
-                        val newCount = if (liked) reel.likesCount + 1 else maxOf(0, reel.likesCount - 1)
-                        reel.copy(isLiked = liked, likesCount = newCount)
-                    } else reel
-                }
-            } else current.reels
+            val updatedReels = current.reels.map { reel ->
+                if (reel.id == linkedReelId) {
+                    val newCount = if (newLiked) reel.likesCount + 1 else maxOf(0, reel.likesCount - 1)
+                    reel.copy(isLiked = newLiked, likesCount = newCount)
+                } else reel
+            }
             val updatedDetail = current.selectedPostDetail?.let { sel ->
                 if (sel.id == postId) updatedPosts.firstOrNull { it.id == postId } ?: sel else sel
             }
@@ -1453,39 +1479,62 @@ class LyvelSocialRepository(
                 selectedReelComments = updatedSelectedReelComments
             )
         }
-        val finalLiked = newLikedState
-        if (finalLiked != null && targetPost != null && isCloudAuthenticated()) {
-            inFlightPostLikeIds.add(postId)
-            repoScope.launch {
-                try {
-                    firestoreDataSource?.setPostLikeState(
-                        postId = postId,
-                        postAuthorId = targetPost.authorId,
-                        likerName = currentMe.username,
-                        likerAvatar = currentMe.avatarUrl,
-                        liked = finalLiked
-                    )
-                } finally {
-                    inFlightPostLikeIds.remove(postId)
-                }
-            }
-        }
     }
 
     fun toggleLikeComment(postId: String, commentId: String) {
         val currentMe = _state.value.currentUser
         val resolvedPostId = postId.removePrefix("reel_")
         val linkedReelId = "reel_$resolvedPostId"
-        var newLikedState: Boolean? = null
-        var targetComment: Comment? = null
 
+        var targetComment: Comment? = null
+        for (post in _state.value.posts) {
+            if (post.id == resolvedPostId) {
+                targetComment = post.comments.firstOrNull { it.id == commentId }
+                if (targetComment != null) break
+            }
+        }
+        if (targetComment == null) {
+            for (reel in _state.value.reels) {
+                if (reel.id == postId || reel.id == linkedReelId) {
+                    targetComment = reel.comments.firstOrNull { it.id == commentId }
+                    if (targetComment != null) break
+                }
+            }
+        }
+        if (targetComment == null) return
+        val newLiked = !targetComment.isLiked
+        val commentAuthorId = targetComment.authorId
+
+        if (isCloudAuthenticated() && firestoreDataSource != null) {
+            if (inFlightCommentLikeIds.contains(commentId)) return
+            inFlightCommentLikeIds.add(commentId)
+            repoScope.launch {
+                try {
+                    val result = firestoreDataSource.setCommentLikeState(
+                        postId = resolvedPostId,
+                        commentId = commentId,
+                        commentAuthorId = commentAuthorId,
+                        likerName = currentMe.username,
+                        likerAvatar = currentMe.avatarUrl,
+                        liked = newLiked
+                    )
+                    if (result.isSuccess) {
+                        applyCommentLikeLocal(resolvedPostId, linkedReelId, commentId, newLiked)
+                    }
+                } finally {
+                    inFlightCommentLikeIds.remove(commentId)
+                }
+            }
+        } else {
+            applyCommentLikeLocal(resolvedPostId, linkedReelId, commentId, newLiked)
+        }
+    }
+
+    private fun applyCommentLikeLocal(resolvedPostId: String, linkedReelId: String, commentId: String, newLiked: Boolean) {
+        if (newLiked) likedCommentIds.add(commentId) else likedCommentIds.remove(commentId)
         _state.update { current ->
             fun updateComments(comments: List<Comment>): List<Comment> = comments.map { comment ->
                 if (comment.id == commentId) {
-                    val newLiked = newLikedState ?: !comment.isLiked
-                    newLikedState = newLiked
-                    targetComment = comment
-                    if (newLiked) likedCommentIds.add(commentId) else likedCommentIds.remove(commentId)
                     val newCount = if (newLiked) comment.likesCount + 1 else maxOf(0, comment.likesCount - 1)
                     comment.copy(isLiked = newLiked, likesCount = newCount)
                 } else comment
@@ -1495,7 +1544,7 @@ class LyvelSocialRepository(
                 if (post.id == resolvedPostId) post.copy(comments = updateComments(post.comments)) else post
             }
             val updatedReels = current.reels.map { reel ->
-                if (reel.id == postId || reel.id == linkedReelId) reel.copy(comments = updateComments(reel.comments)) else reel
+                if (reel.id == resolvedPostId || reel.id == linkedReelId) reel.copy(comments = updateComments(reel.comments)) else reel
             }
             val updatedDetail = current.selectedPostDetail?.let { sel ->
                 if (sel.id == resolvedPostId) {
@@ -1508,7 +1557,7 @@ class LyvelSocialRepository(
                 } else sel
             }
             val updatedSelectedReelComments = current.selectedReelComments?.let { sel ->
-                if (sel.id == postId || sel.id == linkedReelId) {
+                if (sel.id == resolvedPostId || sel.id == linkedReelId) {
                     updatedReels.firstOrNull { it.id == sel.id } ?: sel.copy(comments = updateComments(sel.comments))
                 } else sel
             }
@@ -1519,26 +1568,6 @@ class LyvelSocialRepository(
                 selectedPostComments = updatedSelectedPostComments,
                 selectedReelComments = updatedSelectedReelComments
             )
-        }
-
-        val finalLiked = newLikedState
-        val comment = targetComment
-        if (finalLiked != null && comment != null && isCloudAuthenticated()) {
-            inFlightCommentLikeIds.add(commentId)
-            repoScope.launch {
-                try {
-                    firestoreDataSource?.setCommentLikeState(
-                        postId = resolvedPostId,
-                        commentId = commentId,
-                        commentAuthorId = comment.authorId,
-                        likerName = currentMe.username,
-                        likerAvatar = currentMe.avatarUrl,
-                        liked = finalLiked
-                    )
-                } finally {
-                    inFlightCommentLikeIds.remove(commentId)
-                }
-            }
         }
     }
 
@@ -2696,56 +2725,34 @@ class LyvelSocialRepository(
 
     fun toggleLikeReel(reelId: String) {
         val currentMe = _state.value.currentUser
-        val linkedPostId = reelId.removePrefix("reel_").takeIf { reelId.startsWith("reel_") }
+        val linkedPostId = reelId.removePrefix("reel_").takeIf { reelId.startsWith("reel_") } ?: reelId
         val targetReel = _state.value.reels.firstOrNull { it.id == reelId }
-        var newLikedState: Boolean? = null
-        _state.update { current ->
-            val updatedReels = current.reels.map { reel ->
-                if (reel.id == reelId) {
-                    val newLiked = !reel.isLiked
-                    newLikedState = newLiked
-                    if (newLiked) likedReelIds.add(reelId) else likedReelIds.remove(reelId)
-                    val newCount = if (newLiked) reel.likesCount + 1 else maxOf(0, reel.likesCount - 1)
-                    reel.copy(isLiked = newLiked, likesCount = newCount)
-                } else reel
-            }
-            val finalLiked = newLikedState
-            val updatedPosts = if (linkedPostId != null && finalLiked != null) {
-                if (finalLiked) likedPostIds.add(linkedPostId) else likedPostIds.remove(linkedPostId)
-                current.posts.map { post ->
-                    if (post.id == linkedPostId) {
-                        val newCount = if (finalLiked) post.likesCount + 1 else maxOf(0, post.likesCount - 1)
-                        post.copy(isLiked = finalLiked, likesCount = newCount)
-                    } else post
-                }
-            } else current.posts
-            current.copy(
-                reels = updatedReels,
-                posts = updatedPosts,
-                selectedReelComments = current.selectedReelComments?.let { sel ->
-                    if (sel.id == reelId) updatedReels.firstOrNull { it.id == reelId } ?: sel else sel
-                },
-                selectedPostDetail = current.selectedPostDetail?.let { sel ->
-                    if (linkedPostId != null && sel.id == linkedPostId) updatedPosts.firstOrNull { it.id == linkedPostId } ?: sel else sel
-                }
-            )
-        }
-        val finalLiked = newLikedState
-        if (finalLiked != null && linkedPostId != null && targetReel != null && isCloudAuthenticated()) {
+        val targetPost = _state.value.posts.firstOrNull { it.id == linkedPostId }
+        val currentLiked = targetReel?.isLiked ?: targetPost?.isLiked ?: likedReelIds.contains(reelId)
+        val newLiked = !currentLiked
+        val authorId = targetReel?.creatorId ?: targetPost?.authorId ?: "unknown"
+
+        if (isCloudAuthenticated() && firestoreDataSource != null) {
+            if (inFlightPostLikeIds.contains(linkedPostId)) return
             inFlightPostLikeIds.add(linkedPostId)
             repoScope.launch {
                 try {
-                    firestoreDataSource?.setPostLikeState(
+                    val result = firestoreDataSource.setPostLikeState(
                         postId = linkedPostId,
-                        postAuthorId = targetReel.creatorId,
+                        postAuthorId = authorId,
                         likerName = currentMe.username,
                         likerAvatar = currentMe.avatarUrl,
-                        liked = finalLiked
+                        liked = newLiked
                     )
+                    if (result.isSuccess) {
+                        applyPostLikeLocal(linkedPostId, reelId, newLiked)
+                    }
                 } finally {
                     inFlightPostLikeIds.remove(linkedPostId)
                 }
             }
+        } else {
+            applyPostLikeLocal(linkedPostId, reelId, newLiked)
         }
     }
 
@@ -4149,8 +4156,34 @@ class LyvelSocialRepository(
 
     fun setActiveChatThread(thread: ChatThread?) {
         _state.update { it.copy(activeChatThread = thread) }
+        activeChatPresenceJob?.cancel()
         if (thread != null) {
             observeMessagesForActiveChat(thread.id)
+            if (!thread.isGroup && thread.otherUser.id.isNotBlank() && isCloudAuthenticated()) {
+                val otherId = thread.otherUser.id
+                activeChatPresenceJob = repoScope.launch {
+                    val ds = firestoreDataSource ?: return@launch
+                    ds.observeUserPresence(otherId).collect { (isOnline, lastSeenMs) ->
+                        val now = System.currentTimeMillis()
+                        val effective = PresenceUtils.isEffectivelyOnline(isOnline, lastSeenMs, now)
+                        _state.update { current ->
+                            val updatedActive = current.activeChatThread?.takeIf { it.otherUser.id == otherId }?.copy(
+                                isOnline = effective,
+                                otherLastSeenMs = lastSeenMs
+                            ) ?: current.activeChatThread
+                            val updatedThreads = current.chatThreads.map { t ->
+                                if (t.otherUser.id == otherId) {
+                                    t.copy(isOnline = effective, otherLastSeenMs = lastSeenMs)
+                                } else t
+                            }
+                            current.copy(
+                                activeChatThread = updatedActive,
+                                chatThreads = updatedThreads
+                            )
+                        }
+                    }
+                }
+            }
         } else {
             chatMessagesJob?.cancel()
         }
@@ -4166,7 +4199,23 @@ class LyvelSocialRepository(
             )
         }
         _state.update { it.copy(viewingUserProfile = hydrated) }
+        activeProfilePresenceJob?.cancel()
         if (hydrated != null && isCloudAuthenticated() && hydrated.id.isNotBlank()) {
+            val targetId = hydrated.id
+            activeProfilePresenceJob = repoScope.launch {
+                val ds = firestoreDataSource ?: return@launch
+                ds.observeUserPresence(targetId).collect { (isOnline, lastSeenMs) ->
+                    val now = System.currentTimeMillis()
+                    val effective = PresenceUtils.isEffectivelyOnline(isOnline, lastSeenMs, now)
+                    _state.update { current ->
+                        val updatedViewing = current.viewingUserProfile?.takeIf { it.id == targetId }?.copy(
+                            isOnline = effective,
+                            lastSeenMs = lastSeenMs
+                        ) ?: current.viewingUserProfile
+                        current.copy(viewingUserProfile = updatedViewing)
+                    }
+                }
+            }
             repoScope.launch {
                 val stats = firestoreDataSource?.fetchUserFollowStats(hydrated.id)?.getOrNull() ?: return@launch
                 if (stats.isFollowing) {

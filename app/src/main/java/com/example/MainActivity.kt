@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -232,9 +233,13 @@ class MainActivity : ComponentActivity() {
                                             else -> Unit
                                         }
                                     }
-                                    lifecycleOwner.lifecycle.addObserver(observer)
+                                    val processLifecycle = runCatching { ProcessLifecycleOwner.get().lifecycle }.getOrNull()
+                                    processLifecycle?.addObserver(observer)
+                                    val activityLifecycle = lifecycleOwner.lifecycle
+                                    activityLifecycle.addObserver(observer)
                                     onDispose {
-                                        lifecycleOwner.lifecycle.removeObserver(observer)
+                                        processLifecycle?.removeObserver(observer)
+                                        activityLifecycle.removeObserver(observer)
                                         if (firebaseUid != null) {
                                             lyvelViewModel.setPresenceOnline(false)
                                         }

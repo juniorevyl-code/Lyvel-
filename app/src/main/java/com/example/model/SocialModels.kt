@@ -55,12 +55,35 @@ object PresenceUtils {
         return (nowMs - lastSeenMs) <= ONLINE_TTL_MS
     }
 
+    fun formatChatPresence(
+        isOnline: Boolean,
+        lastSeenMs: Long,
+        nowMs: Long = System.currentTimeMillis()
+    ): String {
+        val effectiveOnline = isEffectivelyOnline(isOnline, lastSeenMs, nowMs)
+        if (effectiveOnline) return "Online"
+        if (lastSeenMs <= 0L) return "Offline"
+        val diffMs = (nowMs - lastSeenMs).coerceAtLeast(0L)
+        val mins = diffMs / 60_000L
+        val hours = diffMs / 3_600_000L
+        val days = diffMs / 86_400_000L
+        val ago = when {
+            mins < 1L -> "just now"
+            mins < 60L -> "${mins}m ago"
+            hours < 24L -> "${hours}h ago"
+            days < 7L -> "${days}d ago"
+            else -> "${days / 7L}w ago"
+        }
+        return "Last seen $ago"
+    }
+
     fun formatLastSeen(
         isOnline: Boolean,
         lastSeenMs: Long,
         nowMs: Long = System.currentTimeMillis()
     ): String {
-        if (isOnline) return "Active now"
+        val effectiveOnline = isEffectivelyOnline(isOnline, lastSeenMs, nowMs)
+        if (effectiveOnline) return "Active now"
         if (lastSeenMs <= 0L) return "Offline"
         val diffMs = (nowMs - lastSeenMs).coerceAtLeast(0L)
         val mins = diffMs / 60_000L

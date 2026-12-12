@@ -230,6 +230,8 @@ class AuthRepository(
                 "bio" to defaultBio,
                 "isVerified" to false,
                 "online" to true,
+                "status" to "online",
+                "lastSeen" to FieldValue.serverTimestamp(),
                 "lastSeenMs" to System.currentTimeMillis(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -303,6 +305,8 @@ class AuthRepository(
                     "bio" to defaultBio,
                     "isVerified" to true,
                     "online" to true,
+                    "status" to "online",
+                    "lastSeen" to FieldValue.serverTimestamp(),
                     "lastSeenMs" to System.currentTimeMillis(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -329,6 +333,8 @@ class AuthRepository(
                     "bio" to existingBio.take(500),
                     "isVerified" to existingVerified,
                     "online" to true,
+                    "status" to "online",
+                    "lastSeen" to FieldValue.serverTimestamp(),
                     "lastSeenMs" to System.currentTimeMillis(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )

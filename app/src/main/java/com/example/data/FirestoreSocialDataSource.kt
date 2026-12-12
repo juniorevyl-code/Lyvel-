@@ -19,6 +19,7 @@ import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.MemoryCacheSettings
 import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.ServerTimestamp
+import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
@@ -357,7 +358,7 @@ data class FirestoreChatThread(
     val lastMessage: String = "",
     val lastTimestampMs: Long = 0L,
     val unreadCount: Long = 0L,
-    val online: Boolean = true,
+    val online: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -375,7 +376,8 @@ data class FirestoreChatThread(
         lastMessage = lastMessage,
         lastTimestamp = lastTimestampMs,
         unreadCount = unreadCount.toInt(),
-        isOnline = online
+        isOnline = false,
+        otherLastSeenMs = 0L
     )
 }
 
@@ -536,13 +538,17 @@ data class FirestorePublicProfile(
     @set:com.google.firebase.firestore.PropertyName("isVerified")
     var isVerified: Boolean = false,
     val online: Boolean = false,
+    val status: String = "offline",
+    @ServerTimestamp val lastSeen: Timestamp? = null,
     val lastSeenMs: Long = 0L,
     val followersCount: Long = 0L,
     val followingCount: Long = 0L,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun toDomain(nowMs: Long = System.currentTimeMillis()): User {
-        val resolvedOnline = PresenceUtils.isEffectivelyOnline(online, lastSeenMs, nowMs)
+        val serverLastSeenMs = lastSeen?.toDate()?.time ?: lastSeenMs
+        val isExplicitOnline = (status == "online") || online
+        val resolvedOnline = PresenceUtils.isEffectivelyOnline(isExplicitOnline, serverLastSeenMs, nowMs)
         return User(
             id = documentId,
             username = username,
@@ -555,7 +561,7 @@ data class FirestorePublicProfile(
             postsCount = 0,
             isVerified = isVerified,
             isOnline = resolvedOnline,
-            lastSeenMs = lastSeenMs
+            lastSeenMs = serverLastSeenMs
         )
     }
 }
@@ -2277,12 +2283,14 @@ class FirestoreSocialDataSource(
                 "bio" to user.bio.take(500),
                 "isVerified" to user.isVerified,
                 "online" to isOnline,
+                "status" to if (isOnline) "online" else "offline",
+                "lastSeen" to FieldValue.serverTimestamp(),
                 "lastSeenMs" to System.currentTimeMillis(),
                 "followersCount" to user.followersCount.toLong().coerceAtLeast(0L),
                 "followingCount" to user.followingCount.toLong().coerceAtLeast(0L),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            db.collection("public_profiles").document(uid).set(payload).await()
+            db.collection("public_profiles").document(uid).set(payload, SetOptions.merge()).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2302,14 +2310,27 @@ class FirestoreSocialDataSource(
             return Result.failure(e)
         }
         val path = "public_profiles/$uid"
+        val statusStr = if (online) "online" else "offline"
         return try {
-            db.collection("public_profiles").document(uid).update(
-                mapOf(
-                    "online" to online,
-                    "lastSeenMs" to lastSeenMs,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val publicUpdates = mapOf(
+                "online" to online,
+                "status" to statusStr,
+                "lastSeen" to FieldValue.serverTimestamp(),
+                "lastSeenMs" to lastSeenMs,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val userUpdates = mapOf(
+                "presence" to mapOf(
+                    "status" to statusStr,
+                    "lastSeen" to FieldValue.serverTimestamp(),
+                    "lastSeenMs" to lastSeenMs
+                ),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("public_profiles").document(uid).update(publicUpdates).await()
+            runCatching {
+                db.collection("users").document(uid).update(userUpdates).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2317,6 +2338,29 @@ class FirestoreSocialDataSource(
             handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
+    }
+
+    fun observeUserPresence(userId: String): Flow<Pair<Boolean, Long>> = flow {
+        if (userId.isBlank()) {
+            emit(Pair(false, 0L))
+            return@flow
+        }
+        val path = "public_profiles/$userId"
+        emitAll(
+            db.collection("public_profiles").document(userId)
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snap ->
+                    if (!snap.exists()) {
+                        Pair(false, 0L)
+                    } else {
+                        val profile = snap.toObject(FirestorePublicProfile::class.java)
+                        val serverMs = profile?.lastSeen?.toDate()?.time ?: (profile?.lastSeenMs ?: 0L)
+                        val isOnline = (profile?.status == "online") || (profile?.online == true)
+                        Pair(isOnline, serverMs)
+                    }
+                }
+                .catch { emit(Pair(false, 0L)) }
+        )
     }
 
     fun observePublicProfiles(): Flow<List<User>> = flow {

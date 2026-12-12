@@ -175,6 +175,8 @@
         "bio": { "type": "string", "description": "Public bio." },
         "isVerified": { "type": "boolean", "description": "Verification badge." },
         "online": { "type": "boolean", "description": "Presence indicator." },
+        "status": { "type": "string", "enum": ["online", "offline"], "description": "Explicit presence status." },
+        "lastSeen": { "type": "string", "format": "date-time", "description": "Server timestamp of last presence update." },
         "lastSeenMs": { "type": "integer", "description": "Epoch millis of last active presence heartbeat or disconnect." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of update." }
       },

@@ -4,6 +4,7 @@ const {
   assertSucceeds,
 } = require("@firebase/rules-unit-testing");
 const { test, before, after, beforeEach } = require("node:test");
+const assert = require("node:assert");
 const fs = require("node:fs");
 
 let testEnv;
@@ -932,6 +933,60 @@ test("Persistent post likes, comment likes, reactedBy, and public_profiles prese
     })
   );
 });
+
+test("Real-time presence: status, lastSeen serverTimestamp, and cross-user visibility", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date();
+
+  // Create public profile with presence fields
+  await assertSucceeds(
+    aliceDb.collection("public_profiles").doc(ALICE_UID).set({
+      id: ALICE_UID,
+      username: "alice",
+      fullName: "Alice User",
+      online: true,
+      status: "online",
+      lastSeen: now,
+      lastSeenMs: Date.now(),
+      updatedAt: now,
+    })
+  );
+
+  // Bob can read Alice's presence
+  const aliceProfileSnap = await assertSucceeds(
+    bobDb.collection("public_profiles").doc(ALICE_UID).get()
+  );
+  assert.equal(aliceProfileSnap.data().status, "online");
+
+  // Alice goes offline immediately on background/logout
+  await assertSucceeds(
+    aliceDb.collection("public_profiles").doc(ALICE_UID).update({
+      online: false,
+      status: "offline",
+      lastSeen: new Date(),
+      lastSeenMs: Date.now(),
+      updatedAt: new Date(),
+    })
+  );
+
+  // Alice updates user-level presence map
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      id: ALICE_UID,
+      username: "alice",
+      fullName: "Alice User",
+      presence: {
+        status: "offline",
+        lastSeen: new Date(),
+        lastSeenMs: Date.now(),
+      },
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
 
 
 
