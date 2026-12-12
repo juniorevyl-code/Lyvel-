@@ -40,6 +40,19 @@ jobs:
           fi
           ls -lh "${{ github.workspace }}/release.keystore"
 
+      - name: Detect Real Key Alias
+        env:
+          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          ALIAS=$(keytool -list -keystore "${{ github.workspace }}/release.keystore" -storepass "$STORE_PASSWORD" -v 2>/dev/null | grep "Alias name:" | head -n 1 | sed 's/.*Alias name: //;s/\r//')
+          echo "Found alias: $ALIAS"
+          if [ -z "$ALIAS" ]; then
+            echo "ERROR: Could not detect alias"
+            exit 1
+          fi
+          echo "KEY_ALIAS=$ALIAS" >> "$GITHUB_ENV"
+          echo "DETECTED_ALIAS=$ALIAS" >> "$GITHUB_ENV"
+
       - name: Compute Release Version
         run: |
           NEXT_CODE=$(( ${GITHUB_RUN_NUMBER:-1} + 1 ))
@@ -50,8 +63,9 @@ jobs:
       - name: Build Signed Release AAB & APK
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/release.keystore
-          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ env.KEY_ALIAS }}
         run: ./gradlew bundleRelease assembleRelease
 
       - name: Clean up decoded keystore
@@ -69,4 +83,3 @@ jobs:
         with:
           name: LYVEL-Release-APK-v${{ env.VERSION_CODE }}
           path: app/build/outputs/apk/release/app-release.apk
-
