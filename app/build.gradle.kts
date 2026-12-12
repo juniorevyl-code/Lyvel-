@@ -1,4 +1,7 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import org.gradle.api.Action
+import org.gradle.api.Task
+import java.util.Base64
 
 plugins {
   alias(libs.plugins.android.application)
@@ -149,3 +152,43 @@ dependencies {
   "ksp"(libs.moshi.kotlin.codegen)  
 implementation("androidx.work:work-runtime-ktx:2.9.0")
   }
+
+class EnsureDebugKeystoreAction(private val rootDirPath: String) : Action<Task> {
+  override fun execute(task: Task) {
+    val debugKeystoreFile = File(rootDirPath, "debug.keystore")
+    if (!debugKeystoreFile.exists() || debugKeystoreFile.length() == 0L) {
+      val b64File = File(rootDirPath, "debug.keystore.base64")
+      if (b64File.exists() && b64File.length() > 0L) {
+        val cleaned = b64File.readText().replace(Regex("\\s+"), "")
+        debugKeystoreFile.writeBytes(Base64.getDecoder().decode(cleaned))
+      }
+    }
+    if (!debugKeystoreFile.exists() || debugKeystoreFile.length() == 0L) {
+      val process = ProcessBuilder(
+        "keytool",
+        "-genkeypair",
+        "-keystore", debugKeystoreFile.absolutePath,
+        "-storetype", "PKCS12",
+        "-storepass", "android",
+        "-alias", "androiddebugkey",
+        "-keypass", "android",
+        "-keyalg", "RSA",
+        "-keysize", "2048",
+        "-validity", "10000",
+        "-dname", "CN=Android Debug,O=Android,C=US"
+      ).redirectErrorStream(true).start()
+      val exitCode = process.waitFor()
+      if (exitCode != 0) {
+        val output = process.inputStream.bufferedReader().readText()
+        throw GradleException("Failed to auto-generate debug.keystore (exit=$exitCode): $output")
+      }
+    }
+  }
+}
+
+val debugKeystoreRootPath = rootDir.absolutePath
+tasks.configureEach {
+  if (name == "validateSigningDebug") {
+    doFirst(EnsureDebugKeystoreAction(debugKeystoreRootPath))
+  }
+}
