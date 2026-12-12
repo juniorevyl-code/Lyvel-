@@ -4,8 +4,6 @@ import android.app.Application
 import android.util.Log
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
-import com.google.firebase.appcheck.FirebaseAppCheck
-import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 
 class LyvelApplication : Application() {
     override fun onCreate() {
@@ -31,11 +29,8 @@ class LyvelApplication : Application() {
                 }
                 Log.i("LyvelApp", "Firebase successfully initialized in LyvelApplication")
             }
-            
-            val firebaseAppCheck = FirebaseAppCheck.getInstance()
-            firebaseAppCheck.installAppCheckProviderFactory(
-                DebugAppCheckProviderFactory.getInstance()
-            )
+
+            AppCheckInitializer.install()
         }.onFailure { e ->
             Log.w("LyvelApp", "Firebase or App Check initialization warning: ${e.message}")
         }
