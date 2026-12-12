@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.MoreVert
@@ -22,12 +23,14 @@ import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -39,6 +42,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.model.Post
 import com.example.ui.components.HeartBurstAnimation
@@ -61,6 +66,7 @@ fun PostCard(
     onUserClick: (String) -> Unit,
     onReportClick: (String, String) -> Unit,
     onDeleteClick: (String) -> Unit,
+    onEditClick: (postId: String, caption: String, hashtags: List<String>, location: String?) -> Unit = { _, _, _, _ -> },
     onShareClick: () -> Unit = {},
     onPostViewed: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -68,6 +74,8 @@ fun PostCard(
     var showHeartBurst by remember { mutableStateOf(false) }
     var isCaptionExpanded by remember { mutableStateOf(false) }
     var showOptionsMenu by remember { mutableStateOf(false) }
+    var showEditPostDialog by remember { mutableStateOf(false) }
+    var showFullscreenVideo by remember { mutableStateOf(false) }
     val isVideoPost = post.type == "video" || !post.videoUrl.isNullOrBlank()
     val isOwnPost = post.authorId == currentUserId || post.authorId == "user_me"
     val primaryMedia = remember(post.mediaUrl, post.localMediaPath) { post.displayMediaSource() }
@@ -232,6 +240,7 @@ fun PostCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
+                .clipToBounds()
                 .background(Color.Black)
                 .pointerInput(post.id) {
                     detectTapGestures(
@@ -248,7 +257,9 @@ fun PostCard(
                     videoUrl = playableUrl,
                     autoPlay = false,
                     initiallyMuted = false,
-                    showNativeController = true,
+                    showNativeController = false,
+                    showCompactFeedControls = true,
+                    onFullscreenClick = { showFullscreenVideo = true },
                     onFirstPlaybackStarted = onPostViewed,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -393,7 +404,7 @@ fun PostCard(
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
-                    text = "${post.viewsCount} views",
+                    text = if (post.viewsCount == 1L) "1 view" else "${post.viewsCount} views",
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -406,7 +417,7 @@ fun PostCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                text = "${post.likesCount} likes",
+                text = if (post.likesCount == 1) "1 like" else "${post.likesCount} likes",
                 fontWeight = FontWeight.Bold,
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurface
@@ -442,7 +453,7 @@ fun PostCard(
         // Comments Count Link
         if (post.commentsCount > 0) {
             Text(
-                text = "View all ${post.commentsCount} comments",
+                text = if (post.commentsCount == 1) "View 1 comment" else "View all ${post.commentsCount} comments",
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
@@ -489,6 +500,24 @@ fun PostCard(
 
                     if (isOwnPost) {
                         ListItem(
+                            headlineContent = { Text("Edit Post") },
+                            supportingContent = { Text("Update caption, hashtags, or location") },
+                            leadingContent = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Edit,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            },
+                            modifier = Modifier
+                                .clickable {
+                                    showOptionsMenu = false
+                                    showEditPostDialog = true
+                                }
+                                .testTag("sheet_edit_post_${post.id}")
+                        )
+
+                        ListItem(
                             headlineContent = { Text("Delete Post", color = MaterialTheme.colorScheme.error) },
                             leadingContent = {
                                 Icon(
@@ -503,6 +532,109 @@ fun PostCard(
                                     onDeleteClick(post.id)
                                 }
                                 .testTag("sheet_delete_post_${post.id}")
+                        )
+                    }
+                }
+            }
+        }
+
+        if (showEditPostDialog) {
+            var editCaption by remember(post.id) { mutableStateOf(post.caption) }
+            var editHashtags by remember(post.id) { mutableStateOf(post.hashtags.joinToString(" ")) }
+            var editLocation by remember(post.id) { mutableStateOf(post.location.orEmpty()) }
+
+            AlertDialog(
+                onDismissRequest = { showEditPostDialog = false },
+                title = { Text("Edit Post", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = editCaption,
+                            onValueChange = { editCaption = it },
+                            label = { Text("Caption") },
+                            maxLines = 4,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("edit_post_caption_input")
+                        )
+                        OutlinedTextField(
+                            value = editHashtags,
+                            onValueChange = { editHashtags = it },
+                            label = { Text("Hashtags") },
+                            placeholder = { Text("#lyvel #share") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("edit_post_hashtags_input")
+                        )
+                        OutlinedTextField(
+                            value = editLocation,
+                            onValueChange = { editLocation = it },
+                            label = { Text("Location (Optional)") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("edit_post_location_input")
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val parsedTags = editHashtags.split(" ")
+                                .map { it.trim() }
+                                .filter { it.isNotBlank() }
+                            onEditClick(post.id, editCaption, parsedTags, editLocation.ifBlank { null })
+                            showEditPostDialog = false
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
+                        modifier = Modifier.testTag("edit_post_save_button")
+                    ) {
+                        Text("Save", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showEditPostDialog = false }) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
+
+        if (showFullscreenVideo && isVideoPost) {
+            val playableUrl = post.playableVideoSource()?.takeIf { it.isNotBlank() } ?: primaryMedia
+            Dialog(
+                onDismissRequest = { showFullscreenVideo = false },
+                properties = DialogProperties(usePlatformDefaultWidth = false)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                ) {
+                    LyvelVideoPlayer(
+                        videoUrl = playableUrl,
+                        autoPlay = true,
+                        initiallyMuted = false,
+                        showNativeController = true,
+                        onFirstPlaybackStarted = onPostViewed,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    IconButton(
+                        onClick = { showFullscreenVideo = false },
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(12.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.6f))
+                            .testTag("close_fullscreen_video_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close Fullscreen Video",
+                            tint = Color.White
                         )
                     }
                 }

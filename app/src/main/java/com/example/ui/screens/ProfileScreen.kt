@@ -187,9 +187,14 @@ fun ProfileScreen(
                             horizontalArrangement = Arrangement.spacedBy(24.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            StatColumn(count = "${targetUser.postsCount}", label = "Posts")
+                            val displayPostsCount = if (!isViewingOther || userPosts.isNotEmpty()) {
+                                userPosts.size
+                            } else {
+                                targetUser.postsCount
+                            }
+                            StatColumn(count = "$displayPostsCount", label = "Posts")
                             StatColumn(
-                                count = if (targetUser.followersCount > 1000) "${targetUser.followersCount / 1000}k" else "${targetUser.followersCount}",
+                                count = if (targetUser.followersCount >= 1000) "${targetUser.followersCount / 1000}k" else "${targetUser.followersCount}",
                                 label = "Followers"
                             )
                             StatColumn(count = "${targetUser.followingCount}", label = "Following")

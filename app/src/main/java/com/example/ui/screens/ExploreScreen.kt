@@ -11,6 +11,8 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.PlayArrow
@@ -22,8 +24,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -44,6 +48,7 @@ fun ExploreScreen(
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.state.collectAsState()
+    val focusManager = LocalFocusManager.current
     var searchText by remember { mutableStateOf(state.searchQuery) }
     val categories = listOf(
         "All",
@@ -117,44 +122,66 @@ fun ExploreScreen(
             onRetryClick = { viewModel.refreshFromServer() }
         )
 
-        // Search Input Bar
-        OutlinedTextField(
-            value = searchText,
-            onValueChange = {
-                searchText = it
-                viewModel.setSearchQuery(it)
-            },
-            placeholder = { Text("Search creators, hashtags, or locations...", fontSize = 13.sp) },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Default.Search,
-                    contentDescription = "Search",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            },
-            trailingIcon = {
-                if (searchText.isNotEmpty()) {
-                    IconButton(onClick = {
-                        searchText = ""
-                        viewModel.setSearchQuery("")
-                    }) {
-                        Icon(imageVector = Icons.Default.Clear, contentDescription = "Clear")
-                    }
-                }
-            },
-            singleLine = true,
-            shape = CircleShape,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                focusedBorderColor = LyvelSunsetCoral,
-                unfocusedBorderColor = Color.Transparent
-            ),
+        // Compact Search Input Bar + Run Search action
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp)
-                .testTag("explore_search_field")
-        )
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = searchText,
+                onValueChange = {
+                    searchText = it
+                    viewModel.setSearchQuery(it)
+                },
+                placeholder = { Text("Search users or posts...", fontSize = 13.sp) },
+                leadingIcon = {
+                    IconButton(
+                        onClick = {
+                            viewModel.setSearchQuery(searchText.trim())
+                            focusManager.clearFocus()
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = "Search",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                trailingIcon = {
+                    if (searchText.isNotEmpty()) {
+                        IconButton(onClick = {
+                            searchText = ""
+                            viewModel.setSearchQuery("")
+                        }) {
+                            Icon(imageVector = Icons.Default.Clear, contentDescription = "Clear")
+                        }
+                    }
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        viewModel.setSearchQuery(searchText.trim())
+                        focusManager.clearFocus()
+                    }
+                ),
+                singleLine = true,
+                shape = CircleShape,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    focusedBorderColor = LyvelSunsetCoral,
+                    unfocusedBorderColor = Color.Transparent
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 46.dp)
+                    .testTag("explore_search_field")
+            )
+        }
 
         // Categories Chips Row
         LazyRow(
@@ -264,7 +291,13 @@ fun ExploreScreen(
                             LyvelAvatar(avatarUrl = creator.avatarUrl, size = 46.dp, isVerified = creator.isVerified)
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(text = creator.username, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
-                            Text(text = "${creator.followersCount / 1000}k followers", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            val fCount = creator.followersCount
+                            val followersLabel = when {
+                                fCount >= 1000 -> "${fCount / 1000}k followers"
+                                fCount == 1 -> "1 follower"
+                                else -> "$fCount followers"
+                            }
+                            Text(text = followersLabel, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(modifier = Modifier.height(8.dp))
                             Button(
                                 onClick = { viewModel.toggleFollowCreator(creator.id) },
@@ -304,7 +337,11 @@ fun ExploreScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "No posts yet. Tap + on Home to upload a photo or video!",
+                                text = if (searchText.isNotBlank()) {
+                                    if (matchingUsers.isEmpty()) "No results" else "No matching posts"
+                                } else {
+                                    "No posts yet. Tap + on Home to upload a photo or video!"
+                                },
                                 fontSize = 14.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

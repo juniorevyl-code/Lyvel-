@@ -127,10 +127,15 @@ class LyvelSocialRepositoryTest {
     fun auth_validationAndErrorHandling_workCorrectly() = kotlinx.coroutines.runBlocking {
         val authRepo = AuthRepository(null)
         
-        // Blank fields should fail with clear message
-        val blankOutcome = authRepo.signUp("", "alex", "alex@example.com", "pass123", "pass123")
-        assertTrue(blankOutcome is LoginOutcome.Error)
-        assertEquals("Please enter your full name.", (blankOutcome as LoginOutcome.Error).message)
+        // Blank optional fullName should pass field validation (reaching context/Firebase check instead of failing on fullName)
+        val optionalNameOutcome = authRepo.signUp("", "alex", "alex@example.com", "pass123", "pass123")
+        assertTrue(optionalNameOutcome is LoginOutcome.Error)
+        assertEquals("System context unavailable.", (optionalNameOutcome as LoginOutcome.Error).message)
+
+        // Invalid email format
+        val invalidEmailOutcome = authRepo.signUp("", "alex_dev", "not-an-email", "pass123", "pass123")
+        assertTrue(invalidEmailOutcome is LoginOutcome.Error)
+        assertEquals("Please enter a valid email address.", (invalidEmailOutcome as LoginOutcome.Error).message)
 
         // Invalid username format
         val invalidUserOutcome = authRepo.signUp("Alex", "al", "alex@example.com", "pass123", "pass123")

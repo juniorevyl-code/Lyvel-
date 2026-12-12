@@ -441,6 +441,10 @@ fun HomeScreen(
                                     viewModel.deletePost(id)
                                     Toast.makeText(context, "Post removed", Toast.LENGTH_SHORT).show()
                                 },
+                                onEditClick = { id, caption, hashtags, location ->
+                                    viewModel.editPost(id, caption, hashtags, location)
+                                    Toast.makeText(context, "Post updated", Toast.LENGTH_SHORT).show()
+                                },
                                 onPostViewed = { viewModel.recordPostView(post.id) }
                             )
                         }
@@ -450,6 +454,9 @@ fun HomeScreen(
         }
 
         // Active Comments Modal Sheet
+        val followingIds = remember(state.creators) {
+            state.creators.filter { it.isFollowing }.map { it.id }.toSet()
+        }
         state.selectedPostComments?.let { activePost ->
             CommentsSheet(
                 post = activePost,
@@ -460,7 +467,9 @@ fun HomeScreen(
                 },
                 onAddReply = { commentId, text ->
                     viewModel.addCommentReply(activePost.id, commentId, text)
-                }
+                },
+                followingIds = followingIds,
+                onFollowClick = { authorId -> viewModel.toggleFollowCreator(authorId) }
             )
         }
 

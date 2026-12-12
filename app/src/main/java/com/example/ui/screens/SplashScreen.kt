@@ -71,6 +71,7 @@ fun SplashScreen(
                     colors = listOf(Color(0xFF0A0B10), Color(0xFF140510), Color(0xFF0A0B10))
                 )
             )
+            .statusBarsPadding()
             .testTag("splash_screen"),
         contentAlignment = Alignment.Center
     ) {
@@ -126,7 +127,7 @@ fun SplashScreen(
             Spacer(modifier = Modifier.height(8.dp))
 
             Text(
-                text = "Connect. Create. Experience.",
+                text = "Connect. Share. Discover.",
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 letterSpacing = 1.2.sp,

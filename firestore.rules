@@ -26,7 +26,10 @@ service cloud.firestore {
     }
 
     function isBlockedBetweenTwo(participants) {
-      return participants.size() == 2 && (
+      return participants.size() == 2 &&
+             participants[0] is string && isValidId(participants[0]) &&
+             participants[1] is string && isValidId(participants[1]) &&
+             participants[0] != participants[1] && (
         isBlocked(participants[0], participants[1]) ||
         isBlocked(participants[1], participants[0])
       );
@@ -187,7 +190,9 @@ service cloud.firestore {
              (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 2048)) &&
              (!('bio' in data) || (data.bio is string && data.bio.size() <= 500)) &&
              (!('isVerified' in data) || data.isVerified is bool) &&
-             (!('online' in data) || data.online is bool);
+             (!('online' in data) || data.online is bool) &&
+             (!('followersCount' in data) || (data.followersCount is int && data.followersCount >= 0)) &&
+             (!('followingCount' in data) || (data.followingCount is int && data.followingCount >= 0));
     }
 
     function isValidReport(data) {
@@ -221,7 +226,7 @@ service cloud.firestore {
                                incoming().id == request.auth.uid &&
                                isValidPublicProfile(incoming()) &&
                                incoming().keys().hasAll(['id', 'username', 'fullName', 'updatedAt']) &&
-                               incoming().keys().hasOnly(['id', 'username', 'fullName', 'avatarUrl', 'bio', 'isVerified', 'online', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['id', 'username', 'fullName', 'avatarUrl', 'bio', 'isVerified', 'online', 'followersCount', 'followingCount', 'updatedAt']) &&
                                incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
       allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(userId);
     }
@@ -274,10 +279,41 @@ service cloud.firestore {
                          incoming().createdAt is timestamp && incoming().createdAt <= request.time;
         allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(blockedUid);
       }
+
+      match /followers/{followerUid} {
+        allow get, list: if isSignedIn() && isValidId(userId);
+        allow create: if isSignedIn() &&
+                         request.auth.uid == followerUid &&
+                         isValidId(userId) &&
+                         isValidId(followerUid) &&
+                         followerUid != userId &&
+                         incoming().followerId == request.auth.uid &&
+                         incoming().targetUserId == userId &&
+                         incoming().keys().hasAll(['followerId', 'targetUserId', 'createdAt']) &&
+                         incoming().keys().hasOnly(['followerId', 'targetUserId', 'createdAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+        allow delete: if isSignedIn() && request.auth.uid == followerUid && isValidId(userId) && isValidId(followerUid);
+      }
+
+      match /following/{targetUid} {
+        allow get, list: if isSignedIn() && isValidId(userId);
+        allow create: if isSignedIn() &&
+                         request.auth.uid == userId &&
+                         isValidId(userId) &&
+                         isValidId(targetUid) &&
+                         targetUid != userId &&
+                         incoming().followerId == request.auth.uid &&
+                         incoming().targetUserId == targetUid &&
+                         incoming().keys().hasAll(['followerId', 'targetUserId', 'createdAt']) &&
+                         incoming().keys().hasOnly(['followerId', 'targetUserId', 'createdAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+        allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(userId) && isValidId(targetUid);
+      }
     }
 
     match /chats/{chatId} {
-      allow get: if isSignedIn() && isValidId(chatId) && (request.auth.uid in existing().participantIds);
+      allow get: if isSignedIn() && isValidId(chatId) &&
+                    (resource == null || (request.auth.uid in existing().participantIds));
       allow list: if isSignedIn() && (request.auth.uid in existing().participantIds);
 
       allow create: if isSignedIn() &&
@@ -303,7 +339,7 @@ service cloud.firestore {
                        isValidSharedChat(incoming()) &&
                        (request.auth.uid in existing().participantIds) &&
                        incoming().participantIds == existing().participantIds &&
-                       incoming().createdAt == existing().createdAt &&
+                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        (
                          // Action 1: Participant updates own unread count, mute status, hidden state, or profile metadata
@@ -323,7 +359,13 @@ service cloud.firestore {
 
       match /messages/{messageId} {
         allow get: if isSignedIn() && isValidId(chatId) && isValidId(messageId) &&
-                      (request.auth.uid in existing().participantIds);
+                      (
+                        (resource == null && (
+                          !exists(/databases/$(database)/documents/chats/$(chatId)) ||
+                          (request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantIds)
+                        )) ||
+                        (resource != null && (request.auth.uid in existing().participantIds))
+                      );
 
         allow list: if isSignedIn() && isValidId(chatId) &&
                        (request.auth.uid in existing().participantIds);

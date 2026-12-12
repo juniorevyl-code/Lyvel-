@@ -23,21 +23,21 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
-      - name: Create debug keystore
+      - name: Restore fixed debug keystore
         run: |
-          keytool -genkeypair -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=AndroidDebug, O=Android, C=US" -noprompt
-          keytool -genkeypair -keystore debug.keystore -alias upload -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=LYVEL, O=LYVEL, C=KE" -noprompt
-          keytool -genkeypair -keystore release.keystore -alias upload -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=LYVEL, O=LYVEL, C=KE" -noprompt
+          if [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          fi
 
-      - name: Build RELEASE APK
-        env:
-          KEYSTORE_PATH: ${{ github.workspace }}/debug.keystore
-          STORE_PASSWORD: android
-          KEY_PASSWORD: android
-        run: ./gradlew assembleRelease
+      - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest
 
-      - name: Upload RELEASE APK
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug
+
+      - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: LYVEL-Android-RELEASE-APK
-          path: app/build/outputs/apk/release/app-release.apk
+          name: LYVEL-Android-DEBUG-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+

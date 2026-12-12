@@ -125,4 +125,18 @@ class Step10MessagingAndNotificationsTest {
         assertEquals("slja9szp", DEFAULT_CLOUDINARY_CLOUD_NAME)
         assertEquals("Lyvel_post", DEFAULT_CLOUDINARY_UPLOAD_PRESET)
     }
+
+    @Test
+    fun deterministicDmChatId_capsLongUidsWithinFirestoreLimit_andBlockingDoesNotSubstringMatch() {
+        val repo = LyvelSocialRepository()
+        repo.syncAuthenticatedUser("Alice", "alice", "", "", "Kenya", userId = "alice_uid")
+        val longChatId = repo.getOrCreateChatWithUser(UserSummary("u".repeat(90), "long", "Long User", "")).id
+        assertTrue(longChatId.length <= 128)
+
+        // Blocking "bob" must NOT block "bob_2"
+        repo.blockUser("bob")
+        val bob2Chat = repo.getOrCreateChatWithUser(UserSummary("bob_2", "bob2", "Bob Two", ""))
+        repo.sendMessage(bob2Chat.id, "Hey Bob 2!")
+        assertEquals(1, repo.state.value.messagesByChatId[bob2Chat.id]?.size)
+    }
 }

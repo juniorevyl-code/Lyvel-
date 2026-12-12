@@ -1,4 +1,4 @@
-name: Release LYVEL APK
+name: Release LYVEL Android App
 
 on:
   workflow_dispatch:
@@ -25,21 +25,48 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
-      - name: Setup Keystore from Secrets - ONE FIXED KEY
+      - name: Setup Permanent Keystore from Secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > release.keystore
-          ls -lh release.keystore
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "ERROR: KEYSTORE_BASE64 secret is missing. Refusing to generate a new keystore."
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > "${{ github.workspace }}/release.keystore"
+          if [ ! -s "${{ github.workspace }}/release.keystore" ]; then
+            echo "ERROR: Decoded release.keystore is empty."
+            exit 1
+          fi
+          ls -lh "${{ github.workspace }}/release.keystore"
 
-      - name: Build Release APK
+      - name: Compute Release Version
+        run: |
+          NEXT_CODE=$(( ${GITHUB_RUN_NUMBER:-1} + 1 ))
+          echo "VERSION_CODE=$NEXT_CODE" >> "$GITHUB_ENV"
+          echo "VERSION_NAME=1.0.$NEXT_CODE" >> "$GITHUB_ENV"
+          echo "Building release versionCode=$NEXT_CODE versionName=1.0.$NEXT_CODE"
+
+      - name: Build Signed Release AAB & APK
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/release.keystore
-          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-        run: ./gradlew assembleRelease
+          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD }}
+        run: ./gradlew bundleRelease assembleRelease
 
-      - name: Upload Release APK Artifact
+      - name: Clean up decoded keystore
+        if: always()
+        run: rm -f "${{ github.workspace }}/release.keystore"
+
+      - name: Upload Google Play AAB
         uses: actions/upload-artifact@v4
         with:
-          name: LYVEL-Release-APK
+          name: LYVEL-Release-AAB-v${{ env.VERSION_CODE }}
+          path: app/build/outputs/bundle/release/app-release.aab
+
+      - name: Upload Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: LYVEL-Release-APK-v${{ env.VERSION_CODE }}
           path: app/build/outputs/apk/release/app-release.apk
+

@@ -426,6 +426,13 @@ test("Shared chats: participants only, senderId enforced, no editing/deleting ot
   // Unauthenticated access denied
   await assertFails(unauthDb.collection("chats").where("participantIds", "array-contains", ALICE_UID).get());
 
+  // First-time pre-create get() and message queries succeed even when chat/user/blockedUsers docs do not exist yet
+  await assertSucceeds(aliceDb.collection("chats").doc(chatId).get());
+  await assertSucceeds(aliceDb.collection("chats").doc(chatId).collection("messages").doc("msg_0").get());
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).collection("messages").where("participantIds", "array-contains", ALICE_UID).get()
+  );
+
   // Alice creates shared chat with Bob
   await assertSucceeds(
     aliceDb.collection("chats").doc(chatId).set({
@@ -445,6 +452,10 @@ test("Shared chats: participants only, senderId enforced, no editing/deleting ot
       updatedAt: past,
     })
   );
+
+  // First-time get() on non-existent message inside existing chat succeeds for participant, fails for Carol
+  await assertSucceeds(aliceDb.collection("chats").doc(chatId).collection("messages").doc("msg_1").get());
+  await assertFails(carolDb.collection("chats").doc(chatId).collection("messages").doc("msg_1").get());
 
   // Carol (non-participant) cannot read or list Alice/Bob's chat or messages
   await assertFails(carolDb.collection("chats").doc(chatId).get());
@@ -675,5 +686,72 @@ test("User profiles (FCM token), moderation reports, and admin access rules work
     })
   );
 });
+
+test("Follow & Unfollow: users can only write their own follow docs, cannot self-follow or spoof others", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const past = new Date(Date.now() - 2000);
+
+  // Alice follows Bob (batch write to Bob/followers/Alice and Alice/following/Bob)
+  const followBatch = aliceDb.batch();
+  followBatch.set(aliceDb.collection("users").doc(BOB_UID).collection("followers").doc(ALICE_UID), {
+    followerId: ALICE_UID,
+    targetUserId: BOB_UID,
+    createdAt: past,
+  });
+  followBatch.set(aliceDb.collection("users").doc(ALICE_UID).collection("following").doc(BOB_UID), {
+    followerId: ALICE_UID,
+    targetUserId: BOB_UID,
+    createdAt: past,
+  });
+  await assertSucceeds(followBatch.commit());
+
+  // Prevent self-follow
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("followers").doc(ALICE_UID).set({
+      followerId: ALICE_UID,
+      targetUserId: ALICE_UID,
+      createdAt: past,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("following").doc(ALICE_UID).set({
+      followerId: ALICE_UID,
+      targetUserId: ALICE_UID,
+      createdAt: past,
+    })
+  );
+
+  // Alice cannot write Bob's following list or forge Carol following Bob
+  await assertFails(
+    aliceDb.collection("users").doc(BOB_UID).collection("following").doc(ALICE_UID).set({
+      followerId: ALICE_UID,
+      targetUserId: ALICE_UID,
+      createdAt: past,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(BOB_UID).collection("followers").doc("carol_789").set({
+      followerId: "carol_789",
+      targetUserId: BOB_UID,
+      createdAt: past,
+    })
+  );
+
+  // Bob cannot delete Alice's following doc
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("following").doc(BOB_UID).delete()
+  );
+
+  // Alice can read follow docs and unfollow Bob atomically
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("following").get());
+  await assertSucceeds(aliceDb.collection("users").doc(BOB_UID).collection("followers").get());
+
+  const unfollowBatch = aliceDb.batch();
+  unfollowBatch.delete(aliceDb.collection("users").doc(BOB_UID).collection("followers").doc(ALICE_UID));
+  unfollowBatch.delete(aliceDb.collection("users").doc(ALICE_UID).collection("following").doc(BOB_UID));
+  await assertSucceeds(unfollowBatch.commit());
+});
+
 
 

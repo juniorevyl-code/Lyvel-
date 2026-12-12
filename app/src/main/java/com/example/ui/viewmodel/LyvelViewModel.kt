@@ -57,7 +57,11 @@ class LyvelViewModel(
         location: String?,
         alsoAddReel: Boolean = false,
         learnCategory: String? = null,
-        isAgeRestricted: Boolean = false
+        isAgeRestricted: Boolean = false,
+        photoRotationDegrees: Int = 0,
+        photoCropRatio: Float? = null,
+        videoTrimStartMs: Long = 0L,
+        videoTrimEndMs: Long? = null
     ): Result<Post> = repository.publishMediaPost(
         context = context,
         mediaUriString = mediaUriString,
@@ -67,7 +71,11 @@ class LyvelViewModel(
         location = location,
         alsoAddReel = alsoAddReel,
         learnCategory = learnCategory,
-        isAgeRestricted = isAgeRestricted
+        isAgeRestricted = isAgeRestricted,
+        photoRotationDegrees = photoRotationDegrees,
+        photoCropRatio = photoCropRatio,
+        videoTrimStartMs = videoTrimStartMs,
+        videoTrimEndMs = videoTrimEndMs
     )
 
     fun clearUploadError() = repository.clearUploadError()
@@ -77,6 +85,8 @@ class LyvelViewModel(
     fun retryAllPendingUploads(context: Context) = repository.retryAllPendingUploads(context)
     fun dismissPendingUpload(context: Context, uploadId: String) =
         repository.dismissPendingUpload(context, uploadId)
+    fun editPost(postId: String, caption: String, hashtags: List<String>, location: String?) =
+        repository.editPost(postId, caption, hashtags, location)
     fun deletePost(postId: String) = repository.deletePost(postId)
     fun reportEntity(
         entityId: String,
@@ -117,14 +127,22 @@ class LyvelViewModel(
         isVideo: Boolean,
         caption: String,
         stickers: List<String>,
-        musicTrack: String?
+        musicTrack: String?,
+        photoRotationDegrees: Int = 0,
+        photoCropRatio: Float? = null,
+        videoTrimStartMs: Long = 0L,
+        videoTrimEndMs: Long? = null
     ): Result<Story> = repository.publishStory(
         context = context,
         mediaUriString = mediaUriString,
         isVideo = isVideo,
         caption = caption,
         stickers = stickers,
-        musicTrack = musicTrack
+        musicTrack = musicTrack,
+        photoRotationDegrees = photoRotationDegrees,
+        photoCropRatio = photoCropRatio,
+        videoTrimStartMs = videoTrimStartMs,
+        videoTrimEndMs = videoTrimEndMs
     )
 
     // Reel & Offline Save Interactions

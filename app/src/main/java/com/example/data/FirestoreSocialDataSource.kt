@@ -532,6 +532,8 @@ data class FirestorePublicProfile(
     @set:com.google.firebase.firestore.PropertyName("isVerified")
     var isVerified: Boolean = false,
     val online: Boolean = true,
+    val followersCount: Long = 0L,
+    val followingCount: Long = 0L,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun toDomain() = User(
@@ -541,12 +543,18 @@ data class FirestorePublicProfile(
         avatarUrl = avatarUrl,
         bio = bio,
         website = "",
-        followersCount = 0,
-        followingCount = 0,
+        followersCount = followersCount.toInt().coerceAtLeast(0),
+        followingCount = followingCount.toInt().coerceAtLeast(0),
         postsCount = 0,
         isVerified = isVerified
     )
 }
+
+data class UserFollowStats(
+    val followersCount: Int,
+    val followingCount: Int,
+    val isFollowing: Boolean
+)
 
 @Keep
 @IgnoreExtraProperties
@@ -997,6 +1005,37 @@ class FirestoreSocialDataSource(
         }
     }
 
+    suspend fun updatePostDetails(
+        postId: String,
+        caption: String,
+        hashtags: List<String>,
+        location: String?
+    ): Result<Unit> {
+        val docPath = "posts/$postId"
+        return try {
+            requireUserId()
+            require(postId.isNotBlank()) { "Post ID must not be blank" }
+            db.enableNetwork().await()
+            val updates = mutableMapOf<String, Any>(
+                "caption" to caption.take(2200),
+                "hashtags" to hashtags.take(30),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (!location.isNullOrBlank()) {
+                updates["location"] = location.trim().take(120)
+            } else {
+                updates["location"] = FieldValue.delete()
+            }
+            db.collection("posts").document(postId).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deletePost(postId: String): Result<Unit> {
         val docPath = "posts/$postId"
         return try {
@@ -1379,9 +1418,15 @@ class FirestoreSocialDataSource(
     // --- Shared Real-Time Messaging (/chats/{chatId}), Blocking, Reports & Public Profiles ---
 
     fun deterministicDmChatId(uid1: String, uid2: String): String {
-        val clean1 = uid1.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
-        val clean2 = uid2.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
-        return if (clean1 <= clean2) "dm_${clean1}_${clean2}" else "dm_${clean2}_${clean1}"
+        val clean1 = uid1.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "u1" }
+        val clean2 = uid2.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "u2" }
+        val ordered = if (clean1 <= clean2) "dm_${clean1}_${clean2}" else "dm_${clean2}_${clean1}"
+        if (ordered.length <= 128) return ordered
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(ordered.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(40)
+        return "dm_$digest"
     }
 
     fun observeSharedUserChats(): Flow<ServerSnapshotResult<ChatThread>> = flow {
@@ -1543,6 +1588,7 @@ class FirestoreSocialDataSource(
 
             val chatRef = db.collection("chats").document(chatId)
             val existingChat = chatRef.get(Source.SERVER).await()
+            var chatJustCreated = false
             if (!existingChat.exists()) {
                 val unreadMap = participantIds.associateWith { pId ->
                     if (pId == uid) 0L else 1L
@@ -1562,6 +1608,7 @@ class FirestoreSocialDataSource(
                     "updatedAt" to FieldValue.serverTimestamp()
                 ).filterValues { it != null }
                 chatRef.set(chatPayload).await()
+                chatJustCreated = true
             } else {
                 val updatePayload = mutableMapOf<String, Any>(
                     "lastMessage" to preview,
@@ -1579,8 +1626,12 @@ class FirestoreSocialDataSource(
             }
 
             val msgRef = chatRef.collection("messages").document(messageId)
-            val existingMsg = msgRef.get(Source.SERVER).await()
-            if (!existingMsg.exists()) {
+            val existingMsgExists = if (chatJustCreated) {
+                false
+            } else {
+                runCatching { msgRef.get(Source.SERVER).await().exists() }.getOrDefault(false)
+            }
+            if (!existingMsgExists) {
                 val msgPayload = mapOf(
                     "chatId" to chatId,
                     "participantIds" to participantIds,
@@ -1605,6 +1656,14 @@ class FirestoreSocialDataSource(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            val firestoreEx = generateSequence<Throwable>(e) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            Log.e(
+                "LyvelChat",
+                "ensureSharedChatAndSendMessage failed: chatId=$chatId, messageId=$messageId, uid=$uid, otherUserId=${otherUser.id}, code=${firestoreEx?.code}, message=${firestoreEx?.message ?: e.message}",
+                e
+            )
             handleFirestoreError(e, OperationType.WRITE, chatPath)
             Result.failure(e)
         }
@@ -1858,6 +1917,103 @@ class FirestoreSocialDataSource(
         }
     }
 
+    fun observeMyFollowingIds(): Flow<Set<String>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/following"
+        emitAll(
+            db.collection("users").document(uid).collection("following")
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snap -> snap.documents.map { it.id }.toSet() }
+                .catch { error ->
+                    val unwrapped = unwrapSnapshotError(error, OperationType.LIST, path, uid)
+                    if (unwrapped is CancellationException) throw unwrapped
+                    throw unwrapped
+                }
+        )
+    }
+
+    fun observeMyFollowersIds(): Flow<Set<String>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/followers"
+        emitAll(
+            db.collection("users").document(uid).collection("followers")
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snap -> snap.documents.map { it.id }.toSet() }
+                .catch { error ->
+                    val unwrapped = unwrapSnapshotError(error, OperationType.LIST, path, uid)
+                    if (unwrapped is CancellationException) throw unwrapped
+                    throw unwrapped
+                }
+        )
+    }
+
+    suspend fun setFollowState(targetUserId: String, follow: Boolean): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "users/$targetUserId/followers/$uid"
+        return try {
+            require(targetUserId.isNotBlank() && targetUserId != uid) { "Cannot follow yourself or blank user." }
+            db.enableNetwork().await()
+            val targetFollowerRef = db.collection("users").document(targetUserId)
+                .collection("followers").document(uid)
+            val myFollowingRef = db.collection("users").document(uid)
+                .collection("following").document(targetUserId)
+
+            val batch = db.batch()
+            if (follow) {
+                val followPayload = mapOf(
+                    "followerId" to uid,
+                    "targetUserId" to targetUserId,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+                batch.set(targetFollowerRef, followPayload)
+                batch.set(myFollowingRef, followPayload)
+            } else {
+                batch.delete(targetFollowerRef)
+                batch.delete(myFollowingRef)
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, if (follow) OperationType.CREATE else OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchUserFollowStats(targetUserId: String): Result<UserFollowStats> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "users/$targetUserId/followers"
+        return try {
+            require(targetUserId.isNotBlank()) { "Invalid user ID" }
+            val followersSnap = db.collection("users").document(targetUserId)
+                .collection("followers").get().await()
+            val followingSnap = db.collection("users").document(targetUserId)
+                .collection("following").get().await()
+            val isFollowing = followersSnap.documents.any { it.id == uid }
+            Result.success(
+                UserFollowStats(
+                    followersCount = followersSnap.size(),
+                    followingCount = followingSnap.size(),
+                    isFollowing = isFollowing
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun upsertPublicProfile(user: User): Result<Unit> {
         val uid = try {
             requireUserId()
@@ -1874,6 +2030,8 @@ class FirestoreSocialDataSource(
                 "bio" to user.bio.take(500),
                 "isVerified" to user.isVerified,
                 "online" to true,
+                "followersCount" to user.followersCount.toLong().coerceAtLeast(0L),
+                "followingCount" to user.followingCount.toLong().coerceAtLeast(0L),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             db.collection("public_profiles").document(uid).set(payload).await()

@@ -81,6 +81,7 @@ fun StoryViewerModal(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
+            .statusBarsPadding()
             .testTag("story_viewer_modal")
             .pointerInput(story.id) {
                 detectTapGestures(

@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -20,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -28,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.media.MediaUploadHelper
+import com.example.media.PhotoCropAspect
 import com.example.media.PendingUploadKind
 import com.example.media.PendingUploadStatus
 import com.example.media.UploadProgressState
@@ -66,10 +69,29 @@ fun CreateContentModal(
     var isSelectedVideo by remember { mutableStateOf(false) }
     var captionText by remember { mutableStateOf("") }
     var locationText by remember { mutableStateOf("") }
-    var hashtagsText by remember { mutableStateOf("#lyvel #moment #vibes") }
+    var hashtagsText by remember { mutableStateOf("") }
     var selectedLearnCategory by remember { mutableStateOf<String?>(null) }
     var isAgeRestricted by remember { mutableStateOf(false) }
     var liveTitle by remember { mutableStateOf("Live broadcast ✨ Ask me anything!") }
+
+    var photoRotationDegrees by remember { mutableIntStateOf(0) }
+    var selectedCropAspect by remember { mutableStateOf(PhotoCropAspect.ORIGINAL) }
+    var videoDurationMs by remember { mutableLongStateOf(0L) }
+    var trimStartMs by remember { mutableLongStateOf(0L) }
+    var trimEndMs by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(selectedMediaUrl, isSelectedVideo, hasPickedMedia) {
+        if (hasPickedMedia && isSelectedVideo) {
+            val dur = MediaUploadHelper.getVideoDurationMs(context, selectedMediaUrl)
+            videoDurationMs = dur
+            trimStartMs = 0L
+            trimEndMs = dur
+        } else {
+            videoDurationMs = 0L
+            trimStartMs = 0L
+            trimEndMs = 0L
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -87,6 +109,10 @@ fun CreateContentModal(
             selectedMediaUrl = uriString
             hasPickedMedia = true
             isSelectedVideo = detectedVideo
+            photoRotationDegrees = 0
+            selectedCropAspect = PhotoCropAspect.ORIGINAL
+            trimStartMs = 0L
+            trimEndMs = 0L
             viewModel.clearUploadError()
             Toast.makeText(
                 context,
@@ -127,20 +153,43 @@ fun CreateContentModal(
                 }
             }
 
-            // Tab Selector: Post / Story / Short Video / Live
-            TabRow(
-                selectedTabIndex = selectedType,
-                containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                contentColor = LyvelSunsetCoral,
-                modifier = Modifier.clip(RoundedCornerShape(10.dp))
+            // Single-line Pill Tab Selector: Post / Story / Video / Live
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                listOf("Post", "Story", "Short Video", "Live").forEachIndexed { index, title ->
-                    Tab(
-                        selected = selectedType == index,
-                        enabled = !isUploading,
-                        onClick = { selectedType = index },
-                        text = { Text(title, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
-                    )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf("Post", "Story", "Video", "Live").forEachIndexed { index, title ->
+                        val isSelected = selectedType == index
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (isSelected) LyvelSunsetCoral else Color.Transparent
+                                )
+                                .clickable(enabled = !isUploading) { selectedType = index }
+                                .padding(horizontal = 6.dp, vertical = 8.dp)
+                                .testTag("create_tab_${title.lowercase()}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = title,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
 
@@ -188,8 +237,8 @@ fun CreateContentModal(
                 }
             }
 
-            // Text Background Style Selector
-            if (selectedType != 3) {
+            // Text Background Style Selector (only for text-only posts)
+            if (selectedType == 0 && !hasPickedMedia) {
                 val appearance = LocalLyvelAppearance.current
                 val appearanceController = LocalLyvelAppearanceController.current
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -326,6 +375,7 @@ fun CreateContentModal(
                                                 onDismiss()
                                             }
                                         } else {
+                                            val effectiveTrimEnd = trimEndMs.takeIf { it > trimStartMs && it < videoDurationMs }
                                             when (selectedType) {
                                                 0 -> {
                                                     val tags = hashtagsText.split(" ").filter { it.isNotBlank() }
@@ -338,7 +388,11 @@ fun CreateContentModal(
                                                         location = locationText.ifBlank { null },
                                                         alsoAddReel = isSelectedVideo,
                                                         learnCategory = selectedLearnCategory,
-                                                        isAgeRestricted = if (state.currentUser.isUnder18) false else isAgeRestricted
+                                                        isAgeRestricted = if (state.currentUser.isUnder18) false else isAgeRestricted,
+                                                        photoRotationDegrees = photoRotationDegrees,
+                                                        photoCropRatio = selectedCropAspect.ratio,
+                                                        videoTrimStartMs = trimStartMs,
+                                                        videoTrimEndMs = effectiveTrimEnd
                                                     )
                                                     if (res.isSuccess) {
                                                         Toast.makeText(context, "Published to feed!", Toast.LENGTH_SHORT).show()
@@ -352,7 +406,11 @@ fun CreateContentModal(
                                                         isVideo = isSelectedVideo,
                                                         caption = captionText.ifBlank { "Daily vibes on Lyvel ✨" },
                                                         stickers = listOf("✨ 24h Story", "🔥 Lyvel Vibe"),
-                                                        musicTrack = "Golden Hour Sound"
+                                                        musicTrack = "Golden Hour Sound",
+                                                        photoRotationDegrees = photoRotationDegrees,
+                                                        photoCropRatio = selectedCropAspect.ratio,
+                                                        videoTrimStartMs = trimStartMs,
+                                                        videoTrimEndMs = effectiveTrimEnd
                                                     )
                                                     if (res.isSuccess) {
                                                         Toast.makeText(context, "Story published!", Toast.LENGTH_SHORT).show()
@@ -369,7 +427,9 @@ fun CreateContentModal(
                                                         location = null,
                                                         alsoAddReel = true,
                                                         learnCategory = selectedLearnCategory,
-                                                        isAgeRestricted = if (state.currentUser.isUnder18) false else isAgeRestricted
+                                                        isAgeRestricted = if (state.currentUser.isUnder18) false else isAgeRestricted,
+                                                        videoTrimStartMs = trimStartMs,
+                                                        videoTrimEndMs = effectiveTrimEnd
                                                     )
                                                     if (res.isSuccess) {
                                                         Toast.makeText(context, "Short video published!", Toast.LENGTH_SHORT).show()
@@ -402,10 +462,29 @@ fun CreateContentModal(
                     MediaPreviewBox(
                         mediaUrl = selectedMediaUrl,
                         isVideo = isSelectedVideo,
+                        photoRotationDegrees = photoRotationDegrees,
+                        cropAspect = selectedCropAspect,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(220.dp)
                     )
+                    if (hasPickedMedia) {
+                        MediaTransformControls(
+                            isVideo = isSelectedVideo,
+                            isEnabled = !isUploading,
+                            rotationDegrees = photoRotationDegrees,
+                            onRotateClick = { photoRotationDegrees = (photoRotationDegrees + 90) % 360 },
+                            selectedCropAspect = selectedCropAspect,
+                            onSelectCropAspect = { selectedCropAspect = it },
+                            videoDurationMs = videoDurationMs,
+                            trimStartMs = trimStartMs,
+                            trimEndMs = trimEndMs,
+                            onTrimChange = { start, end ->
+                                trimStartMs = start
+                                trimEndMs = end
+                            }
+                        )
+                    }
 
                     OutlinedTextField(
                         value = captionText,
@@ -437,9 +516,12 @@ fun CreateContentModal(
                         onValueChange = { hashtagsText = it },
                         enabled = !isUploading,
                         label = { Text("Hashtags") },
+                        placeholder = { Text("e.g. #lyvel #moment #vibes") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("create_hashtags_input")
                     )
 
                     // Optional LYVEL School Topic
@@ -470,21 +552,34 @@ fun CreateContentModal(
 
                     if (!state.currentUser.isUnder18) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("18+ Age Restricted", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
                                 Text(
-                                    "Hide this post from Under-18 Youth Safe accounts",
-                                    fontSize = 11.sp,
+                                    text = "18+ Age Restricted",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Hide from Under-18 Youth Safe accounts",
+                                    fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             Switch(
                                 checked = isAgeRestricted,
-                                onCheckedChange = { isAgeRestricted = it }
+                                onCheckedChange = { isAgeRestricted = it },
+                                modifier = Modifier.testTag("age_restricted_switch")
                             )
                         }
                     }
@@ -502,7 +597,11 @@ fun CreateContentModal(
                                     location = locationText.ifBlank { null },
                                     alsoAddReel = isSelectedVideo,
                                     learnCategory = selectedLearnCategory,
-                                    isAgeRestricted = if (state.currentUser.isUnder18) false else isAgeRestricted
+                                    isAgeRestricted = if (state.currentUser.isUnder18) false else isAgeRestricted,
+                                    photoRotationDegrees = photoRotationDegrees,
+                                    photoCropRatio = selectedCropAspect.ratio,
+                                    videoTrimStartMs = trimStartMs,
+                                    videoTrimEndMs = trimEndMs.takeIf { it > trimStartMs && it < videoDurationMs }
                                 )
                                 if (result.isSuccess) {
                                     Toast.makeText(
@@ -534,10 +633,29 @@ fun CreateContentModal(
                     MediaPreviewBox(
                         mediaUrl = selectedMediaUrl,
                         isVideo = isSelectedVideo,
+                        photoRotationDegrees = photoRotationDegrees,
+                        cropAspect = selectedCropAspect,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(210.dp)
                     )
+                    if (hasPickedMedia) {
+                        MediaTransformControls(
+                            isVideo = isSelectedVideo,
+                            isEnabled = !isUploading,
+                            rotationDegrees = photoRotationDegrees,
+                            onRotateClick = { photoRotationDegrees = (photoRotationDegrees + 90) % 360 },
+                            selectedCropAspect = selectedCropAspect,
+                            onSelectCropAspect = { selectedCropAspect = it },
+                            videoDurationMs = videoDurationMs,
+                            trimStartMs = trimStartMs,
+                            trimEndMs = trimEndMs,
+                            onTrimChange = { start, end ->
+                                trimStartMs = start
+                                trimEndMs = end
+                            }
+                        )
+                    }
 
                     OutlinedTextField(
                         value = captionText,
@@ -560,7 +678,11 @@ fun CreateContentModal(
                                     isVideo = isSelectedVideo,
                                     caption = captionText.ifBlank { "Daily vibes on Lyvel ✨" },
                                     stickers = listOf("✨ 24h Story", "🔥 Lyvel Vibe"),
-                                    musicTrack = "Golden Hour Sound"
+                                    musicTrack = "Golden Hour Sound",
+                                    photoRotationDegrees = photoRotationDegrees,
+                                    photoCropRatio = selectedCropAspect.ratio,
+                                    videoTrimStartMs = trimStartMs,
+                                    videoTrimEndMs = trimEndMs.takeIf { it > trimStartMs && it < videoDurationMs }
                                 )
                                 if (result.isSuccess) {
                                     Toast.makeText(
@@ -613,10 +735,29 @@ fun CreateContentModal(
                     MediaPreviewBox(
                         mediaUrl = selectedMediaUrl,
                         isVideo = isSelectedVideo,
+                        photoRotationDegrees = photoRotationDegrees,
+                        cropAspect = selectedCropAspect,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(220.dp)
                     )
+                    if (hasPickedMedia && isSelectedVideo) {
+                        MediaTransformControls(
+                            isVideo = true,
+                            isEnabled = !isUploading,
+                            rotationDegrees = photoRotationDegrees,
+                            onRotateClick = {},
+                            selectedCropAspect = selectedCropAspect,
+                            onSelectCropAspect = {},
+                            videoDurationMs = videoDurationMs,
+                            trimStartMs = trimStartMs,
+                            trimEndMs = trimEndMs,
+                            onTrimChange = { start, end ->
+                                trimStartMs = start
+                                trimEndMs = end
+                            }
+                        )
+                    }
 
                     OutlinedTextField(
                         value = captionText,
@@ -669,7 +810,9 @@ fun CreateContentModal(
                                     location = null,
                                     alsoAddReel = true,
                                     learnCategory = selectedLearnCategory,
-                                    isAgeRestricted = if (state.currentUser.isUnder18) false else isAgeRestricted
+                                    isAgeRestricted = if (state.currentUser.isUnder18) false else isAgeRestricted,
+                                    videoTrimStartMs = trimStartMs,
+                                    videoTrimEndMs = trimEndMs.takeIf { it > trimStartMs && it < videoDurationMs }
                                 )
                                 if (result.isSuccess) {
                                     Toast.makeText(context, "Short video published!", Toast.LENGTH_SHORT).show()
@@ -734,46 +877,177 @@ fun CreateContentModal(
 }
 
 @Composable
+private fun MediaTransformControls(
+    isVideo: Boolean,
+    isEnabled: Boolean,
+    rotationDegrees: Int,
+    onRotateClick: () -> Unit,
+    selectedCropAspect: PhotoCropAspect,
+    onSelectCropAspect: (PhotoCropAspect) -> Unit,
+    videoDurationMs: Long,
+    trimStartMs: Long,
+    trimEndMs: Long,
+    onTrimChange: (Long, Long) -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        if (!isVideo) {
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Crop & Rotate",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = onRotateClick,
+                        enabled = isEnabled,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .testTag("rotate_photo_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.RotateRight,
+                            contentDescription = "Rotate 90 degrees",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (rotationDegrees == 0) "Rotate 90°" else "${rotationDegrees}°",
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(PhotoCropAspect.entries) { aspect ->
+                        FilterChip(
+                            selected = selectedCropAspect == aspect,
+                            onClick = { if (isEnabled) onSelectCropAspect(aspect) },
+                            label = { Text(aspect.label, fontSize = 11.sp) },
+                            modifier = Modifier.testTag("crop_aspect_${aspect.name.lowercase()}")
+                        )
+                    }
+                }
+            }
+        } else if (videoDurationMs > 1000L) {
+            val totalSec = (videoDurationMs / 1000f).coerceAtLeast(1f)
+            val startSec = (trimStartMs / 1000f).coerceIn(0f, totalSec)
+            val endSec = (if (trimEndMs > 0L) trimEndMs / 1000f else totalSec).coerceIn(startSec, totalSec)
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Trim Video",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "${formatTrimTime(trimStartMs)} – ${formatTrimTime(trimEndMs.takeIf { it > 0L } ?: videoDurationMs)}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = LyvelSunsetCoral
+                    )
+                }
+                RangeSlider(
+                    value = startSec..endSec,
+                    onValueChange = { range ->
+                        val minGapSec = 1f.coerceAtMost(totalSec)
+                        val newStart = range.start.coerceIn(0f, (range.endInclusive - minGapSec).coerceAtLeast(0f))
+                        val newEnd = range.endInclusive.coerceIn((newStart + minGapSec).coerceAtMost(totalSec), totalSec)
+                        onTrimChange((newStart * 1000f).toLong(), (newEnd * 1000f).toLong())
+                    },
+                    valueRange = 0f..totalSec,
+                    enabled = isEnabled,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("video_trim_slider")
+                )
+            }
+        }
+    }
+}
+
+private fun formatTrimTime(ms: Long): String {
+    val totalSeconds = (ms / 1000L).coerceAtLeast(0L)
+    val mins = totalSeconds / 60L
+    val secs = totalSeconds % 60L
+    return "$mins:${secs.toString().padStart(2, '0')}"
+}
+
+@Composable
 private fun MediaPreviewBox(
     mediaUrl: String,
     isVideo: Boolean,
+    photoRotationDegrees: Int = 0,
+    cropAspect: PhotoCropAspect = PhotoCropAspect.ORIGINAL,
     modifier: Modifier = Modifier
 ) {
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(Color.Black)
+            .background(Color.Black),
+        contentAlignment = Alignment.Center
     ) {
         if (isVideo) {
             LyvelVideoPlayer(
                 videoUrl = mediaUrl,
                 autoPlay = true,
                 initiallyMuted = false,
-                showNativeController = true,
+                showNativeController = false,
+                showCompactFeedControls = true,
                 modifier = Modifier.fillMaxSize()
             )
             Surface(
                 color = Color.Black.copy(alpha = 0.65f),
                 shape = CircleShape,
                 modifier = Modifier
-                    .align(Alignment.TopStart)
+                    .align(Alignment.BottomStart)
                     .padding(8.dp)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(Icons.Default.Videocam, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
-                    Text("VIDEO PREVIEW", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Icon(Icons.Default.Videocam, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
+                    Text("VIDEO PREVIEW", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                 }
             }
         } else {
+            val cropModifier = if (cropAspect.ratio != null) {
+                Modifier
+                    .fillMaxHeight()
+                    .aspectRatio(cropAspect.ratio)
+                    .clip(RoundedCornerShape(4.dp))
+            } else {
+                Modifier.fillMaxSize()
+            }
             AsyncImage(
                 model = mediaUrl,
                 contentDescription = "Photo Preview",
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+                modifier = cropModifier.graphicsLayer {
+                    rotationZ = photoRotationDegrees.toFloat()
+                }
             )
         }
     }

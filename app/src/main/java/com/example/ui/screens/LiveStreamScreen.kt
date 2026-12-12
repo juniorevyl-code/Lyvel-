@@ -166,6 +166,7 @@ fun LiveStreamScreen(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
+            .statusBarsPadding()
             .testTag("live_stream_screen")
     ) {
         // Stream Visual Feed (host avatar backdrop or live canvas)

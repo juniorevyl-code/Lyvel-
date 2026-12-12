@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.lyvelsocial.zpqw"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
+    versionName = System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -110,7 +110,7 @@ dependencies {
   implementation(libs.firebase.ai)
   implementation(libs.firebase.firestore)
   implementation(libs.firebase.messaging)
-  implementation(libs.firebase.storage)
+  // implementation(libs.firebase.storage)
 
   // Firebase Auth:
   implementation(libs.firebase.auth)

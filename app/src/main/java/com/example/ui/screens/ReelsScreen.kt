@@ -78,25 +78,15 @@ fun ReelsScreen(
     val safeReels = remember(state.reels, state.currentUser.isUnder18) {
         state.reels.filter { viewModel.isSafeForCurrentUser(it) }
     }
-    val offlineReels = remember(safeReels, state.offlineSavedItems) {
-        val offlineIds = state.offlineSavedItems.map { it.id }.toSet()
-        safeReels.filter { reel ->
-            reel.isSaved ||
-                reel.isOfflineReady() ||
-                reel.id in offlineIds ||
-                reel.id.removePrefix("reel_") in offlineIds
-        }
-    }
-
-    val displayedReels = if (selectedFilter == ReelsFeedFilter.FOR_YOU) safeReels else offlineReels
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
+            .statusBarsPadding()
             .testTag("short_videos_screen")
     ) {
-        if (displayedReels.isEmpty()) {
+        if (safeReels.isEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -105,22 +95,14 @@ fun ReelsScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Icon(
-                    imageVector = if (selectedFilter == ReelsFeedFilter.OFFLINE) {
-                        Icons.Outlined.DownloadForOffline
-                    } else {
-                        Icons.Default.MusicNote
-                    },
+                    imageVector = Icons.Default.MusicNote,
                     contentDescription = null,
                     tint = Color.White.copy(alpha = 0.7f),
                     modifier = Modifier.size(48.dp)
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(
-                    text = if (selectedFilter == ReelsFeedFilter.OFFLINE) {
-                        "No Offline Reels Saved Yet"
-                    } else {
-                        "No Short Videos Yet"
-                    },
+                    text = "No Short Videos Yet",
                     color = Color.White,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
@@ -128,111 +110,80 @@ fun ReelsScreen(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = if (selectedFilter == ReelsFeedFilter.OFFLINE) {
-                        "Tap Save Offline on any Reel to watch it anytime without internet."
-                    } else {
-                        "Upload a video from Home (+) to watch it play here."
-                    },
+                    text = "Upload a video from Home (+) to watch it play here.",
                     color = Color.White.copy(alpha = 0.72f),
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center
                 )
-                if (selectedFilter == ReelsFeedFilter.OFFLINE && safeReels.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Button(
-                        onClick = { selectedFilter = ReelsFeedFilter.FOR_YOU },
-                        colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
-                        shape = RoundedCornerShape(24.dp)
-                    ) {
-                        Text("Browse Reels", color = Color.White, fontWeight = FontWeight.Bold)
-                    }
-                } else if (selectedFilter == ReelsFeedFilter.FOR_YOU && !state.connectionStatus.isDeviceOnline && offlineReels.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Button(
-                        onClick = { selectedFilter = ReelsFeedFilter.OFFLINE },
-                        colors = ButtonDefaults.buttonColors(containerColor = LyvelCyan),
-                        shape = RoundedCornerShape(24.dp)
-                    ) {
-                        Text("Watch ${offlineReels.size} Saved Offline", color = Color.Black, fontWeight = FontWeight.Bold)
-                    }
-                }
             }
         } else {
-            key(selectedFilter) {
-                val pagerState = rememberPagerState(pageCount = { displayedReels.size })
-                VerticalPager(
-                    state = pagerState,
-                    modifier = Modifier.fillMaxSize()
-                ) { page ->
-                    val reel = displayedReels[page]
-                    val isCurrentPage = pagerState.currentPage == page
-                    ReelItemPage(
-                        reel = reel,
-                        autoPlay = isCurrentPage,
-                        isSavingOffline = reel.id in state.offlineSavingIds,
-                        onLikeClick = { viewModel.toggleLikeReel(reel.id) },
-                        onCommentClick = { viewModel.setSelectedReelComments(reel) },
-                        onRepostClick = {
-                            viewModel.toggleRepostReel(reel.id)
-                            Toast.makeText(
-                                context,
-                                if (!reel.isReposted) "Reposted reel to your profile" else "Repost removed",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        },
-                        onShareClick = {
-                            viewModel.shareReel(reel.id)
-                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(
-                                    Intent.EXTRA_TEXT,
-                                    "@${reel.creatorName} on LYVEL Reels: ${reel.description}"
-                                )
-                            }
-                            context.startActivity(Intent.createChooser(shareIntent, "Share Reel via LYVEL"))
-                        },
-                        onSaveOfflineClick = {
-                            val wasSaved = reel.isSaved
-                            viewModel.toggleSaveReelOffline(context, reel)
-                            Toast.makeText(
-                                context,
-                                if (wasSaved) "Removed from Offline Saves" else "Saving Reel for offline viewing...",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        },
-                        onFollowClick = { viewModel.toggleFollowCreator(reel.creatorId) },
-                        onUserClick = { onUserClick(reel.creatorId) },
-                        onVideoViewed = { viewModel.recordReelView(reel.id) }
-                    )
-                }
+            val pagerState = rememberPagerState(pageCount = { safeReels.size })
+            VerticalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                val reel = safeReels[page]
+                val isCurrentPage = pagerState.currentPage == page
+                ReelItemPage(
+                    reel = reel,
+                    autoPlay = isCurrentPage,
+                    isSavingOffline = reel.id in state.offlineSavingIds,
+                    onLikeClick = { viewModel.toggleLikeReel(reel.id) },
+                    onCommentClick = { viewModel.setSelectedReelComments(reel) },
+                    onRepostClick = {
+                        viewModel.toggleRepostReel(reel.id)
+                        Toast.makeText(
+                            context,
+                            if (!reel.isReposted) "Reposted reel to your profile" else "Repost removed",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onShareClick = {
+                        viewModel.shareReel(reel.id)
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(
+                                Intent.EXTRA_TEXT,
+                                "@${reel.creatorName} on LYVEL Reels: ${reel.description}"
+                            )
+                        }
+                        context.startActivity(Intent.createChooser(shareIntent, "Share Reel via LYVEL"))
+                    },
+                    onSaveOfflineClick = {
+                        val wasSaved = reel.isSaved
+                        viewModel.toggleSaveReelOffline(context, reel)
+                        Toast.makeText(
+                            context,
+                            if (wasSaved) "Removed from Offline Saves" else "Saving Reel for offline viewing...",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onFollowClick = { viewModel.toggleFollowCreator(reel.creatorId) },
+                    onUserClick = { onUserClick(reel.creatorId) },
+                    onVideoViewed = { viewModel.recordReelView(reel.id) }
+                )
             }
         }
 
-        // Top Overlay Switcher: For You | Offline (count) + Views / Offline status
-        val activeReelIndex = if (displayedReels.isNotEmpty()) 0 else -1
+        // Top Overlay Header: Clean Reels Label safely below status bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Surface(
+                color = Color.Black.copy(alpha = 0.52f),
+                shape = CircleShape,
+                modifier = Modifier.testTag("reels_for_you_tab")
             ) {
-                ReelsModePill(
-                    label = "For You",
-                    selected = selectedFilter == ReelsFeedFilter.FOR_YOU,
-                    onClick = { selectedFilter = ReelsFeedFilter.FOR_YOU },
-                    modifier = Modifier.testTag("reels_for_you_tab")
-                )
-                ReelsModePill(
-                    label = "Offline (${offlineReels.size})",
-                    selected = selectedFilter == ReelsFeedFilter.OFFLINE,
-                    onClick = { selectedFilter = ReelsFeedFilter.OFFLINE },
-                    modifier = Modifier.testTag("reels_offline_tab")
+                Text(
+                    text = "Reels",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                 )
             }
 
@@ -260,23 +211,13 @@ fun ReelsScreen(
                         )
                     }
                 }
-            } else if (activeReelIndex >= 0) {
-                Surface(
-                    color = Color.Black.copy(alpha = 0.45f),
-                    shape = CircleShape
-                ) {
-                    Text(
-                        text = "Reels",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White.copy(alpha = 0.9f),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
             }
         }
 
         // Interactive Comments Modal Sheet for Reels
+        val followingIds = remember(state.creators) {
+            state.creators.filter { it.isFollowing }.map { it.id }.toSet()
+        }
         state.selectedReelComments?.let { activeReel ->
             ReelCommentsSheet(
                 reel = activeReel,
@@ -287,34 +228,9 @@ fun ReelsScreen(
                 },
                 onAddReply = { commentId, text ->
                     viewModel.addReelCommentReply(activeReel.id, commentId, text)
-                }
-            )
-        }
-    }
-}
-
-@Composable
-private fun ReelsModePill(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        onClick = onClick,
-        color = if (selected) LyvelSunsetCoral else Color.Black.copy(alpha = 0.52f),
-        shape = CircleShape,
-        modifier = modifier.heightIn(min = 34.dp)
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-        ) {
-            Text(
-                text = label,
-                fontSize = 13.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                color = Color.White
+                },
+                followingIds = followingIds,
+                onFollowClick = { authorId -> viewModel.toggleFollowCreator(authorId) }
             )
         }
     }
@@ -352,18 +268,6 @@ private fun ReelItemPage(
         }
     }
 
-    // Vinyl spinning rotation
-    val infiniteTransition = rememberInfiniteTransition(label = "vinyl_spin")
-    val rotation by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(4000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "vinyl_rotation"
-    )
-
     val likeScale by animateFloatAsState(
         targetValue = if (reel.isLiked) 1.25f else 1f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
@@ -382,17 +286,17 @@ private fun ReelItemPage(
                 )
             }
     ) {
-        // Fullscreen Video Player (prefers offline cached file when saved) or Thumbnail
-        if (!playableSource.isNullOrBlank()) {
+        // Fullscreen Video Player only when page is active; thumbnail otherwise to prevent offscreen stray corner players
+        if (!playableSource.isNullOrBlank() && autoPlay) {
             LyvelVideoPlayer(
                 videoUrl = playableSource,
-                autoPlay = autoPlay,
+                autoPlay = true,
                 initiallyMuted = false,
                 showNativeController = false,
                 onFirstPlaybackStarted = onVideoViewed,
                 modifier = Modifier.fillMaxSize()
             )
-        } else {
+        } else if (thumbnailSource.isNotBlank()) {
             AsyncImage(
                 model = com.example.media.MediaUploadHelper.optimizeCloudinaryUrl(
                     url = thumbnailSource,
@@ -401,6 +305,12 @@ private fun ReelItemPage(
                 contentDescription = "Reel Content",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
             )
         }
 
@@ -609,26 +519,6 @@ private fun ReelItemPage(
                     color = Color.White,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
-                )
-            }
-
-            // Rotating Vinyl Sound Disc
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF222222))
-                    .rotate(rotation)
-                    .clickable {
-                        Toast.makeText(context, "Audio track: ${reel.musicTitle}", Toast.LENGTH_SHORT).show()
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.MusicNote,
-                    contentDescription = "Audio Disc",
-                    tint = LyvelSunsetCoral,
-                    modifier = Modifier.size(15.dp)
                 )
             }
         }

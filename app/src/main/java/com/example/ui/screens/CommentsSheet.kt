@@ -38,6 +38,8 @@ fun CommentsSheet(
     onDismiss: () -> Unit,
     onAddComment: (String) -> Unit,
     onAddReply: (String, String) -> Unit,
+    followingIds: Set<String> = emptySet(),
+    onFollowClick: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     CommentsSheetModal(
@@ -46,6 +48,8 @@ fun CommentsSheet(
         onDismiss = onDismiss,
         onAddComment = onAddComment,
         onAddReply = onAddReply,
+        followingIds = followingIds,
+        onFollowClick = onFollowClick,
         modifier = modifier
     )
 }
@@ -58,6 +62,8 @@ fun ReelCommentsSheet(
     onDismiss: () -> Unit,
     onAddComment: (String) -> Unit,
     onAddReply: (String, String) -> Unit,
+    followingIds: Set<String> = emptySet(),
+    onFollowClick: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     CommentsSheetModal(
@@ -66,6 +72,8 @@ fun ReelCommentsSheet(
         onDismiss = onDismiss,
         onAddComment = onAddComment,
         onAddReply = onAddReply,
+        followingIds = followingIds,
+        onFollowClick = onFollowClick,
         modifier = modifier
     )
 }
@@ -78,6 +86,8 @@ private fun CommentsSheetModal(
     onDismiss: () -> Unit,
     onAddComment: (String) -> Unit,
     onAddReply: (String, String) -> Unit,
+    followingIds: Set<String> = emptySet(),
+    onFollowClick: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var commentText by remember { mutableStateOf("") }
@@ -142,8 +152,12 @@ private fun CommentsSheetModal(
                     }
                 } else {
                     items(comments, key = { it.id }) { comment ->
+                        val isSelf = comment.authorId == currentUser.id || comment.authorId == "user_me"
                         CommentRow(
                             comment = comment,
+                            showFollowButton = !isSelf && comment.authorId.isNotBlank(),
+                            isFollowingAuthor = followingIds.contains(comment.authorId),
+                            onFollowClick = { onFollowClick(comment.authorId) },
                             onReplyClick = {
                                 replyingToCommentId = comment.id
                                 replyingToUsername = comment.authorName
@@ -267,6 +281,9 @@ private fun CommentsSheetModal(
 @Composable
 private fun CommentRow(
     comment: Comment,
+    showFollowButton: Boolean = false,
+    isFollowingAuthor: Boolean = false,
+    onFollowClick: () -> Unit = {},
     onReplyClick: () -> Unit
 ) {
     var isLiked by remember { mutableStateOf(comment.isLiked) }
@@ -284,13 +301,27 @@ private fun CommentRow(
             ) {
                 LyvelAvatar(avatarUrl = comment.authorAvatar, size = 36.dp)
                 Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Text(
                             text = comment.authorName,
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurface
                         )
+                        if (showFollowButton) {
+                            Text(
+                                text = if (isFollowingAuthor) "Following" else "Follow",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isFollowingAuthor) MaterialTheme.colorScheme.onSurfaceVariant else LyvelSunsetCoral,
+                                modifier = Modifier
+                                    .clickable { onFollowClick() }
+                                    .testTag("comment_follow_${comment.authorId}")
+                            )
+                        }
                     }
                     val appearance = LocalLyvelAppearance.current
                     Text(
@@ -314,7 +345,7 @@ private fun CommentRow(
                         )
                         if (likesCount > 0) {
                             Text(
-                                text = "$likesCount likes",
+                                text = if (likesCount == 1) "1 like" else "$likesCount likes",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

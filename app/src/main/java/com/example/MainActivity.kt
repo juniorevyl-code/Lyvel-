@@ -279,7 +279,9 @@ fun LyvelAppRoot(
                     containerColor = MaterialTheme.colorScheme.surface,
                     tonalElevation = 8.dp,
                     windowInsets = WindowInsets.navigationBars,
-                    modifier = Modifier.testTag("main_bottom_nav_bar")
+                    modifier = Modifier
+                        .padding(horizontal = 6.dp)
+                        .testTag("main_bottom_nav_bar")
                 ) {
                     MainTab.entries.forEach { tab ->
                         val selected = currentTab == tab
@@ -347,10 +349,29 @@ fun LyvelAppRoot(
                         onNotificationsClick = { showNotificationsScreen = true },
                         onAppearanceClick = { showAppearanceSheet = true },
                         onUserClick = { userId ->
-                            val user = state.creators.firstOrNull { it.id == userId }
-                            if (user != null) {
-                                viewModel.setViewingUserProfile(user)
+                            if (userId == state.currentUser.id) {
+                                viewModel.setViewingUserProfile(null)
                                 currentTab = MainTab.PROFILE
+                            } else {
+                                val user = state.creators.firstOrNull { it.id == userId }
+                                    ?: state.posts.firstOrNull { it.authorId == userId }?.let { p ->
+                                        com.example.model.User(
+                                            id = p.authorId,
+                                            username = p.authorName,
+                                            fullName = p.authorName,
+                                            avatarUrl = p.authorAvatar,
+                                            bio = "",
+                                            website = "",
+                                            followersCount = 0,
+                                            followingCount = 0,
+                                            postsCount = state.posts.count { it.authorId == userId },
+                                            isVerified = p.isAuthorVerified
+                                        )
+                                    }
+                                if (user != null) {
+                                    viewModel.setViewingUserProfile(user)
+                                    currentTab = MainTab.PROFILE
+                                }
                             }
                         }
                     )
@@ -362,10 +383,29 @@ fun LyvelAppRoot(
                             viewModel.setSelectedPostDetail(post)
                         },
                         onUserClick = { userId ->
-                            val user = state.creators.firstOrNull { it.id == userId }
-                            if (user != null) {
-                                viewModel.setViewingUserProfile(user)
+                            if (userId == state.currentUser.id) {
+                                viewModel.setViewingUserProfile(null)
                                 currentTab = MainTab.PROFILE
+                            } else {
+                                val user = state.creators.firstOrNull { it.id == userId }
+                                    ?: state.posts.firstOrNull { it.authorId == userId }?.let { p ->
+                                        com.example.model.User(
+                                            id = p.authorId,
+                                            username = p.authorName,
+                                            fullName = p.authorName,
+                                            avatarUrl = p.authorAvatar,
+                                            bio = "",
+                                            website = "",
+                                            followersCount = 0,
+                                            followingCount = 0,
+                                            postsCount = state.posts.count { it.authorId == userId },
+                                            isVerified = p.isAuthorVerified
+                                        )
+                                    }
+                                if (user != null) {
+                                    viewModel.setViewingUserProfile(user)
+                                    currentTab = MainTab.PROFILE
+                                }
                             }
                         }
                     )
@@ -375,10 +415,30 @@ fun LyvelAppRoot(
                         viewModel = viewModel,
                         initialFilter = if (openReelsOffline) ReelsFeedFilter.OFFLINE else ReelsFeedFilter.FOR_YOU,
                         onUserClick = { userId ->
-                            val user = state.creators.firstOrNull { it.id == userId }
-                            if (user != null) {
-                                viewModel.setViewingUserProfile(user)
+                            if (userId == state.currentUser.id) {
+                                viewModel.setViewingUserProfile(null)
                                 currentTab = MainTab.PROFILE
+                            } else {
+                                val user = state.creators.firstOrNull { it.id == userId }
+                                    ?: state.reels.firstOrNull { it.creatorId == userId }?.let { r ->
+                                        com.example.model.User(
+                                            id = r.creatorId,
+                                            username = r.creatorName,
+                                            fullName = r.creatorName,
+                                            avatarUrl = r.creatorAvatar,
+                                            bio = "",
+                                            website = "",
+                                            followersCount = 0,
+                                            followingCount = 0,
+                                            postsCount = state.posts.count { it.authorId == userId },
+                                            isVerified = r.isCreatorVerified,
+                                            isFollowing = r.isFollowing
+                                        )
+                                    }
+                                if (user != null) {
+                                    viewModel.setViewingUserProfile(user)
+                                    currentTab = MainTab.PROFILE
+                                }
                             }
                         }
                     )
@@ -486,6 +546,10 @@ fun LyvelAppRoot(
                                 viewModel.setSelectedPostDetail(null)
                                 Toast.makeText(context, "Post removed", Toast.LENGTH_SHORT).show()
                             },
+                            onEditClick = { id, caption, hashtags, location ->
+                                viewModel.editPost(id, caption, hashtags, location)
+                                Toast.makeText(context, "Post updated", Toast.LENGTH_SHORT).show()
+                            },
                             onPostViewed = { viewModel.recordPostView(detailPost.id) }
                         )
                     }
@@ -493,13 +557,18 @@ fun LyvelAppRoot(
             }
 
             if (currentTab != MainTab.HOME) {
+                val followingIds = remember(state.creators) {
+                    state.creators.filter { it.isFollowing }.map { it.id }.toSet()
+                }
                 state.selectedPostComments?.let { activePost ->
                     CommentsSheet(
                         post = activePost,
                         currentUser = state.currentUser,
                         onDismiss = { viewModel.setSelectedPostComments(null) },
                         onAddComment = { text -> viewModel.addComment(activePost.id, text) },
-                        onAddReply = { commentId, text -> viewModel.addCommentReply(activePost.id, commentId, text) }
+                        onAddReply = { commentId, text -> viewModel.addCommentReply(activePost.id, commentId, text) },
+                        followingIds = followingIds,
+                        onFollowClick = { authorId -> viewModel.toggleFollowCreator(authorId) }
                     )
                 }
             }

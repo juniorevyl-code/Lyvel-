@@ -16,7 +16,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
@@ -37,7 +36,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.ui.theme.LyvelGreen
 import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.theme.LyvelViolet
 import kotlinx.coroutines.launch
@@ -287,13 +285,8 @@ private fun LoginFormContent(
                 .fillMaxWidth()
                 .padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.End
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(Icons.Default.Lock, contentDescription = null, tint = LyvelGreen, modifier = Modifier.size(14.dp))
-                Text("Secure Login", fontSize = 12.sp, color = LyvelGreen)
-            }
-
             TextButton(onClick = onForgotPassword) {
                 Text("Forgot Password?", fontSize = 13.sp, color = LyvelSunsetCoral)
             }
@@ -452,35 +445,13 @@ private fun SignUpFormContent(
             color = Color.White
         )
         Text(
-            text = "Join LYVEL – Connect, Share, and Discover",
+            text = "Connect. Share. Discover.",
             fontSize = 12.sp,
             color = Color.White.copy(alpha = 0.65f),
             textAlign = TextAlign.Center
         )
 
         Spacer(modifier = Modifier.height(20.dp))
-
-        // Full Name
-        OutlinedTextField(
-            value = fullName,
-            onValueChange = { fullName = it; errorMessage = null },
-            label = { Text("Full Name") },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = Color(0xFF1A1C28),
-                unfocusedContainerColor = Color(0xFF1A1C28),
-                focusedTextColor = Color.White,
-                unfocusedTextColor = Color.White,
-                focusedBorderColor = LyvelSunsetCoral,
-                unfocusedBorderColor = Color.Transparent
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("signup_fullname_input")
-        )
-
-        Spacer(modifier = Modifier.height(10.dp))
 
         // Username
         OutlinedTextField(
@@ -509,7 +480,7 @@ private fun SignUpFormContent(
         OutlinedTextField(
             value = email,
             onValueChange = { email = it; errorMessage = null },
-            label = { Text("Email Address") },
+            label = { Text("Email") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
             shape = RoundedCornerShape(14.dp),
@@ -532,7 +503,7 @@ private fun SignUpFormContent(
         OutlinedTextField(
             value = password,
             onValueChange = { password = it; errorMessage = null },
-            label = { Text("Password (min 6 characters)") },
+            label = { Text("Password (6+ characters)", maxLines = 1) },
             singleLine = true,
             visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -592,6 +563,28 @@ private fun SignUpFormContent(
                 .testTag("signup_confirm_password_input")
         )
 
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Full Name (Optional)
+        OutlinedTextField(
+            value = fullName,
+            onValueChange = { fullName = it; errorMessage = null },
+            label = { Text("Full Name (Optional)") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = Color(0xFF1A1C28),
+                unfocusedContainerColor = Color(0xFF1A1C28),
+                focusedTextColor = Color.White,
+                unfocusedTextColor = Color.White,
+                focusedBorderColor = LyvelSunsetCoral,
+                unfocusedBorderColor = Color.Transparent
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("signup_fullname_input")
+        )
+
         errorMessage?.let { msg ->
             Spacer(modifier = Modifier.height(8.dp))
             Text(
@@ -607,16 +600,12 @@ private fun SignUpFormContent(
 
         Button(
             onClick = {
-                val name = fullName.trim()
                 val uname = username.trim()
+                val name = fullName.trim().ifBlank { uname }
                 val mail = email.trim()
                 val pass = password.trim()
                 val confirmPass = confirmPassword.trim()
 
-                if (name.isBlank()) {
-                    errorMessage = "Please enter your full name."
-                    return@Button
-                }
                 if (uname.length < 3) {
                     errorMessage = "Username must be at least 3 characters."
                     return@Button
@@ -658,6 +647,18 @@ private fun SignUpFormContent(
                 Text("Create Account", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
             }
         }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Text(
+            text = "By signing up you agree to the Terms and Privacy Policy.",
+            fontSize = 12.sp,
+            color = Color.White.copy(alpha = 0.65f),
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("signup_terms_text")
+        )
 
         Spacer(modifier = Modifier.height(12.dp))
 

@@ -161,13 +161,10 @@ class AuthRepository(
         pass: String,
         confirmPass: String
     ): LoginOutcome = withContext(Dispatchers.IO) {
-        val cleanName = fullName.trim()
         val cleanUsername = username.trim().lowercase()
+        val cleanName = fullName.trim().ifBlank { cleanUsername }
         val cleanEmail = email.trim().lowercase()
 
-        if (cleanName.isBlank()) {
-            return@withContext LoginOutcome.Error("Please enter your full name.")
-        }
         if (!cleanUsername.matches(Regex("^[a-z0-9_]{3,30}$"))) {
             return@withContext LoginOutcome.Error("Username must be 3-30 characters using only lowercase letters, numbers, and underscores (_).")
         }
