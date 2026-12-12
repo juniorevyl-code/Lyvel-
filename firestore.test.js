@@ -753,5 +753,186 @@ test("Follow & Unfollow: users can only write their own follow docs, cannot self
   await assertSucceeds(unfollowBatch.commit());
 });
 
+test("Persistent post likes, comment likes, reactedBy, and public_profiles presence updates", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const past = new Date(Date.now() - 2000);
+
+  // Alice creates a public profile, then updates only online + lastSeenMs
+  await assertSucceeds(
+    aliceDb.collection("public_profiles").doc(ALICE_UID).set({
+      id: ALICE_UID,
+      username: "alice",
+      fullName: "Alice",
+      online: true,
+      lastSeenMs: Date.now() - 1000,
+      updatedAt: past,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("public_profiles").doc(ALICE_UID).update({
+      online: false,
+      lastSeenMs: Date.now(),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  // Bob cannot update Alice's presence
+  await assertFails(
+    bobDb.collection("public_profiles").doc(ALICE_UID).update({
+      online: false,
+      lastSeenMs: Date.now(),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Alice creates a public post and a comment
+  await assertSucceeds(
+    aliceDb.collection("posts").doc("post_like_test").set({
+      authorId: ALICE_UID,
+      authorName: "alice",
+      type: "image",
+      mediaUrl: "https://res.cloudinary.com/demo/image/upload/sample.jpg",
+      caption: "Like persistence check",
+      visibility: "public",
+      likesCount: 0,
+      commentsCount: 1,
+      sharesCount: 0,
+      repostsCount: 0,
+      viewsCount: 0,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("posts").doc("post_like_test").collection("comments").doc("comment_1").set({
+      postId: "post_like_test",
+      authorId: ALICE_UID,
+      authorName: "alice",
+      text: "First comment!",
+      likesCount: 0,
+      postVisibility: "public",
+      postAuthorId: ALICE_UID,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Bob likes Alice's post via atomic batch (post/likes + user/likedPosts + counter)
+  const likePostBatch = bobDb.batch();
+  likePostBatch.set(
+    bobDb.collection("posts").doc("post_like_test").collection("likes").doc(BOB_UID),
+    {
+      userId: BOB_UID,
+      postId: "post_like_test",
+      postAuthorId: ALICE_UID,
+      likerName: "bob",
+      likerAvatar: "",
+      createdAt: past,
+    }
+  );
+  likePostBatch.set(
+    bobDb.collection("users").doc(BOB_UID).collection("likedPosts").doc("post_like_test"),
+    {
+      userId: BOB_UID,
+      postId: "post_like_test",
+      createdAt: past,
+    }
+  );
+  likePostBatch.update(bobDb.collection("posts").doc("post_like_test"), {
+    likesCount: 1,
+    updatedAt: new Date(Date.now() - 500),
+  });
+  await assertSucceeds(likePostBatch.commit());
+
+  // Bob cannot forge a like doc under Alice's uid
+  await assertFails(
+    bobDb.collection("posts").doc("post_like_test").collection("likes").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      postId: "post_like_test",
+      postAuthorId: ALICE_UID,
+      likerName: "alice",
+      createdAt: past,
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("likedPosts").doc("post_like_test").set({
+      userId: ALICE_UID,
+      postId: "post_like_test",
+      createdAt: past,
+    })
+  );
+
+  // Bob likes Alice's comment atomically (comment/likes + user/likedComments + counter)
+  const likeCommentBatch = bobDb.batch();
+  likeCommentBatch.set(
+    bobDb.collection("posts").doc("post_like_test").collection("comments").doc("comment_1").collection("likes").doc(BOB_UID),
+    {
+      userId: BOB_UID,
+      postId: "post_like_test",
+      commentId: "comment_1",
+      commentAuthorId: ALICE_UID,
+      likerName: "bob",
+      likerAvatar: "",
+      createdAt: past,
+    }
+  );
+  likeCommentBatch.set(
+    bobDb.collection("users").doc(BOB_UID).collection("likedComments").doc("comment_1"),
+    {
+      userId: BOB_UID,
+      postId: "post_like_test",
+      commentId: "comment_1",
+      createdAt: past,
+    }
+  );
+  likeCommentBatch.update(
+    bobDb.collection("posts").doc("post_like_test").collection("comments").doc("comment_1"),
+    {
+      likesCount: 1,
+      updatedAt: new Date(Date.now() - 500),
+    }
+  );
+  await assertSucceeds(likeCommentBatch.commit());
+
+  // Bob can read his own likedPosts and likedComments, Alice cannot read Bob's private liked lists
+  await assertSucceeds(bobDb.collection("users").doc(BOB_UID).collection("likedPosts").get());
+  await assertSucceeds(bobDb.collection("users").doc(BOB_UID).collection("likedComments").get());
+  await assertFails(aliceDb.collection("users").doc(BOB_UID).collection("likedPosts").get());
+  await assertFails(aliceDb.collection("users").doc(BOB_UID).collection("likedComments").get());
+
+  // Message reactionEmoji + reactedBy update passes rules
+  const chatId = "dm_alice_bob_react";
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).set({
+      participantIds: [ALICE_UID, BOB_UID],
+      lastMessage: "Hi",
+      lastSenderId: ALICE_UID,
+      lastTimestampMs: Date.now() - 2000,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc("m1").set({
+      chatId,
+      participantIds: [ALICE_UID, BOB_UID],
+      senderId: ALICE_UID,
+      senderName: "alice",
+      text: "Hi Bob",
+      read: false,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("chats").doc(chatId).collection("messages").doc("m1").update({
+      reactionEmoji: "🔥",
+      reactedBy: BOB_UID,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+});
+
+
 
 

@@ -230,7 +230,8 @@ fun ReelsScreen(
                     viewModel.addReelCommentReply(activeReel.id, commentId, text)
                 },
                 followingIds = followingIds,
-                onFollowClick = { authorId -> viewModel.toggleFollowCreator(authorId) }
+                onFollowClick = { authorId -> viewModel.toggleFollowCreator(authorId) },
+                onLikeCommentClick = { commentId -> viewModel.toggleLikeComment(activeReel.id, commentId) }
             )
         }
     }
@@ -274,14 +275,18 @@ private fun ReelItemPage(
         label = "reel_like_scale"
     )
 
+    val currentIsLiked by rememberUpdatedState(reel.isLiked)
+    val currentOnLikeClick by rememberUpdatedState(onLikeClick)
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .pointerInput(reel.id) {
                 detectTapGestures(
                     onDoubleTap = {
-                        if (!reel.isLiked) onLikeClick()
-                        showHeartBurst = true
+                        val willLike = !currentIsLiked
+                        currentOnLikeClick()
+                        showHeartBurst = willLike
                     }
                 )
             }

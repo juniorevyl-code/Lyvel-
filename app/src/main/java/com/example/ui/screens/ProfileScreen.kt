@@ -39,12 +39,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.model.Post
+import com.example.model.PresenceUtils
 import com.example.model.StoryHighlight
 import com.example.model.User
 import com.example.ui.components.LyvelAvatar
 import com.example.ui.theme.AppearanceCustomizationSheet
 import com.example.ui.theme.LocalLyvelAppearance
 import com.example.ui.theme.LyvelCyan
+import com.example.ui.theme.LyvelGreen
 import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.theme.lyvelTextBackground
 import com.example.ui.viewmodel.LyvelViewModel
@@ -208,6 +210,31 @@ fun ProfileScreen(
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp
                     )
+                    if (isViewingOther) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .padding(top = 3.dp)
+                                .testTag("profile_presence_status")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (targetUser.isOnline) LyvelGreen
+                                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                    )
+                            )
+                            Text(
+                                text = PresenceUtils.formatLastSeen(targetUser.isOnline, targetUser.lastSeenMs),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (targetUser.isOnline) LyvelGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                     val appearance = LocalLyvelAppearance.current
                     Text(
                         text = targetUser.bio,

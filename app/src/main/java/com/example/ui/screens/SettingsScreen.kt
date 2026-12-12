@@ -66,7 +66,7 @@ fun SettingsScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         notificationsEnabled = granted
-        notifPrefs.edit().putBoolean("push_notifications_enabled", granted).apply()
+        LyvelNotificationHelper.setPushNotificationsEnabledInPrefs(context, granted)
         viewModel.updateNotificationsEnabled(granted)
         if (granted) {
             scope.launch { LyvelNotificationHelper.syncCurrentFcmToken(context) }
@@ -153,7 +153,7 @@ fun SettingsScreen(
                                     notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                 } else {
                                     notificationsEnabled = enabled
-                                    notifPrefs.edit().putBoolean("push_notifications_enabled", enabled).apply()
+                                    LyvelNotificationHelper.setPushNotificationsEnabledInPrefs(context, enabled)
                                     viewModel.updateNotificationsEnabled(enabled)
                                     if (enabled) {
                                         scope.launch { LyvelNotificationHelper.syncCurrentFcmToken(context) }

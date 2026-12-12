@@ -40,6 +40,7 @@ fun CommentsSheet(
     onAddReply: (String, String) -> Unit,
     followingIds: Set<String> = emptySet(),
     onFollowClick: (String) -> Unit = {},
+    onLikeCommentClick: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     CommentsSheetModal(
@@ -50,6 +51,7 @@ fun CommentsSheet(
         onAddReply = onAddReply,
         followingIds = followingIds,
         onFollowClick = onFollowClick,
+        onLikeCommentClick = onLikeCommentClick,
         modifier = modifier
     )
 }
@@ -64,6 +66,7 @@ fun ReelCommentsSheet(
     onAddReply: (String, String) -> Unit,
     followingIds: Set<String> = emptySet(),
     onFollowClick: (String) -> Unit = {},
+    onLikeCommentClick: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     CommentsSheetModal(
@@ -74,6 +77,7 @@ fun ReelCommentsSheet(
         onAddReply = onAddReply,
         followingIds = followingIds,
         onFollowClick = onFollowClick,
+        onLikeCommentClick = onLikeCommentClick,
         modifier = modifier
     )
 }
@@ -88,6 +92,7 @@ private fun CommentsSheetModal(
     onAddReply: (String, String) -> Unit,
     followingIds: Set<String> = emptySet(),
     onFollowClick: (String) -> Unit = {},
+    onLikeCommentClick: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var commentText by remember { mutableStateOf("") }
@@ -158,6 +163,7 @@ private fun CommentsSheetModal(
                             showFollowButton = !isSelf && comment.authorId.isNotBlank(),
                             isFollowingAuthor = followingIds.contains(comment.authorId),
                             onFollowClick = { onFollowClick(comment.authorId) },
+                            onLikeClick = { onLikeCommentClick(comment.id) },
                             onReplyClick = {
                                 replyingToCommentId = comment.id
                                 replyingToUsername = comment.authorName
@@ -284,10 +290,9 @@ private fun CommentRow(
     showFollowButton: Boolean = false,
     isFollowingAuthor: Boolean = false,
     onFollowClick: () -> Unit = {},
+    onLikeClick: () -> Unit = {},
     onReplyClick: () -> Unit
 ) {
-    var isLiked by remember { mutableStateOf(comment.isLiked) }
-    var likesCount by remember { mutableIntStateOf(comment.likesCount) }
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -343,9 +348,9 @@ private fun CommentRow(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.clickable { onReplyClick() }
                         )
-                        if (likesCount > 0) {
+                        if (comment.likesCount > 0) {
                             Text(
-                                text = if (likesCount == 1) "1 like" else "$likesCount likes",
+                                text = if (comment.likesCount == 1) "1 like" else "${comment.likesCount} likes",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -355,16 +360,15 @@ private fun CommentRow(
             }
 
             IconButton(
-                onClick = {
-                    isLiked = !isLiked
-                    likesCount = if (isLiked) likesCount + 1 else maxOf(0, likesCount - 1)
-                },
-                modifier = Modifier.size(28.dp)
+                onClick = onLikeClick,
+                modifier = Modifier
+                    .size(28.dp)
+                    .testTag("comment_like_${comment.id}")
             ) {
                 Icon(
-                    imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                    imageVector = if (comment.isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                     contentDescription = "Like Comment",
-                    tint = if (isLiked) LyvelSunsetCoral else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (comment.isLiked) LyvelSunsetCoral else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(15.dp)
                 )
             }

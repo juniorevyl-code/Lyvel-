@@ -1,12 +1,17 @@
 package com.example
 
+import android.Manifest
+import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -23,6 +28,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -43,6 +51,8 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.flow.MutableStateFlow
 
+import kotlinx.coroutines.launch
+
 enum class MainTab(val title: String, val selectedIcon: ImageVector, val unselectedIcon: ImageVector) {
     HOME("Home", Icons.Filled.Home, Icons.Outlined.Home),
     EXPLORE("Explore", Icons.Filled.Search, Icons.Outlined.Search),
@@ -51,25 +61,47 @@ enum class MainTab(val title: String, val selectedIcon: ImageVector, val unselec
     PROFILE("Profile", Icons.Filled.Person, Icons.Outlined.Person)
 }
 
-data class NotificationChatTarget(
-    val chatId: String,
-    val senderId: String?,
-    val senderName: String?
+data class NotificationNavTarget(
+    val chatId: String? = null,
+    val postId: String? = null,
+    val userId: String? = null,
+    val senderId: String? = null,
+    val senderName: String? = null,
+    val type: String? = null
 )
 
 class MainActivity : ComponentActivity() {
-    private val pendingNotificationChat = MutableStateFlow<NotificationChatTarget?>(null)
+    private val pendingNotificationTarget = MutableStateFlow<NotificationNavTarget?>(null)
 
     private fun handleNotificationIntent(intent: Intent?) {
-        val chatId = intent?.getStringExtra(LyvelNotificationHelper.EXTRA_OPEN_CHAT_ID)
+        if (intent == null) return
+        val chatId = intent.getStringExtra(LyvelNotificationHelper.EXTRA_OPEN_CHAT_ID)
             ?.trim()
-            ?.takeIf { it.isNotBlank() } ?: return
-        val senderId = intent.getStringExtra(LyvelNotificationHelper.EXTRA_CHAT_SENDER_ID)?.trim()
-        val senderName = intent.getStringExtra(LyvelNotificationHelper.EXTRA_CHAT_SENDER_NAME)?.trim()
-        pendingNotificationChat.value = NotificationChatTarget(
+            ?.takeIf { it.isNotBlank() }
+        val postId = intent.getStringExtra(LyvelNotificationHelper.EXTRA_OPEN_POST_ID)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+        val userId = intent.getStringExtra(LyvelNotificationHelper.EXTRA_OPEN_USER_ID)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+        val senderId = intent.getStringExtra(LyvelNotificationHelper.EXTRA_CHAT_SENDER_ID)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+        val senderName = intent.getStringExtra(LyvelNotificationHelper.EXTRA_CHAT_SENDER_NAME)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+        val type = intent.getStringExtra(LyvelNotificationHelper.EXTRA_NOTIFICATION_TYPE)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+
+        if (chatId == null && postId == null && userId == null && senderId == null) return
+        pendingNotificationTarget.value = NotificationNavTarget(
             chatId = chatId,
+            postId = postId,
+            userId = userId,
             senderId = senderId,
-            senderName = senderName
+            senderName = senderName,
+            type = type
         )
     }
 
@@ -169,6 +201,46 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                 )
+                                val coroutineScope = rememberCoroutineScope()
+                                val lifecycleOwner = LocalLifecycleOwner.current
+                                val notifPermissionLauncher = rememberLauncherForActivityResult(
+                                    contract = ActivityResultContracts.RequestPermission()
+                                ) { granted ->
+                                    if (granted) {
+                                        LyvelNotificationHelper.setPushNotificationsEnabledInPrefs(appContext, true)
+                                        LyvelNotificationHelper.createNotificationChannel(appContext)
+                                        lyvelViewModel.updateNotificationsEnabled(true)
+                                        coroutineScope.launch {
+                                            LyvelNotificationHelper.syncCurrentFcmToken(appContext)
+                                        }
+                                    }
+                                }
+
+                                DisposableEffect(lifecycleOwner, firebaseUid) {
+                                    val observer = LifecycleEventObserver { _, event ->
+                                        if (firebaseUid == null) return@LifecycleEventObserver
+                                        when (event) {
+                                            Lifecycle.Event.ON_START -> {
+                                                lyvelViewModel.setPresenceOnline(true)
+                                                coroutineScope.launch {
+                                                    LyvelNotificationHelper.syncCurrentFcmToken(appContext)
+                                                }
+                                            }
+                                            Lifecycle.Event.ON_STOP -> {
+                                                lyvelViewModel.setPresenceOnline(false)
+                                            }
+                                            else -> Unit
+                                        }
+                                    }
+                                    lifecycleOwner.lifecycle.addObserver(observer)
+                                    onDispose {
+                                        lifecycleOwner.lifecycle.removeObserver(observer)
+                                        if (firebaseUid != null) {
+                                            lyvelViewModel.setPresenceOnline(false)
+                                        }
+                                    }
+                                }
+
                                 LaunchedEffect(profile, firebaseUid) {
                                     val resolvedUid = firebaseUid ?: profile.key.ifBlank { "user_me" }
                                     lyvelViewModel.startConnectivityMonitoring()
@@ -188,21 +260,32 @@ class MainActivity : ComponentActivity() {
                                         gender = profile.gender,
                                         isUnder18 = profile.isUnder18
                                     )
+                                    LyvelNotificationHelper.createNotificationChannel(appContext)
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                        !LyvelNotificationHelper.hasNotificationPermission(appContext)
+                                    ) {
+                                        val prefs = appContext.getSharedPreferences("lyvel_notif_prefs", Context.MODE_PRIVATE)
+                                        if (!prefs.getBoolean("prompted_root_notif", false)) {
+                                            prefs.edit().putBoolean("prompted_root_notif", true).apply()
+                                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                    }
                                     if (firebaseUid != null) {
                                         lyvelViewModel.startRealtimeSync()
                                         lyvelViewModel.refreshFromServer()
+                                        lyvelViewModel.setPresenceOnline(true)
                                         LyvelNotificationHelper.syncCurrentFcmToken(appContext)
                                     }
                                 }
-                                val pendingTarget by pendingNotificationChat.collectAsState()
+                                val pendingTarget by pendingNotificationTarget.collectAsState()
                                 LyvelAppRoot(
                                     isDarkTheme = isDarkTheme,
                                     onToggleDarkTheme = { appearanceController.setDarkMode(it) },
                                     twoFactorEnabled = false,
                                     onToggleTwoFactor = {},
                                     onLogout = { authViewModel.logout() },
-                                    pendingNotificationChat = pendingTarget,
-                                    onClearPendingNotificationChat = { pendingNotificationChat.value = null },
+                                    pendingNotificationTarget = pendingTarget,
+                                    onClearPendingNotificationTarget = { pendingNotificationTarget.value = null },
                                     viewModel = lyvelViewModel
                                 )
                             }
@@ -221,8 +304,8 @@ fun LyvelAppRoot(
     twoFactorEnabled: Boolean = false,
     onToggleTwoFactor: (Boolean) -> Unit = {},
     onLogout: () -> Unit,
-    pendingNotificationChat: NotificationChatTarget? = null,
-    onClearPendingNotificationChat: () -> Unit = {},
+    pendingNotificationTarget: NotificationNavTarget? = null,
+    onClearPendingNotificationTarget: () -> Unit = {},
     viewModel: LyvelViewModel = viewModel()
 ) {
     val state by viewModel.state.collectAsState()
@@ -238,20 +321,58 @@ fun LyvelAppRoot(
     var showSettings by remember { mutableStateOf(false) }
     var showAppearanceSheet by remember { mutableStateOf(false) }
 
-    LaunchedEffect(pendingNotificationChat) {
-        if (pendingNotificationChat != null) {
-            showLiveScreen = false
-            showNotificationsScreen = false
-            showAdminDashboard = false
-            showSettings = false
-            showCreateModal = false
-            currentTab = MainTab.MESSAGES
-            viewModel.openChatFromNotification(
-                chatId = pendingNotificationChat.chatId,
-                senderId = pendingNotificationChat.senderId,
-                senderName = pendingNotificationChat.senderName
-            )
-            onClearPendingNotificationChat()
+    LaunchedEffect(pendingNotificationTarget, state.posts, state.reels, state.creators) {
+        val target = pendingNotificationTarget ?: return@LaunchedEffect
+        showLiveScreen = false
+        showNotificationsScreen = false
+        showAdminDashboard = false
+        showSettings = false
+        showCreateModal = false
+
+        when {
+            !target.chatId.isNullOrBlank() -> {
+                currentTab = MainTab.MESSAGES
+                viewModel.openChatFromNotification(
+                    chatId = target.chatId,
+                    senderId = target.senderId,
+                    senderName = target.senderName
+                )
+                onClearPendingNotificationTarget()
+            }
+            !target.postId.isNullOrBlank() -> {
+                val matchingPost = state.posts.firstOrNull { it.id == target.postId }
+                val matchingReel = state.reels.firstOrNull {
+                    it.id == target.postId || it.id == "reel_${target.postId}"
+                }
+                if (matchingPost != null) {
+                    viewModel.setSelectedPostDetail(matchingPost)
+                    if (target.type == "COMMENT" || target.type == "COMMENT_LIKE") {
+                        viewModel.setSelectedPostComments(matchingPost)
+                    }
+                    onClearPendingNotificationTarget()
+                } else if (matchingReel != null) {
+                    currentTab = MainTab.SHORT_VIDEOS
+                    if (target.type == "COMMENT" || target.type == "COMMENT_LIKE") {
+                        viewModel.setSelectedReelComments(matchingReel)
+                    }
+                    onClearPendingNotificationTarget()
+                } else if (state.connectionStatus.isServerSynced) {
+                    currentTab = MainTab.HOME
+                    onClearPendingNotificationTarget()
+                }
+            }
+            !target.userId.isNullOrBlank() || !target.senderId.isNullOrBlank() -> {
+                val targetUserId = target.userId ?: target.senderId
+                val matchingUser = state.creators.firstOrNull { it.id == targetUserId }
+                if (matchingUser != null) {
+                    viewModel.setViewingUserProfile(matchingUser)
+                    currentTab = MainTab.PROFILE
+                    onClearPendingNotificationTarget()
+                } else if (state.connectionStatus.isServerSynced) {
+                    onClearPendingNotificationTarget()
+                }
+            }
+            else -> onClearPendingNotificationTarget()
         }
     }
 
@@ -568,7 +689,8 @@ fun LyvelAppRoot(
                         onAddComment = { text -> viewModel.addComment(activePost.id, text) },
                         onAddReply = { commentId, text -> viewModel.addCommentReply(activePost.id, commentId, text) },
                         followingIds = followingIds,
-                        onFollowClick = { authorId -> viewModel.toggleFollowCreator(authorId) }
+                        onFollowClick = { authorId -> viewModel.toggleFollowCreator(authorId) },
+                        onLikeCommentClick = { commentId -> viewModel.toggleLikeComment(activePost.id, commentId) }
                     )
                 }
             }

@@ -48,6 +48,7 @@ import com.example.media.PendingUploadStatus
 import com.example.model.ChatThread
 import com.example.model.DirectMessage
 import com.example.model.MessageSendStatus
+import com.example.model.PresenceUtils
 import com.example.model.User
 import com.example.notifications.ActiveChatTracker
 import com.example.notifications.LyvelNotificationHelper
@@ -825,7 +826,7 @@ private fun ChatRoomView(
                                     isOwnerBroadcastGroup && isDeveloper -> "Developer Controls • ${thread.participants.size} members joined"
                                     isOwnerBroadcastGroup -> "Official LYVEL Updates (Read-Only)"
                                     thread.isOnline -> "Active now"
-                                    else -> "Offline"
+                                    else -> PresenceUtils.formatLastSeen(thread.isOnline, thread.otherLastSeenMs)
                                 },
                                 fontSize = 11.sp,
                                 color = when {

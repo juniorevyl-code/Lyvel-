@@ -44,6 +44,7 @@
         "authorName": { "type": "string", "description": "Commenter username." },
         "authorAvatar": { "type": "string", "description": "Commenter avatar URL." },
         "text": { "type": "string", "description": "Comment body text." },
+        "likesCount": { "type": "integer", "description": "Total comment likes count." },
         "postVisibility": { "type": "string", "enum": ["public", "private"], "description": "Denormalized visibility of parent post." },
         "postAuthorId": { "type": "string", "description": "Denormalized author UID of parent post." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
@@ -125,6 +126,7 @@
         "deletedFor": { "type": "array", "description": "UIDs that hid this message for themselves." },
         "deletedForEveryone": { "type": "boolean", "description": "Whether sender deleted this message for everyone." },
         "reactionEmoji": { "type": "string", "description": "Optional emoji reaction." },
+        "reactedBy": { "type": "string", "description": "UID of participant who applied the emoji reaction." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of update." }
       },
@@ -173,9 +175,39 @@
         "bio": { "type": "string", "description": "Public bio." },
         "isVerified": { "type": "boolean", "description": "Verification badge." },
         "online": { "type": "boolean", "description": "Presence indicator." },
+        "lastSeenMs": { "type": "integer", "description": "Epoch millis of last active presence heartbeat or disconnect." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of update." }
       },
       "required": ["id", "username", "fullName", "updatedAt"]
+    },
+    "PostLike": {
+      "title": "PostLike",
+      "description": "Per-user like record on a post or Short.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "postId": { "type": "string" },
+        "postAuthorId": { "type": "string" },
+        "likerName": { "type": "string" },
+        "likerAvatar": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "postId", "postAuthorId", "likerName", "createdAt"]
+    },
+    "CommentLike": {
+      "title": "CommentLike",
+      "description": "Per-user like record on a comment.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "postId": { "type": "string" },
+        "commentId": { "type": "string" },
+        "commentAuthorId": { "type": "string" },
+        "likerName": { "type": "string" },
+        "likerAvatar": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "postId", "commentId", "commentAuthorId", "likerName", "createdAt"]
     },
     "ModerationReport": {
       "title": "ModerationReport",
@@ -251,9 +283,17 @@
       "schema": { "$ref": "#/entities/Post" },
       "description": "Public and author-owned feed posts (images and videos)."
     },
+    "/posts/{postId}/likes/{userId}": {
+      "schema": { "$ref": "#/entities/PostLike" },
+      "description": "Per-user like markers for posts and Shorts."
+    },
     "/posts/{postId}/comments/{commentId}": {
       "schema": { "$ref": "#/entities/PostComment" },
       "description": "Comments on a feed post."
+    },
+    "/posts/{postId}/comments/{commentId}/likes/{userId}": {
+      "schema": { "$ref": "#/entities/CommentLike" },
+      "description": "Per-user like markers for comments."
     },
     "/stories/{storyId}": {
       "schema": { "$ref": "#/entities/Story" },

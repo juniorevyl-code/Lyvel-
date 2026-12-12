@@ -10,6 +10,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -57,11 +58,25 @@ class AuthViewModel(
 
     fun logout() {
         val appContext = getApplication<Application>().applicationContext
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO).launch {
-            kotlinx.coroutines.withTimeoutOrNull(2500L) {
+        CoroutineScope(NonCancellable + Dispatchers.IO).launch {
+            withTimeoutOrNull(2500L) {
+                val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+                if (!uid.isNullOrBlank()) {
+                    runCatching {
+                        val db = com.example.data.LyvelFirestoreProvider.getOnlineDatabase(appContext)
+                        db.collection("public_profiles").document(uid)
+                            .update(
+                                mapOf(
+                                    "online" to false,
+                                    "lastSeenMs" to System.currentTimeMillis(),
+                                    "updatedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()
+                                )
+                            ).await()
+                    }
+                }
                 com.example.notifications.LyvelNotificationHelper.clearFcmTokenBeforeLogout(appContext)
             }
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+            withContext(Dispatchers.Main) {
                 runCatching { Firebase.auth.signOut() }
                 repository.logout()
             }

@@ -31,6 +31,7 @@ class LyvelViewModel(
 
     // Post Interactions
     fun toggleLikePost(postId: String) = repository.toggleLikePost(postId)
+    fun toggleLikeComment(postId: String, commentId: String) = repository.toggleLikeComment(postId, commentId)
     fun recordPostView(postId: String) = repository.recordPostView(postId)
     fun addComment(postId: String, text: String) = repository.addComment(postId, text)
     fun addCommentReply(postId: String, commentId: String, text: String) = repository.addCommentReply(postId, commentId, text)
@@ -208,6 +209,8 @@ class LyvelViewModel(
     // Profile & Settings
     fun updateProfile(fullName: String, bio: String, website: String, avatarUrl: String) =
         repository.updateProfile(fullName, bio, website, avatarUrl)
+
+    fun setPresenceOnline(online: Boolean) = repository.setPresenceOnline(online)
 
     fun syncAuthenticatedUser(
         fullName: String,

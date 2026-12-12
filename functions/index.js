@@ -1,5 +1,5 @@
 const { onRequest } = require("firebase-functions/v2/https");
-const { onDocumentCreated, onDocumentDeleted } = require("firebase-functions/v2/firestore");
+const { onDocumentCreated, onDocumentUpdated, onDocumentDeleted } = require("firebase-functions/v2/firestore");
 const { defineSecret } = require("firebase-functions/params");
 const admin = require("firebase-admin");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
@@ -170,6 +170,80 @@ exports.cleanupDeletedStoryMedia = onDocumentDeleted(
   }
 );
 
+async function sendPushNotification({
+  db,
+  recipientId,
+  senderId,
+  title,
+  body,
+  channelId,
+  tag,
+  data
+}) {
+  if (!recipientId || !senderId || recipientId === senderId) {
+    return;
+  }
+
+  const [blockedByRecipient, recipientBlockedBySender] = await Promise.all([
+    db.doc(`users/${recipientId}/blockedUsers/${senderId}`).get(),
+    db.doc(`users/${senderId}/blockedUsers/${recipientId}`).get()
+  ]);
+  if (blockedByRecipient.exists || recipientBlockedBySender.exists) {
+    return;
+  }
+
+  const recipientSnap = await db.doc(`users/${recipientId}`).get();
+  if (!recipientSnap.exists) return;
+
+  const recipientData = recipientSnap.data() || {};
+  if (recipientData.notificationsEnabled === false) {
+    return;
+  }
+
+  const fcmToken = typeof recipientData.fcmToken === "string" ? recipientData.fcmToken.trim() : "";
+  if (!fcmToken) {
+    return;
+  }
+
+  const stringData = {};
+  Object.entries(data || {}).forEach(([k, v]) => {
+    if (v !== undefined && v !== null) {
+      stringData[k] = String(v);
+    }
+  });
+
+  try {
+    await admin.messaging().send({
+      token: fcmToken,
+      notification: {
+        title: String(title || "LYVEL Learn"),
+        body: String(body || "")
+      },
+      android: {
+        priority: "high",
+        notification: {
+          channelId: channelId || "lyvel_social",
+          tag: tag || undefined
+        }
+      },
+      data: stringData
+    });
+  } catch (err) {
+    const errCode = err?.code || "";
+    if (
+      errCode === "messaging/registration-token-not-registered" ||
+      errCode === "messaging/invalid-registration-token"
+    ) {
+      await db.doc(`users/${recipientId}`).update({
+        fcmToken: FieldValue.delete(),
+        updatedAt: FieldValue.serverTimestamp()
+      });
+    } else {
+      console.error(`Failed to send FCM to ${recipientId}:`, err);
+    }
+  }
+}
+
 /**
  * Sends a push notification to chat participants when a new message is created.
  * Enforces blockedUsers (both directions), muted chats, and notificationsEnabled opt-out before sending.
@@ -210,66 +284,270 @@ exports.onChatMessageCreated = onDocumentCreated(
         if (mutedBy.includes(recipientId)) {
           return;
         }
-
-        const [blockedByRecipient, recipientBlockedBySender] = await Promise.all([
-          db.doc(`users/${recipientId}/blockedUsers/${senderId}`).get(),
-          db.doc(`users/${senderId}/blockedUsers/${recipientId}`).get()
-        ]);
-        if (blockedByRecipient.exists || recipientBlockedBySender.exists) {
-          return;
-        }
-
-        const recipientSnap = await db.doc(`users/${recipientId}`).get();
-        if (!recipientSnap.exists) return;
-
-        const recipientData = recipientSnap.data() || {};
-        if (recipientData.notificationsEnabled === false) {
-          return;
-        }
-
-        const fcmToken = typeof recipientData.fcmToken === "string" ? recipientData.fcmToken.trim() : "";
-        if (!fcmToken) {
-          return;
-        }
-
-        try {
-          await admin.messaging().send({
-            token: fcmToken,
-            notification: {
-              title: senderName,
-              body
-            },
-            android: {
-              priority: "high",
-              notification: {
-                channelId: "lyvel_messages",
-                tag: chatId
-              }
-            },
-            data: {
-              type: "CHAT_MESSAGE",
-              chatId,
-              messageId,
-              senderId,
-              senderName,
-              body
-            }
-          });
-        } catch (err) {
-          const errCode = err?.code || "";
-          if (
-            errCode === "messaging/registration-token-not-registered" ||
-            errCode === "messaging/invalid-registration-token"
-          ) {
-            await db.doc(`users/${recipientId}`).update({
-              fcmToken: FieldValue.delete(),
-              updatedAt: FieldValue.serverTimestamp()
-            });
-          } else {
-            console.error(`Failed to send FCM to ${recipientId}:`, err);
+        await sendPushNotification({
+          db,
+          recipientId,
+          senderId,
+          title: senderName,
+          body,
+          channelId: "lyvel_messages",
+          tag: chatId,
+          data: {
+            type: "CHAT_MESSAGE",
+            chatId,
+            messageId,
+            senderId,
+            senderName,
+            body
           }
-        }
+        });
       })
     );
   }
 );
+
+/**
+ * Sends a push notification when someone reacts with an emoji to a chat message.
+ */
+exports.onChatMessageReactionUpdated = onDocumentUpdated(
+  {
+    document: "chats/{chatId}/messages/{messageId}",
+    database: DATABASE_ID
+  },
+  async (event) => {
+    const before = event.data?.before?.data();
+    const after = event.data?.after?.data();
+    if (!before || !after || after.deletedForEveryone === true) return;
+
+    const beforeEmoji = typeof before.reactionEmoji === "string" ? before.reactionEmoji.trim() : "";
+    const afterEmoji = typeof after.reactionEmoji === "string" ? after.reactionEmoji.trim() : "";
+    if (!afterEmoji || afterEmoji === beforeEmoji) return;
+
+    const { chatId, messageId } = event.params;
+    const reactorId = String(after.reactedBy || "").trim();
+    if (!reactorId) return;
+
+    const db = getFirestore(admin.app(), DATABASE_ID);
+    const chatSnap = await db.doc(`chats/${chatId}`).get();
+    if (!chatSnap.exists) return;
+
+    const chatData = chatSnap.data() || {};
+    const participantIds = Array.isArray(chatData.participantIds) ? chatData.participantIds : [];
+    const mutedBy = Array.isArray(chatData.mutedBy) ? chatData.mutedBy : [];
+    const recipients = participantIds.filter((uid) => typeof uid === "string" && uid.trim() && uid !== reactorId);
+    if (recipients.length === 0) return;
+
+    let reactorName = "Someone";
+    const profileMap = chatData.participantProfiles?.[reactorId];
+    if (profileMap && typeof profileMap.username === "string" && profileMap.username.trim()) {
+      reactorName = profileMap.username.trim();
+    } else {
+      const publicSnap = await db.doc(`public_profiles/${reactorId}`).get();
+      const pub = publicSnap.data();
+      if (pub && typeof pub.username === "string" && pub.username.trim()) {
+        reactorName = pub.username.trim();
+      }
+    }
+
+    const body = `Reacted ${afterEmoji} to a message`;
+    await Promise.all(
+      recipients.map(async (recipientId) => {
+        if (mutedBy.includes(recipientId)) {
+          return;
+        }
+        await sendPushNotification({
+          db,
+          recipientId,
+          senderId: reactorId,
+          title: reactorName,
+          body,
+          channelId: "lyvel_messages",
+          tag: `reaction_${chatId}`,
+          data: {
+            type: "MESSAGE_REACTION",
+            chatId,
+            messageId,
+            senderId: reactorId,
+            senderName: reactorName,
+            body
+          }
+        });
+      })
+    );
+  }
+);
+
+/**
+ * Sends a push notification when a user likes a post or Short.
+ */
+exports.onPostLikeCreated = onDocumentCreated(
+  {
+    document: "posts/{postId}/likes/{likerId}",
+    database: DATABASE_ID
+  },
+  async (event) => {
+    const data = event.data?.data();
+    if (!data) return;
+
+    const { postId, likerId } = event.params;
+    const senderId = String(data.userId || likerId || "").trim();
+    const recipientId = String(data.postAuthorId || "").trim();
+    if (!senderId || !recipientId || senderId === recipientId) return;
+
+    const db = getFirestore(admin.app(), DATABASE_ID);
+    const likerName = String(data.likerName || "Someone").trim() || "Someone";
+    const postSnap = await db.doc(`posts/${postId}`).get();
+    const isVideo = postSnap.exists && postSnap.data()?.type === "video";
+    const body = isVideo ? "Liked your video" : "Liked your post";
+
+    await sendPushNotification({
+      db,
+      recipientId,
+      senderId,
+      title: likerName,
+      body,
+      channelId: "lyvel_social",
+      tag: `like_${postId}`,
+      data: {
+        type: "LIKE",
+        postId,
+        senderId,
+        senderName: likerName,
+        body
+      }
+    });
+  }
+);
+
+/**
+ * Sends a push notification when someone comments on a user's post or Short.
+ */
+exports.onPostCommentCreated = onDocumentCreated(
+  {
+    document: "posts/{postId}/comments/{commentId}",
+    database: DATABASE_ID
+  },
+  async (event) => {
+    const data = event.data?.data();
+    if (!data) return;
+
+    const { postId, commentId } = event.params;
+    const senderId = String(data.authorId || "").trim();
+    const recipientId = String(data.postAuthorId || "").trim();
+    if (!senderId || !recipientId || senderId === recipientId) return;
+
+    const db = getFirestore(admin.app(), DATABASE_ID);
+    const authorName = String(data.authorName || "Someone").trim() || "Someone";
+    const text = String(data.text || "").trim().slice(0, 140);
+    const body = text ? `Commented: ${text}` : "Commented on your post";
+
+    await sendPushNotification({
+      db,
+      recipientId,
+      senderId,
+      title: authorName,
+      body,
+      channelId: "lyvel_social",
+      tag: `comment_${postId}`,
+      data: {
+        type: "COMMENT",
+        postId,
+        commentId,
+        senderId,
+        senderName: authorName,
+        body
+      }
+    });
+  }
+);
+
+/**
+ * Sends a push notification when someone likes a user's comment.
+ */
+exports.onPostCommentLikeCreated = onDocumentCreated(
+  {
+    document: "posts/{postId}/comments/{commentId}/likes/{likerId}",
+    database: DATABASE_ID
+  },
+  async (event) => {
+    const data = event.data?.data();
+    if (!data) return;
+
+    const { postId, commentId, likerId } = event.params;
+    const senderId = String(data.userId || likerId || "").trim();
+    const recipientId = String(data.commentAuthorId || "").trim();
+    if (!senderId || !recipientId || senderId === recipientId) return;
+
+    const db = getFirestore(admin.app(), DATABASE_ID);
+    const likerName = String(data.likerName || "Someone").trim() || "Someone";
+    const body = "Liked your comment";
+
+    await sendPushNotification({
+      db,
+      recipientId,
+      senderId,
+      title: likerName,
+      body,
+      channelId: "lyvel_social",
+      tag: `comment_like_${commentId}`,
+      data: {
+        type: "COMMENT_LIKE",
+        postId,
+        commentId,
+        senderId,
+        senderName: likerName,
+        body
+      }
+    });
+  }
+);
+
+/**
+ * Sends a push notification when someone starts following a user.
+ */
+exports.onUserFollowerCreated = onDocumentCreated(
+  {
+    document: "users/{targetUserId}/followers/{followerId}",
+    database: DATABASE_ID
+  },
+  async (event) => {
+    const data = event.data?.data();
+    if (!data) return;
+
+    const { targetUserId, followerId } = event.params;
+    const senderId = String(data.followerId || followerId || "").trim();
+    const recipientId = String(targetUserId || "").trim();
+    if (!senderId || !recipientId || senderId === recipientId) return;
+
+    const db = getFirestore(admin.app(), DATABASE_ID);
+    let followerName = "Someone";
+    const profileSnap = await db.doc(`public_profiles/${senderId}`).get();
+    if (profileSnap.exists) {
+      const profile = profileSnap.data() || {};
+      if (typeof profile.username === "string" && profile.username.trim()) {
+        followerName = profile.username.trim();
+      } else if (typeof profile.fullName === "string" && profile.fullName.trim()) {
+        followerName = profile.fullName.trim();
+      }
+    }
+
+    const body = "Started following you";
+    await sendPushNotification({
+      db,
+      recipientId,
+      senderId,
+      title: followerName,
+      body,
+      channelId: "lyvel_social",
+      tag: `follow_${senderId}`,
+      data: {
+        type: "FOLLOW",
+        userId: senderId,
+        senderId,
+        senderName: followerName,
+        body
+      }
+    });
+  }
+);
+

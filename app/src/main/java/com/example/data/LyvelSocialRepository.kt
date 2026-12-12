@@ -21,6 +21,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -100,8 +101,9 @@ class LyvelSocialRepository(
     private val viewedPostIdsInSession = mutableSetOf<String>()
     private val viewedReelIdsInSession = mutableSetOf<String>()
     private val viewedStoryIdsInSession = mutableSetOf<String>()
-    private val likedPostIds = mutableSetOf<String>()
-    private val likedReelIds = mutableSetOf<String>()
+    private val likedPostIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val likedReelIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val likedCommentIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val likedStoryIds = mutableSetOf<String>()
     private val repostedPostIds = mutableSetOf<String>()
     private val repostedReelIds = mutableSetOf<String>()
@@ -115,6 +117,8 @@ class LyvelSocialRepository(
     private val recentMessageTimestamps = java.util.Collections.synchronizedList(mutableListOf<Long>())
     private val followedUserIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val inFlightFollowIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val inFlightPostLikeIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val inFlightCommentLikeIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     private var connectivityJob: Job? = null
     private var postsSyncJob: Job? = null
@@ -128,12 +132,17 @@ class LyvelSocialRepository(
     private var profilesSyncJob: Job? = null
     private var followingSyncJob: Job? = null
     private var followersSyncJob: Job? = null
+    private var likedPostsSyncJob: Job? = null
+    private var likedCommentsSyncJob: Job? = null
+    private var presenceHeartbeatJob: Job? = null
     private var reportsSyncJob: Job? = null
     private var pendingQueueJob: Job? = null
     private var pendingCompletedJob: Job? = null
     private var appContextRef: Context? = null
     private var joinedLiveSessionId: String? = null
     private var activeLiveObservedId: String? = null
+    @Volatile
+    private var isForegroundActive: Boolean = false
 
     companion object {
         const val MAX_MESSAGE_LENGTH = 2000
@@ -171,13 +180,61 @@ class LyvelSocialRepository(
                     appContextRef?.let { ctx ->
                         PendingUploadCoordinator.processPendingQueueAsync(ctx)
                     }
+                    if (isForegroundActive) {
+                        setPresenceOnline(true)
+                    }
                     if (wasOnline == false) {
                         // Internet returned: re-attach listeners and force fresh server sync
                         startRealtimeSync(scope)
                         refreshFromServer()
                     }
+                } else {
+                    presenceHeartbeatJob?.cancel()
+                    _state.update { current ->
+                        current.copy(
+                            currentUser = current.currentUser.copy(
+                                isOnline = false,
+                                lastSeenMs = System.currentTimeMillis()
+                            )
+                        )
+                    }
                 }
                 wasOnline = online
+            }
+        }
+    }
+
+    fun setPresenceOnline(online: Boolean) {
+        isForegroundActive = online
+        val deviceOnline = connectivityObserver?.checkNow() ?: _state.value.connectionStatus.isDeviceOnline
+        val effectiveOnline = online && deviceOnline
+        val nowMs = System.currentTimeMillis()
+        _state.update { current ->
+            current.copy(
+                currentUser = current.currentUser.copy(
+                    isOnline = effectiveOnline,
+                    lastSeenMs = nowMs
+                )
+            )
+        }
+        presenceHeartbeatJob?.cancel()
+        if (!isCloudAuthenticated()) return
+        val ds = firestoreDataSource ?: return
+        repoScope.launch {
+            val res = ds.updatePublicPresence(effectiveOnline, nowMs)
+            if (res.isFailure && _state.value.currentUser.id.isNotBlank()) {
+                ds.upsertPublicProfile(_state.value.currentUser, isOnline = effectiveOnline)
+            }
+        }
+        if (effectiveOnline) {
+            presenceHeartbeatJob = repoScope.launch {
+                while (isForegroundActive && isCloudAuthenticated()) {
+                    delay(45_000L)
+                    val stillOnline = connectivityObserver?.checkNow() ?: _state.value.connectionStatus.isDeviceOnline
+                    if (isForegroundActive && stillOnline && isCloudAuthenticated()) {
+                        ds.updatePublicPresence(true, System.currentTimeMillis())
+                    }
+                }
             }
         }
     }
@@ -262,6 +319,16 @@ class LyvelSocialRepository(
                 )
             }
             return Result.success(Unit)
+        }
+
+        val likedPostsResult = ds.fetchMyLikedPostIdsFromServer()
+        if (likedPostsResult.isSuccess) {
+            applyLoadedLikedPostIds(likedPostsResult.getOrDefault(emptySet()))
+        }
+
+        val likedCommentsResult = ds.fetchMyLikedCommentIdsFromServer()
+        if (likedCommentsResult.isSuccess) {
+            applyLoadedLikedCommentIds(likedCommentsResult.getOrDefault(emptySet()))
         }
 
         val postsResult = ds.fetchPublicPostsFromServer()
@@ -395,6 +462,7 @@ class LyvelSocialRepository(
             ds.observePublicProfiles()
                 .catch { e -> Log.w("LyvelRepo", "Public profiles sync error: ${e.message}") }
                 .collect { remoteUsers ->
+                    val nowMs = System.currentTimeMillis()
                     _state.update { current ->
                         val existingById = current.creators.associateBy { it.id }
                         val mergedUsers = remoteUsers.map { ru ->
@@ -424,7 +492,18 @@ class LyvelSocialRepository(
                                 isFollowing = followedUserIds.contains(viewed.id) || viewed.isFollowing
                             )
                         }
-                        current.copy(creators = allCreators, viewingUserProfile = updatedViewing)
+                        val updatedThreads = current.chatThreads.map { thread ->
+                            hydrateThreadPresence(thread, allCreators, nowMs)
+                        }
+                        val updatedActiveThread = current.activeChatThread?.let { active ->
+                            hydrateThreadPresence(active, allCreators, nowMs)
+                        }
+                        current.copy(
+                            creators = allCreators,
+                            viewingUserProfile = updatedViewing,
+                            chatThreads = updatedThreads,
+                            activeChatThread = updatedActiveThread
+                        )
                     }
                 }
         }
@@ -471,6 +550,24 @@ class LyvelSocialRepository(
                 }
         }
 
+        likedPostsSyncJob?.cancel()
+        likedPostsSyncJob = scope.launch {
+            ds.observeMyLikedPostIds()
+                .catch { e -> Log.w("LyvelRepo", "Liked posts sync error: ${e.message}") }
+                .collect { remoteLikedIds ->
+                    applyLoadedLikedPostIds(remoteLikedIds)
+                }
+        }
+
+        likedCommentsSyncJob?.cancel()
+        likedCommentsSyncJob = scope.launch {
+            ds.observeMyLikedCommentIds()
+                .catch { e -> Log.w("LyvelRepo", "Liked comments sync error: ${e.message}") }
+                .collect { remoteLikedCommentIds ->
+                    applyLoadedLikedCommentIds(remoteLikedCommentIds)
+                }
+        }
+
         reportsSyncJob?.cancel()
         reportsSyncJob = scope.launch {
             ds.observeReports(isAdmin = isCurrentUserAdmin())
@@ -483,6 +580,96 @@ class LyvelSocialRepository(
                     }
                 }
         }
+    }
+
+    internal fun applyLoadedLikedPostIds(remoteLikedIds: Set<String>) {
+        synchronized(likedPostIds) {
+            val preserved = inFlightPostLikeIds.filter { likedPostIds.contains(it) }.toSet()
+            val excludedInFlight = inFlightPostLikeIds.filter { !likedPostIds.contains(it) }.toSet()
+            likedPostIds.clear()
+            likedPostIds.addAll((remoteLikedIds - excludedInFlight) + preserved)
+        }
+        synchronized(likedReelIds) {
+            val localNonPostReels = likedReelIds.filter { !it.startsWith("reel_") }.toSet()
+            likedReelIds.clear()
+            likedReelIds.addAll(localNonPostReels)
+            likedPostIds.forEach { pid -> likedReelIds.add("reel_$pid") }
+        }
+        _state.update { current ->
+            val updatedPosts = current.posts.map { post ->
+                post.copy(isLiked = likedPostIds.contains(post.id))
+            }
+            val updatedReels = current.reels.map { reel ->
+                val linkedPostId = reel.id.removePrefix("reel_").takeIf { reel.id.startsWith("reel_") }
+                val liked = likedReelIds.contains(reel.id) || (linkedPostId != null && likedPostIds.contains(linkedPostId))
+                reel.copy(isLiked = liked)
+            }
+            val updatedDetail = current.selectedPostDetail?.let { sel ->
+                updatedPosts.firstOrNull { it.id == sel.id } ?: sel.copy(isLiked = likedPostIds.contains(sel.id))
+            }
+            val updatedSelectedPostComments = current.selectedPostComments?.let { sel ->
+                updatedPosts.firstOrNull { it.id == sel.id } ?: sel.copy(isLiked = likedPostIds.contains(sel.id))
+            }
+            val updatedSelectedReelComments = current.selectedReelComments?.let { sel ->
+                updatedReels.firstOrNull { it.id == sel.id } ?: sel.copy(isLiked = likedReelIds.contains(sel.id))
+            }
+            current.copy(
+                posts = updatedPosts,
+                reels = updatedReels,
+                selectedPostDetail = updatedDetail,
+                selectedPostComments = updatedSelectedPostComments,
+                selectedReelComments = updatedSelectedReelComments
+            )
+        }
+    }
+
+    internal fun applyLoadedLikedCommentIds(remoteLikedCommentIds: Set<String>) {
+        synchronized(likedCommentIds) {
+            val preserved = inFlightCommentLikeIds.filter { likedCommentIds.contains(it) }.toSet()
+            val excludedInFlight = inFlightCommentLikeIds.filter { !likedCommentIds.contains(it) }.toSet()
+            likedCommentIds.clear()
+            likedCommentIds.addAll((remoteLikedCommentIds - excludedInFlight) + preserved)
+        }
+        _state.update { current ->
+            fun hydrateComments(comments: List<Comment>): List<Comment> = comments.map { c ->
+                c.copy(isLiked = likedCommentIds.contains(c.id))
+            }
+            val updatedPosts = current.posts.map { p -> p.copy(comments = hydrateComments(p.comments)) }
+            val updatedReels = current.reels.map { r -> r.copy(comments = hydrateComments(r.comments)) }
+            val updatedDetail = current.selectedPostDetail?.let { sel ->
+                updatedPosts.firstOrNull { it.id == sel.id } ?: sel.copy(comments = hydrateComments(sel.comments))
+            }
+            val updatedSelectedPostComments = current.selectedPostComments?.let { sel ->
+                updatedPosts.firstOrNull { it.id == sel.id } ?: sel.copy(comments = hydrateComments(sel.comments))
+            }
+            val updatedSelectedReelComments = current.selectedReelComments?.let { sel ->
+                updatedReels.firstOrNull { it.id == sel.id } ?: sel.copy(comments = hydrateComments(sel.comments))
+            }
+            current.copy(
+                posts = updatedPosts,
+                reels = updatedReels,
+                selectedPostDetail = updatedDetail,
+                selectedPostComments = updatedSelectedPostComments,
+                selectedReelComments = updatedSelectedReelComments
+            )
+        }
+    }
+
+    private fun hydrateThreadPresence(
+        thread: ChatThread,
+        creators: List<User>,
+        nowMs: Long = System.currentTimeMillis()
+    ): ChatThread {
+        if (thread.isGroup) {
+            return thread.copy(isOnline = false, otherLastSeenMs = 0L)
+        }
+        val other = creators.firstOrNull { it.id == thread.otherUser.id }
+            ?: return thread.copy(isOnline = false, otherLastSeenMs = 0L)
+        val effectiveOnline = PresenceUtils.isEffectivelyOnline(other.isOnline, other.lastSeenMs, nowMs)
+        return thread.copy(
+            isOnline = effectiveOnline,
+            otherLastSeenMs = other.lastSeenMs
+        )
     }
 
     private fun applyRemoteStories(remoteStories: List<FirestoreStory>) {
@@ -531,8 +718,17 @@ class LyvelSocialRepository(
                     repostedPostIds = repostedPostIds,
                     savedPostIds = savedPostIds
                 )
+                val hydratedComments = existingCommentsByPost[fp.id]?.map { c ->
+                    c.copy(isLiked = likedCommentIds.contains(c.id))
+                } ?: emptyList()
+                val resolvedLikesCount = if (inFlightPostLikeIds.contains(fp.id) && existingPost != null) {
+                    existingPost.likesCount
+                } else {
+                    domain.likesCount
+                }
                 domain.copy(
-                    comments = existingCommentsByPost[fp.id] ?: emptyList(),
+                    likesCount = resolvedLikesCount,
+                    comments = hydratedComments,
                     localMediaPath = savedPost?.localMediaPath ?: existingPost?.localMediaPath,
                     localVideoPath = savedPost?.localVideoPath ?: savedReel?.localVideoPath ?: existingPost?.localVideoPath,
                     isSaved = domain.isSaved || savedPost != null
@@ -656,8 +852,10 @@ class LyvelSocialRepository(
             !currentState.ghostModeEnabled &&
             filteredRemote.any { it.id == activeChatId && it.unreadCount > 0 }
 
+        val nowMs = System.currentTimeMillis()
         _state.update { current ->
-            val resolvedRemote = filteredRemote.map { remote ->
+            val resolvedRemote = filteredRemote.map { rawRemote ->
+                val remote = hydrateThreadPresence(rawRemote, current.creators, nowMs)
                 val lastReadTs = lastReadTimestampByChat[remote.id] ?: 0L
                 val hasNewIncomingSinceRead = remote.lastSenderId != current.currentUser.id &&
                     remote.lastTimestamp > lastReadTs &&
@@ -676,10 +874,10 @@ class LyvelSocialRepository(
                 local.id !in remoteIds &&
                     !blockedIds.contains(local.otherUser.id) &&
                     (local.id == "chat_group" || !pendingOutboxByChat[local.id].isNullOrEmpty() || current.activeChatThread?.id == local.id)
-            }
+            }.map { hydrateThreadPresence(it, current.creators, nowMs) }
             val sorted = (resolvedRemote + localDrafts).sortedByDescending { it.lastTimestamp }
             val updatedActive = current.activeChatThread?.let { active ->
-                sorted.firstOrNull { it.id == active.id } ?: active
+                sorted.firstOrNull { it.id == active.id } ?: hydrateThreadPresence(active, current.creators, nowMs)
             }
             current.copy(
                 chatThreads = sorted,
@@ -730,7 +928,24 @@ class LyvelSocialRepository(
         postCommentsJob = repoScope.launch {
             ds.observePostComments(postId)
                 .catch { e -> Log.w("LyvelRepo", "Post comments sync error: ${e.message}") }
-                .collectLatest { remoteComments ->
+                .collectLatest { rawRemoteComments ->
+                    val existingByCommentId = _state.value.posts
+                        .firstOrNull { it.id == postId }
+                        ?.comments
+                        ?.associateBy { it.id }
+                        .orEmpty()
+                    val remoteComments = rawRemoteComments.map { c ->
+                        val existing = existingByCommentId[c.id]
+                        val resolvedCount = if (inFlightCommentLikeIds.contains(c.id) && existing != null) {
+                            existing.likesCount
+                        } else {
+                            c.likesCount
+                        }
+                        c.copy(
+                            isLiked = likedCommentIds.contains(c.id),
+                            likesCount = resolvedCount
+                        )
+                    }
                     _state.update { current ->
                         val updatedPosts = current.posts.map { post ->
                             if (post.id == postId) {
@@ -749,6 +964,9 @@ class LyvelSocialRepository(
                                 )
                             } else reel
                         }
+                        val updatedDetail = current.selectedPostDetail?.let { sel ->
+                            if (sel.id == postId) updatedPosts.firstOrNull { it.id == postId } ?: sel else sel
+                        }
                         val updatedSelectedPost = if (current.selectedPostComments?.id == postId) {
                             updatedPosts.firstOrNull { it.id == postId }
                         } else current.selectedPostComments
@@ -758,6 +976,7 @@ class LyvelSocialRepository(
                         current.copy(
                             posts = updatedPosts,
                             reels = updatedReels,
+                            selectedPostDetail = updatedDetail,
                             selectedPostComments = updatedSelectedPost,
                             selectedReelComments = updatedSelectedReel
                         )
@@ -1188,30 +1407,137 @@ class LyvelSocialRepository(
     }
 
     fun toggleLikePost(postId: String) {
-        var delta = 0L
+        val currentMe = _state.value.currentUser
+        val targetPost = _state.value.posts.firstOrNull { it.id == postId }
+        val linkedReelId = "reel_$postId"
+        var newLikedState: Boolean? = null
         _state.update { current ->
             val updatedPosts = current.posts.map { post ->
                 if (post.id == postId) {
                     val newLiked = !post.isLiked
+                    newLikedState = newLiked
                     if (newLiked) {
                         likedPostIds.add(postId)
-                        delta = 1L
+                        likedReelIds.add(linkedReelId)
                     } else {
                         likedPostIds.remove(postId)
-                        delta = -1L
+                        likedReelIds.remove(linkedReelId)
                     }
                     val newCount = if (newLiked) post.likesCount + 1 else maxOf(0, post.likesCount - 1)
                     post.copy(isLiked = newLiked, likesCount = newCount)
                 } else post
             }
+            val updatedReels = if (newLikedState != null) {
+                val liked = newLikedState == true
+                current.reels.map { reel ->
+                    if (reel.id == linkedReelId) {
+                        val newCount = if (liked) reel.likesCount + 1 else maxOf(0, reel.likesCount - 1)
+                        reel.copy(isLiked = liked, likesCount = newCount)
+                    } else reel
+                }
+            } else current.reels
             val updatedDetail = current.selectedPostDetail?.let { sel ->
                 if (sel.id == postId) updatedPosts.firstOrNull { it.id == postId } ?: sel else sel
             }
-            current.copy(posts = updatedPosts, selectedPostDetail = updatedDetail)
+            val updatedSelectedPostComments = current.selectedPostComments?.let { sel ->
+                if (sel.id == postId) updatedPosts.firstOrNull { it.id == postId } ?: sel else sel
+            }
+            val updatedSelectedReelComments = current.selectedReelComments?.let { sel ->
+                if (sel.id == linkedReelId) updatedReels.firstOrNull { it.id == linkedReelId } ?: sel else sel
+            }
+            current.copy(
+                posts = updatedPosts,
+                reels = updatedReels,
+                selectedPostDetail = updatedDetail,
+                selectedPostComments = updatedSelectedPostComments,
+                selectedReelComments = updatedSelectedReelComments
+            )
         }
-        if (delta != 0L && isCloudAuthenticated()) {
+        val finalLiked = newLikedState
+        if (finalLiked != null && targetPost != null && isCloudAuthenticated()) {
+            inFlightPostLikeIds.add(postId)
             repoScope.launch {
-                firestoreDataSource?.incrementPostCounter(postId, "likesCount", delta)
+                try {
+                    firestoreDataSource?.setPostLikeState(
+                        postId = postId,
+                        postAuthorId = targetPost.authorId,
+                        likerName = currentMe.username,
+                        likerAvatar = currentMe.avatarUrl,
+                        liked = finalLiked
+                    )
+                } finally {
+                    inFlightPostLikeIds.remove(postId)
+                }
+            }
+        }
+    }
+
+    fun toggleLikeComment(postId: String, commentId: String) {
+        val currentMe = _state.value.currentUser
+        val resolvedPostId = postId.removePrefix("reel_")
+        val linkedReelId = "reel_$resolvedPostId"
+        var newLikedState: Boolean? = null
+        var targetComment: Comment? = null
+
+        _state.update { current ->
+            fun updateComments(comments: List<Comment>): List<Comment> = comments.map { comment ->
+                if (comment.id == commentId) {
+                    val newLiked = newLikedState ?: !comment.isLiked
+                    newLikedState = newLiked
+                    targetComment = comment
+                    if (newLiked) likedCommentIds.add(commentId) else likedCommentIds.remove(commentId)
+                    val newCount = if (newLiked) comment.likesCount + 1 else maxOf(0, comment.likesCount - 1)
+                    comment.copy(isLiked = newLiked, likesCount = newCount)
+                } else comment
+            }
+
+            val updatedPosts = current.posts.map { post ->
+                if (post.id == resolvedPostId) post.copy(comments = updateComments(post.comments)) else post
+            }
+            val updatedReels = current.reels.map { reel ->
+                if (reel.id == postId || reel.id == linkedReelId) reel.copy(comments = updateComments(reel.comments)) else reel
+            }
+            val updatedDetail = current.selectedPostDetail?.let { sel ->
+                if (sel.id == resolvedPostId) {
+                    updatedPosts.firstOrNull { it.id == resolvedPostId } ?: sel.copy(comments = updateComments(sel.comments))
+                } else sel
+            }
+            val updatedSelectedPostComments = current.selectedPostComments?.let { sel ->
+                if (sel.id == resolvedPostId) {
+                    updatedPosts.firstOrNull { it.id == resolvedPostId } ?: sel.copy(comments = updateComments(sel.comments))
+                } else sel
+            }
+            val updatedSelectedReelComments = current.selectedReelComments?.let { sel ->
+                if (sel.id == postId || sel.id == linkedReelId) {
+                    updatedReels.firstOrNull { it.id == sel.id } ?: sel.copy(comments = updateComments(sel.comments))
+                } else sel
+            }
+            current.copy(
+                posts = updatedPosts,
+                reels = updatedReels,
+                selectedPostDetail = updatedDetail,
+                selectedPostComments = updatedSelectedPostComments,
+                selectedReelComments = updatedSelectedReelComments
+            )
+        }
+
+        val finalLiked = newLikedState
+        val comment = targetComment
+        if (finalLiked != null && comment != null && isCloudAuthenticated()) {
+            inFlightCommentLikeIds.add(commentId)
+            repoScope.launch {
+                try {
+                    firestoreDataSource?.setCommentLikeState(
+                        postId = resolvedPostId,
+                        commentId = commentId,
+                        commentAuthorId = comment.authorId,
+                        likerName = currentMe.username,
+                        likerAvatar = currentMe.avatarUrl,
+                        liked = finalLiked
+                    )
+                } finally {
+                    inFlightCommentLikeIds.remove(commentId)
+                }
             }
         }
     }
@@ -1221,8 +1547,9 @@ class LyvelSocialRepository(
         val currentMe = _state.value.currentUser
         val cleanText = text.trim()
         val targetPost = _state.value.posts.firstOrNull { it.id == postId }
+        val commentId = "c_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val newComment = Comment(
-            id = "c_${UUID.randomUUID()}",
+            id = commentId,
             postId = postId,
             authorId = currentMe.id,
             authorName = currentMe.username,
@@ -1250,7 +1577,8 @@ class LyvelSocialRepository(
                     postAuthorId = targetPost.authorId,
                     authorName = currentMe.username,
                     authorAvatar = currentMe.avatarUrl,
-                    text = cleanText
+                    text = cleanText,
+                    commentId = commentId
                 )
             }
         }
@@ -2367,30 +2695,27 @@ class LyvelSocialRepository(
     }
 
     fun toggleLikeReel(reelId: String) {
-        var delta = 0L
+        val currentMe = _state.value.currentUser
         val linkedPostId = reelId.removePrefix("reel_").takeIf { reelId.startsWith("reel_") }
+        val targetReel = _state.value.reels.firstOrNull { it.id == reelId }
+        var newLikedState: Boolean? = null
         _state.update { current ->
             val updatedReels = current.reels.map { reel ->
                 if (reel.id == reelId) {
                     val newLiked = !reel.isLiked
-                    if (newLiked) {
-                        likedReelIds.add(reelId)
-                        delta = 1L
-                    } else {
-                        likedReelIds.remove(reelId)
-                        delta = -1L
-                    }
+                    newLikedState = newLiked
+                    if (newLiked) likedReelIds.add(reelId) else likedReelIds.remove(reelId)
                     val newCount = if (newLiked) reel.likesCount + 1 else maxOf(0, reel.likesCount - 1)
                     reel.copy(isLiked = newLiked, likesCount = newCount)
                 } else reel
             }
-            val updatedPosts = if (linkedPostId != null && delta != 0L) {
-                if (delta > 0) likedPostIds.add(linkedPostId) else likedPostIds.remove(linkedPostId)
+            val finalLiked = newLikedState
+            val updatedPosts = if (linkedPostId != null && finalLiked != null) {
+                if (finalLiked) likedPostIds.add(linkedPostId) else likedPostIds.remove(linkedPostId)
                 current.posts.map { post ->
                     if (post.id == linkedPostId) {
-                        val newLiked = delta > 0
-                        val newCount = if (newLiked) post.likesCount + 1 else maxOf(0, post.likesCount - 1)
-                        post.copy(isLiked = newLiked, likesCount = newCount)
+                        val newCount = if (finalLiked) post.likesCount + 1 else maxOf(0, post.likesCount - 1)
+                        post.copy(isLiked = finalLiked, likesCount = newCount)
                     } else post
                 }
             } else current.posts
@@ -2405,9 +2730,21 @@ class LyvelSocialRepository(
                 }
             )
         }
-        if (delta != 0L && linkedPostId != null && isCloudAuthenticated()) {
+        val finalLiked = newLikedState
+        if (finalLiked != null && linkedPostId != null && targetReel != null && isCloudAuthenticated()) {
+            inFlightPostLikeIds.add(linkedPostId)
             repoScope.launch {
-                firestoreDataSource?.incrementPostCounter(linkedPostId, "likesCount", delta)
+                try {
+                    firestoreDataSource?.setPostLikeState(
+                        postId = linkedPostId,
+                        postAuthorId = targetReel.creatorId,
+                        likerName = currentMe.username,
+                        likerAvatar = currentMe.avatarUrl,
+                        liked = finalLiked
+                    )
+                } finally {
+                    inFlightPostLikeIds.remove(linkedPostId)
+                }
             }
         }
     }
@@ -2515,8 +2852,9 @@ class LyvelSocialRepository(
         val cleanText = text.trim()
         val linkedPostId = reelId.removePrefix("reel_").takeIf { reelId.startsWith("reel_") }
         val targetPost = linkedPostId?.let { pid -> _state.value.posts.firstOrNull { it.id == pid } }
+        val commentId = "c_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val newComment = Comment(
-            id = "c_${UUID.randomUUID()}",
+            id = commentId,
             postId = linkedPostId ?: reelId,
             authorId = currentMe.id,
             authorName = currentMe.username,
@@ -2557,7 +2895,8 @@ class LyvelSocialRepository(
                     postAuthorId = targetPost.authorId,
                     authorName = currentMe.username,
                     authorAvatar = currentMe.avatarUrl,
-                    text = cleanText
+                    text = cleanText,
+                    commentId = commentId
                 )
             }
         }
@@ -3111,6 +3450,7 @@ class LyvelSocialRepository(
             setActiveChatThread(existing)
             return existing
         }
+        val creator = _state.value.creators.firstOrNull { it.id == user.id }
         val newThread = ChatThread(
             id = targetChatId,
             otherUser = user,
@@ -3118,7 +3458,8 @@ class LyvelSocialRepository(
             lastMessage = "Started a conversation",
             lastTimestamp = System.currentTimeMillis(),
             unreadCount = 0,
-            isOnline = true
+            isOnline = creator?.let { PresenceUtils.isEffectivelyOnline(it.isOnline, it.lastSeenMs) } ?: false,
+            otherLastSeenMs = creator?.lastSeenMs ?: 0L
         )
         _state.update { current ->
             current.copy(chatThreads = listOf(newThread) + current.chatThreads)
@@ -3131,9 +3472,10 @@ class LyvelSocialRepository(
         if (chatId.isBlank()) return
         val existing = _state.value.chatThreads.firstOrNull { it.id == chatId }
         val targetThread = existing ?: run {
-            val resolvedUser = senderId?.let { sid ->
-                _state.value.creators.firstOrNull { it.id == sid }?.toSummary()
-            } ?: UserSummary(
+            val creator = senderId?.let { sid ->
+                _state.value.creators.firstOrNull { it.id == sid }
+            }
+            val resolvedUser = creator?.toSummary() ?: UserSummary(
                 id = senderId ?: chatId,
                 username = senderName?.ifBlank { "user" } ?: "user",
                 fullName = senderName?.ifBlank { "LYVEL User" } ?: "LYVEL User",
@@ -3146,7 +3488,8 @@ class LyvelSocialRepository(
                 lastMessage = "",
                 lastTimestamp = System.currentTimeMillis(),
                 unreadCount = 0,
-                isOnline = true
+                isOnline = creator?.let { PresenceUtils.isEffectivelyOnline(it.isOnline, it.lastSeenMs) } ?: false,
+                otherLastSeenMs = creator?.lastSeenMs ?: 0L
             )
             _state.update { current ->
                 current.copy(chatThreads = listOf(created) + current.chatThreads.filterNot { it.id == chatId })

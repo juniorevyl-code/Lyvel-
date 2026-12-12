@@ -230,6 +230,7 @@ class AuthRepository(
                 "bio" to defaultBio,
                 "isVerified" to false,
                 "online" to true,
+                "lastSeenMs" to System.currentTimeMillis(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             runCatching {
@@ -302,6 +303,7 @@ class AuthRepository(
                     "bio" to defaultBio,
                     "isVerified" to true,
                     "online" to true,
+                    "lastSeenMs" to System.currentTimeMillis(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 runCatching {
@@ -327,6 +329,7 @@ class AuthRepository(
                     "bio" to existingBio.take(500),
                     "isVerified" to existingVerified,
                     "online" to true,
+                    "lastSeenMs" to System.currentTimeMillis(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 runCatching {

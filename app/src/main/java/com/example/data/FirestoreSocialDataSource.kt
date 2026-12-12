@@ -264,18 +264,21 @@ data class FirestorePostComment(
     val authorName: String = "",
     val authorAvatar: String = "",
     val text: String = "",
+    val likesCount: Long = 0L,
     val postVisibility: String = "public",
     val postAuthorId: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
-    fun toDomain() = Comment(
+    fun toDomain(likedCommentIds: Set<String> = emptySet()) = Comment(
         id = id,
         postId = postId,
         authorId = authorId,
         authorName = authorName,
         authorAvatar = authorAvatar,
         text = text,
+        likesCount = likesCount.toInt().coerceAtLeast(0),
+        isLiked = likedCommentIds.contains(id),
         createdAt = createdAt?.toDate()?.time ?: System.currentTimeMillis()
     )
 }
@@ -456,7 +459,8 @@ data class FirestoreSharedChat(
             lastMessage = lastMessage,
             lastTimestamp = lastTimestampMs,
             unreadCount = unreadForMe,
-            isOnline = true,
+            isOnline = false,
+            otherLastSeenMs = 0L,
             mutedBy = mutedBy,
             unreadCounts = intUnreadCounts,
             lastSenderId = lastSenderId
@@ -531,23 +535,29 @@ data class FirestorePublicProfile(
     @get:com.google.firebase.firestore.PropertyName("isVerified")
     @set:com.google.firebase.firestore.PropertyName("isVerified")
     var isVerified: Boolean = false,
-    val online: Boolean = true,
+    val online: Boolean = false,
+    val lastSeenMs: Long = 0L,
     val followersCount: Long = 0L,
     val followingCount: Long = 0L,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
-    fun toDomain() = User(
-        id = documentId,
-        username = username,
-        fullName = fullName.ifBlank { username },
-        avatarUrl = avatarUrl,
-        bio = bio,
-        website = "",
-        followersCount = followersCount.toInt().coerceAtLeast(0),
-        followingCount = followingCount.toInt().coerceAtLeast(0),
-        postsCount = 0,
-        isVerified = isVerified
-    )
+    fun toDomain(nowMs: Long = System.currentTimeMillis()): User {
+        val resolvedOnline = PresenceUtils.isEffectivelyOnline(online, lastSeenMs, nowMs)
+        return User(
+            id = documentId,
+            username = username,
+            fullName = fullName.ifBlank { username },
+            avatarUrl = avatarUrl,
+            bio = bio,
+            website = "",
+            followersCount = followersCount.toInt().coerceAtLeast(0),
+            followingCount = followingCount.toInt().coerceAtLeast(0),
+            postsCount = 0,
+            isVerified = isVerified,
+            isOnline = resolvedOnline,
+            lastSeenMs = lastSeenMs
+        )
+    }
 }
 
 data class UserFollowStats(
@@ -1149,9 +1159,9 @@ class FirestoreSocialDataSource(
         postAuthorId: String,
         authorName: String,
         authorAvatar: String,
-        text: String
+        text: String,
+        commentId: String = "c_${UUID.randomUUID().toString().replace("-", "").take(16)}"
     ): Result<Unit> {
-        val commentId = "c_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val docPath = "posts/$postId/comments/$commentId"
         return try {
             val uid = requireUserId()
@@ -1166,6 +1176,7 @@ class FirestoreSocialDataSource(
                 "authorName" to authorName.take(64).ifBlank { "lyvel_user" },
                 "authorAvatar" to authorAvatar.take(2048),
                 "text" to cleanText,
+                "likesCount" to 0L,
                 "postVisibility" to "public",
                 "postAuthorId" to postAuthorId,
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -1186,6 +1197,241 @@ class FirestoreSocialDataSource(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    fun observeMyLikedPostIds(): Flow<Set<String>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/likedPosts"
+        emitAll(
+            db.collection("users").document(uid).collection("likedPosts")
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snap -> snap.documents.map { it.id }.toSet() }
+                .catch { error ->
+                    val unwrapped = unwrapSnapshotError(error, OperationType.LIST, path, uid)
+                    if (unwrapped is CancellationException) throw unwrapped
+                    throw unwrapped
+                }
+        )
+    }
+
+    suspend fun fetchMyLikedPostIdsFromServer(): Result<Set<String>> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "users/$uid/likedPosts"
+        return try {
+            db.enableNetwork().await()
+            val snap = db.collection("users").document(uid).collection("likedPosts")
+                .get(Source.SERVER)
+                .await()
+            Result.success(snap.documents.map { it.id }.toSet())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setPostLikeState(
+        postId: String,
+        postAuthorId: String,
+        likerName: String,
+        likerAvatar: String,
+        liked: Boolean
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "posts/$postId/likes/$uid"
+        return try {
+            require(postId.isNotBlank()) { "Invalid post ID" }
+            db.enableNetwork().await()
+            val postRef = db.collection("posts").document(postId)
+            val likeRef = postRef.collection("likes").document(uid)
+            val userLikedRef = db.collection("users").document(uid).collection("likedPosts").document(postId)
+            db.runTransaction { tx ->
+                val postSnap = tx.get(postRef)
+                if (!postSnap.exists()) return@runTransaction
+                val resolvedAuthorId = postSnap.getString("authorId").orEmpty().ifBlank { postAuthorId }
+                val currentLikes = (postSnap.getLong("likesCount") ?: 0L).coerceAtLeast(0L)
+                val likeSnap = tx.get(likeRef)
+                val userLikedSnap = tx.get(userLikedRef)
+                if (liked) {
+                    if (!likeSnap.exists()) {
+                        val likePayload = mapOf(
+                            "userId" to uid,
+                            "postId" to postId,
+                            "postAuthorId" to resolvedAuthorId,
+                            "likerName" to likerName.take(64).ifBlank { "lyvel_user" },
+                            "likerAvatar" to likerAvatar.take(2048),
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                        tx.set(likeRef, likePayload)
+                        tx.update(
+                            postRef,
+                            mapOf(
+                                "likesCount" to (currentLikes + 1L),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    if (!userLikedSnap.exists()) {
+                        tx.set(
+                            userLikedRef,
+                            mapOf(
+                                "userId" to uid,
+                                "postId" to postId,
+                                "createdAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                } else {
+                    if (likeSnap.exists()) {
+                        tx.delete(likeRef)
+                        tx.update(
+                            postRef,
+                            mapOf(
+                                "likesCount" to (currentLikes - 1L).coerceAtLeast(0L),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    if (userLikedSnap.exists()) {
+                        tx.delete(userLikedRef)
+                    }
+                }
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, if (liked) OperationType.CREATE else OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeMyLikedCommentIds(): Flow<Set<String>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/likedComments"
+        emitAll(
+            db.collection("users").document(uid).collection("likedComments")
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snap -> snap.documents.map { it.id }.toSet() }
+                .catch { error ->
+                    val unwrapped = unwrapSnapshotError(error, OperationType.LIST, path, uid)
+                    if (unwrapped is CancellationException) throw unwrapped
+                    throw unwrapped
+                }
+        )
+    }
+
+    suspend fun fetchMyLikedCommentIdsFromServer(): Result<Set<String>> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "users/$uid/likedComments"
+        return try {
+            db.enableNetwork().await()
+            val snap = db.collection("users").document(uid).collection("likedComments")
+                .get(Source.SERVER)
+                .await()
+            Result.success(snap.documents.map { it.id }.toSet())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setCommentLikeState(
+        postId: String,
+        commentId: String,
+        commentAuthorId: String,
+        likerName: String,
+        likerAvatar: String,
+        liked: Boolean
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "posts/$postId/comments/$commentId/likes/$uid"
+        return try {
+            require(postId.isNotBlank() && commentId.isNotBlank()) { "Invalid post/comment ID" }
+            db.enableNetwork().await()
+            val commentRef = db.collection("posts").document(postId).collection("comments").document(commentId)
+            val likeRef = commentRef.collection("likes").document(uid)
+            val userLikedRef = db.collection("users").document(uid).collection("likedComments").document(commentId)
+            db.runTransaction { tx ->
+                val commentSnap = tx.get(commentRef)
+                if (!commentSnap.exists()) return@runTransaction
+                val resolvedCommentAuthor = commentSnap.getString("authorId").orEmpty().ifBlank { commentAuthorId }
+                val currentLikes = (commentSnap.getLong("likesCount") ?: 0L).coerceAtLeast(0L)
+                val likeSnap = tx.get(likeRef)
+                val userLikedSnap = tx.get(userLikedRef)
+                if (liked) {
+                    if (!likeSnap.exists()) {
+                        val likePayload = mapOf(
+                            "userId" to uid,
+                            "postId" to postId,
+                            "commentId" to commentId,
+                            "commentAuthorId" to resolvedCommentAuthor,
+                            "likerName" to likerName.take(64).ifBlank { "lyvel_user" },
+                            "likerAvatar" to likerAvatar.take(2048),
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                        tx.set(likeRef, likePayload)
+                        tx.update(
+                            commentRef,
+                            mapOf(
+                                "likesCount" to (currentLikes + 1L),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    if (!userLikedSnap.exists()) {
+                        tx.set(
+                            userLikedRef,
+                            mapOf(
+                                "userId" to uid,
+                                "postId" to postId,
+                                "commentId" to commentId,
+                                "createdAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                } else {
+                    if (likeSnap.exists()) {
+                        tx.delete(likeRef)
+                        tx.update(
+                            commentRef,
+                            mapOf(
+                                "likesCount" to (currentLikes - 1L).coerceAtLeast(0L),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    if (userLikedSnap.exists()) {
+                        tx.delete(userLikedRef)
+                    }
+                }
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, if (liked) OperationType.CREATE else OperationType.DELETE, path)
             Result.failure(e)
         }
     }
@@ -1776,9 +2022,10 @@ class FirestoreSocialDataSource(
     suspend fun reactToSharedMessage(chatId: String, messageId: String, emoji: String?): Result<Unit> {
         val path = "chats/$chatId/messages/$messageId"
         return try {
-            requireUserId()
+            val uid = requireUserId()
             val update = mapOf(
                 "reactionEmoji" to (emoji ?: FieldValue.delete()),
+                "reactedBy" to if (emoji != null) uid else FieldValue.delete(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             db.collection("chats").document(chatId).collection("messages").document(messageId)
@@ -2014,7 +2261,7 @@ class FirestoreSocialDataSource(
         }
     }
 
-    suspend fun upsertPublicProfile(user: User): Result<Unit> {
+    suspend fun upsertPublicProfile(user: User, isOnline: Boolean = true): Result<Unit> {
         val uid = try {
             requireUserId()
         } catch (e: Exception) {
@@ -2029,7 +2276,8 @@ class FirestoreSocialDataSource(
                 "avatarUrl" to user.avatarUrl.take(2048),
                 "bio" to user.bio.take(500),
                 "isVerified" to user.isVerified,
-                "online" to true,
+                "online" to isOnline,
+                "lastSeenMs" to System.currentTimeMillis(),
                 "followersCount" to user.followersCount.toLong().coerceAtLeast(0L),
                 "followingCount" to user.followingCount.toLong().coerceAtLeast(0L),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -2040,6 +2288,33 @@ class FirestoreSocialDataSource(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updatePublicPresence(
+        online: Boolean,
+        lastSeenMs: Long = System.currentTimeMillis()
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "public_profiles/$uid"
+        return try {
+            db.collection("public_profiles").document(uid).update(
+                mapOf(
+                    "online" to online,
+                    "lastSeenMs" to lastSeenMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }

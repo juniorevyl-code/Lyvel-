@@ -78,7 +78,8 @@ service cloud.firestore {
              (!('authorAvatar' in data) || (data.authorAvatar is string && data.authorAvatar.size() <= 2048)) &&
              data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
              data.postVisibility is string && data.postVisibility in ['public', 'private'] &&
-             data.postAuthorId is string && data.postAuthorId.size() >= 1 && data.postAuthorId.size() <= 128;
+             data.postAuthorId is string && data.postAuthorId.size() >= 1 && data.postAuthorId.size() <= 128 &&
+             (!('likesCount' in data) || (data.likesCount is int && data.likesCount >= 0));
     }
 
     function isValidLiveSession(data) {
@@ -161,7 +162,8 @@ service cloud.firestore {
              (!('deliveredTo' in data) || (data.deliveredTo is list && data.deliveredTo.size() <= 50)) &&
              (!('deletedFor' in data) || (data.deletedFor is list && data.deletedFor.size() <= 50)) &&
              (!('deletedForEveryone' in data) || data.deletedForEveryone is bool) &&
-             (!('reactionEmoji' in data) || data.reactionEmoji == null || (data.reactionEmoji is string && data.reactionEmoji.size() <= 16));
+             (!('reactionEmoji' in data) || data.reactionEmoji == null || (data.reactionEmoji is string && data.reactionEmoji.size() <= 16)) &&
+             (!('reactedBy' in data) || data.reactedBy == null || (data.reactedBy is string && data.reactedBy.size() <= 128));
     }
 
     function isValidStory(data) {
@@ -191,6 +193,7 @@ service cloud.firestore {
              (!('bio' in data) || (data.bio is string && data.bio.size() <= 500)) &&
              (!('isVerified' in data) || data.isVerified is bool) &&
              (!('online' in data) || data.online is bool) &&
+             (!('lastSeenMs' in data) || (data.lastSeenMs is int && data.lastSeenMs >= 0)) &&
              (!('followersCount' in data) || (data.followersCount is int && data.followersCount >= 0)) &&
              (!('followingCount' in data) || (data.followingCount is int && data.followingCount >= 0));
     }
@@ -220,14 +223,23 @@ service cloud.firestore {
 
     match /public_profiles/{userId} {
       allow get, list: if isSignedIn();
-      allow create, update: if isSignedIn() &&
-                               request.auth.uid == userId &&
-                               isValidId(userId) &&
-                               incoming().id == request.auth.uid &&
-                               isValidPublicProfile(incoming()) &&
-                               incoming().keys().hasAll(['id', 'username', 'fullName', 'updatedAt']) &&
-                               incoming().keys().hasOnly(['id', 'username', 'fullName', 'avatarUrl', 'bio', 'isVerified', 'online', 'followersCount', 'followingCount', 'updatedAt']) &&
-                               incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow create: if isSignedIn() &&
+                       request.auth.uid == userId &&
+                       isValidId(userId) &&
+                       incoming().id == request.auth.uid &&
+                       isValidPublicProfile(incoming()) &&
+                       incoming().keys().hasAll(['id', 'username', 'fullName', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['id', 'username', 'fullName', 'avatarUrl', 'bio', 'isVerified', 'online', 'lastSeenMs', 'followersCount', 'followingCount', 'updatedAt']) &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow update: if isSignedIn() &&
+                       request.auth.uid == userId &&
+                       isValidId(userId) &&
+                       incoming().id == existing().id &&
+                       incoming().id == request.auth.uid &&
+                       isValidPublicProfile(incoming()) &&
+                       incoming().keys().hasAll(['id', 'username', 'fullName', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['id', 'username', 'fullName', 'avatarUrl', 'bio', 'isVerified', 'online', 'lastSeenMs', 'followersCount', 'followingCount', 'updatedAt']) &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
       allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(userId);
     }
 
@@ -309,6 +321,35 @@ service cloud.firestore {
                          incoming().createdAt is timestamp && incoming().createdAt <= request.time;
         allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(userId) && isValidId(targetUid);
       }
+
+      match /likedPosts/{postId} {
+        allow get, list: if isSignedIn() && request.auth.uid == userId && isValidId(userId);
+        allow create: if isSignedIn() &&
+                         request.auth.uid == userId &&
+                         isValidId(userId) &&
+                         isValidId(postId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().postId == postId &&
+                         incoming().keys().hasAll(['userId', 'postId', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'postId', 'createdAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+        allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(userId) && isValidId(postId);
+      }
+
+      match /likedComments/{commentId} {
+        allow get, list: if isSignedIn() && request.auth.uid == userId && isValidId(userId);
+        allow create: if isSignedIn() &&
+                         request.auth.uid == userId &&
+                         isValidId(userId) &&
+                         isValidId(commentId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().commentId == commentId &&
+                         incoming().postId is string && isValidId(incoming().postId) &&
+                         incoming().keys().hasAll(['userId', 'postId', 'commentId', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'postId', 'commentId', 'createdAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+        allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(userId) && isValidId(commentId);
+      }
     }
 
     match /chats/{chatId} {
@@ -385,7 +426,7 @@ service cloud.firestore {
                            'chatId', 'participantIds', 'senderId', 'senderName',
                            'text', 'mediaUrl', 'mediaType', 'cloudinaryPublicId',
                            'clientId', 'read', 'readBy', 'deliveredTo',
-                           'deletedFor', 'deletedForEveryone', 'reactionEmoji',
+                           'deletedFor', 'deletedForEveryone', 'reactionEmoji', 'reactedBy',
                            'createdAt', 'updatedAt'
                          ]) &&
                          incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
@@ -414,7 +455,7 @@ service cloud.firestore {
                             ])) ||
                            // Action 2: Participant marks read/delivered, reacts, or deletes for self
                            incoming().diff(existing()).affectedKeys().hasOnly([
-                             'read', 'readBy', 'deliveredTo', 'reactionEmoji', 'deletedFor', 'updatedAt'
+                             'read', 'readBy', 'deliveredTo', 'reactionEmoji', 'reactedBy', 'deletedFor', 'updatedAt'
                            ])
                          );
 
@@ -505,6 +546,31 @@ service cloud.firestore {
 
       allow delete: if isSignedIn() && isValidId(postId) && existing().authorId == request.auth.uid;
 
+      match /likes/{userId} {
+        allow get, list: if isSignedIn() && isValidId(postId) &&
+                         exists(/databases/$(database)/documents/posts/$(postId)) &&
+                         (get(/databases/$(database)/documents/posts/$(postId)).data.visibility == 'public' ||
+                          get(/databases/$(database)/documents/posts/$(postId)).data.authorId == request.auth.uid);
+
+        allow create: if isSignedIn() &&
+                         request.auth.uid == userId &&
+                         isValidId(postId) &&
+                         isValidId(userId) &&
+                         exists(/databases/$(database)/documents/posts/$(postId)) &&
+                         (get(/databases/$(database)/documents/posts/$(postId)).data.visibility == 'public' ||
+                          get(/databases/$(database)/documents/posts/$(postId)).data.authorId == request.auth.uid) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().postId == postId &&
+                         incoming().postAuthorId == get(/databases/$(database)/documents/posts/$(postId)).data.authorId &&
+                         incoming().likerName is string && incoming().likerName.size() >= 1 && incoming().likerName.size() <= 64 &&
+                         (!('likerAvatar' in incoming()) || (incoming().likerAvatar is string && incoming().likerAvatar.size() <= 2048)) &&
+                         incoming().keys().hasAll(['userId', 'postId', 'postAuthorId', 'likerName', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'postId', 'postAuthorId', 'likerName', 'likerAvatar', 'createdAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+
+        allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(postId) && isValidId(userId);
+      }
+
       match /comments/{commentId} {
         allow get: if isSignedIn() && isValidId(postId) && isValidId(commentId) &&
                       (existing().postVisibility == 'public' || existing().postAuthorId == request.auth.uid || existing().authorId == request.auth.uid);
@@ -528,7 +594,7 @@ service cloud.firestore {
                          ]) &&
                          incoming().keys().hasOnly([
                            'postId', 'authorId', 'authorName', 'authorAvatar', 'text',
-                           'postVisibility', 'postAuthorId', 'createdAt', 'updatedAt'
+                           'likesCount', 'postVisibility', 'postAuthorId', 'createdAt', 'updatedAt'
                          ]) &&
                          incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
@@ -538,15 +604,46 @@ service cloud.firestore {
                          isValidId(postId) &&
                          isValidId(commentId) &&
                          isValidPostComment(incoming()) &&
-                         existing().authorId == request.auth.uid &&
                          incoming().authorId == existing().authorId &&
                          incoming().postId == existing().postId &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['text', 'updatedAt']);
+                         (
+                           (existing().authorId == request.auth.uid &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['text', 'updatedAt'])) ||
+                           ((existing().postVisibility == 'public' || existing().postAuthorId == request.auth.uid) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt']))
+                         );
 
         allow delete: if isSignedIn() && isValidId(postId) && isValidId(commentId) &&
                          (existing().authorId == request.auth.uid || existing().postAuthorId == request.auth.uid);
+
+        match /likes/{userId} {
+          allow get, list: if isSignedIn() && isValidId(postId) && isValidId(commentId) &&
+                           exists(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)) &&
+                           (get(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)).data.postVisibility == 'public' ||
+                            get(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)).data.postAuthorId == request.auth.uid);
+
+          allow create: if isSignedIn() &&
+                           request.auth.uid == userId &&
+                           isValidId(postId) &&
+                           isValidId(commentId) &&
+                           isValidId(userId) &&
+                           exists(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)) &&
+                           (get(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)).data.postVisibility == 'public' ||
+                            get(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)).data.postAuthorId == request.auth.uid) &&
+                           incoming().userId == request.auth.uid &&
+                           incoming().postId == postId &&
+                           incoming().commentId == commentId &&
+                           incoming().commentAuthorId == get(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)).data.authorId &&
+                           incoming().likerName is string && incoming().likerName.size() >= 1 && incoming().likerName.size() <= 64 &&
+                           (!('likerAvatar' in incoming()) || (incoming().likerAvatar is string && incoming().likerAvatar.size() <= 2048)) &&
+                           incoming().keys().hasAll(['userId', 'postId', 'commentId', 'commentAuthorId', 'likerName', 'createdAt']) &&
+                           incoming().keys().hasOnly(['userId', 'postId', 'commentId', 'commentAuthorId', 'likerName', 'likerAvatar', 'createdAt']) &&
+                           incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+
+          allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(postId) && isValidId(commentId) && isValidId(userId);
+        }
       }
     }
 

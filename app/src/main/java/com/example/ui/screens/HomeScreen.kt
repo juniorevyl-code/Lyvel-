@@ -469,7 +469,8 @@ fun HomeScreen(
                     viewModel.addCommentReply(activePost.id, commentId, text)
                 },
                 followingIds = followingIds,
-                onFollowClick = { authorId -> viewModel.toggleFollowCreator(authorId) }
+                onFollowClick = { authorId -> viewModel.toggleFollowCreator(authorId) },
+                onLikeCommentClick = { commentId -> viewModel.toggleLikeComment(activePost.id, commentId) }
             )
         }
 
