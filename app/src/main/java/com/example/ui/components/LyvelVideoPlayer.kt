@@ -6,6 +6,7 @@ import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -22,7 +23,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -48,10 +51,12 @@ fun LyvelVideoPlayer(
     showNativeController: Boolean = true,
     showCompactFeedControls: Boolean = false,
     onFullscreenClick: (() -> Unit)? = null,
-    onFirstPlaybackStarted: (() -> Unit)? = null
+    onFirstPlaybackStarted: (() -> Unit)? = null,
+    onDoubleTap: ((Offset) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val currentOnDoubleTap by rememberUpdatedState(onDoubleTap)
 
     val optimizedUrl = remember(videoUrl) {
         com.example.media.MediaUploadHelper.optimizeCloudinaryVideoUrl(videoUrl, maxResolution = 720)
@@ -149,16 +154,34 @@ fun LyvelVideoPlayer(
         )
 
         if (!showNativeController) {
+            val tapModifier = if (currentOnDoubleTap != null) {
+                Modifier.pointerInput(exoPlayer) {
+                    detectTapGestures(
+                        onTap = {
+                            if (exoPlayer.isPlaying) {
+                                exoPlayer.pause()
+                            } else {
+                                exoPlayer.play()
+                            }
+                        },
+                        onDoubleTap = { offset ->
+                            currentOnDoubleTap?.invoke(offset)
+                        }
+                    )
+                }
+            } else {
+                Modifier.clickable {
+                    if (exoPlayer.isPlaying) {
+                        exoPlayer.pause()
+                    } else {
+                        exoPlayer.play()
+                    }
+                }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clickable {
-                        if (exoPlayer.isPlaying) {
-                            exoPlayer.pause()
-                        } else {
-                            exoPlayer.play()
-                        }
-                    },
+                    .then(tapModifier),
                 contentAlignment = Alignment.Center
             ) {
                 if (!isPlaying && !isBuffering && !showCompactFeedControls) {

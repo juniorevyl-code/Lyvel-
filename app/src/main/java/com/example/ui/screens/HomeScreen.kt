@@ -86,17 +86,13 @@ fun HomeScreen(
             .background(MaterialTheme.colorScheme.background)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Header Top Bar with live Online pill & Ghost Mode badge
+            // Header Top Bar with live Online pill & notifications bell
             LyvelTopAppBar(
-                onLiveClick = onNavigateToLive,
-                onCreateClick = onCreatePostClick,
                 onNotificationsClick = onNotificationsClick,
-                onAppearanceClick = onAppearanceClick,
                 unreadNotificationsCount = unreadNotifs,
                 connectionStatus = state.connectionStatus,
                 onStatusClick = { viewModel.refreshFromServer() },
-                ghostModeEnabled = state.ghostModeEnabled,
-                activeLiveViewers = state.activeLiveStream?.takeIf { it.isBroadcasting }?.viewersCount
+                ghostModeEnabled = state.ghostModeEnabled
             )
 
             // Offline / Reconnect Banner
@@ -219,7 +215,7 @@ fun HomeScreen(
                         shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
                         modifier = Modifier.testTag("home_mode_feed_tab")
                     ) {
-                        Text("Feed", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Home", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
                     SegmentedButton(
                         selected = state.homeFeedMode == HomeFeedMode.LEARN,

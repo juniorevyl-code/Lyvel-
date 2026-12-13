@@ -1249,7 +1249,7 @@ class FirestoreSocialDataSource(
         likerName: String,
         likerAvatar: String,
         liked: Boolean
-    ): Result<Unit> {
+    ): Result<Long?> {
         val uid = try {
             requireUserId()
         } catch (e: Exception) {
@@ -1262,13 +1262,14 @@ class FirestoreSocialDataSource(
             val postRef = db.collection("posts").document(postId)
             val likeRef = postRef.collection("likes").document(uid)
             val userLikedRef = db.collection("users").document(uid).collection("likedPosts").document(postId)
-            db.runTransaction { tx ->
+            val authoritativeCount = db.runTransaction { tx ->
                 val postSnap = tx.get(postRef)
-                if (!postSnap.exists()) return@runTransaction
+                if (!postSnap.exists()) return@runTransaction null
                 val resolvedAuthorId = postSnap.getString("authorId").orEmpty().ifBlank { postAuthorId }
                 val currentLikes = (postSnap.getLong("likesCount") ?: 0L).coerceAtLeast(0L)
                 val likeSnap = tx.get(likeRef)
                 val userLikedSnap = tx.get(userLikedRef)
+                var resultingLikes = currentLikes
                 if (liked) {
                     if (!likeSnap.exists()) {
                         val likePayload = mapOf(
@@ -1279,11 +1280,12 @@ class FirestoreSocialDataSource(
                             "likerAvatar" to likerAvatar.take(2048),
                             "createdAt" to FieldValue.serverTimestamp()
                         )
+                        resultingLikes = currentLikes + 1L
                         tx.set(likeRef, likePayload)
                         tx.update(
                             postRef,
                             mapOf(
-                                "likesCount" to (currentLikes + 1L),
+                                "likesCount" to resultingLikes,
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
                         )
@@ -1300,11 +1302,12 @@ class FirestoreSocialDataSource(
                     }
                 } else {
                     if (likeSnap.exists()) {
+                        resultingLikes = (currentLikes - 1L).coerceAtLeast(0L)
                         tx.delete(likeRef)
                         tx.update(
                             postRef,
                             mapOf(
-                                "likesCount" to (currentLikes - 1L).coerceAtLeast(0L),
+                                "likesCount" to resultingLikes,
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
                         )
@@ -1313,8 +1316,9 @@ class FirestoreSocialDataSource(
                         tx.delete(userLikedRef)
                     }
                 }
+                resultingLikes
             }.await()
-            Result.success(Unit)
+            Result.success(authoritativeCount)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

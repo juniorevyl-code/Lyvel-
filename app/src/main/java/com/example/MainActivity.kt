@@ -13,8 +13,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -24,6 +27,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -401,53 +405,133 @@ fun LyvelAppRoot(
                 showAdminDashboard || showSettings || state.activeChatThread != null
 
             if (!hideBottomBar) {
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surface,
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
                     tonalElevation = 8.dp,
-                    windowInsets = WindowInsets.navigationBars,
+                    shadowElevation = 8.dp,
                     modifier = Modifier
-                        .padding(horizontal = 6.dp)
+                        .fillMaxWidth()
                         .testTag("main_bottom_nav_bar")
                 ) {
-                    MainTab.entries.forEach { tab ->
-                        val selected = currentTab == tab
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = {
-                                if (tab == MainTab.PROFILE) {
-                                    viewModel.setViewingUserProfile(null)
-                                }
-                                if (tab == MainTab.SHORT_VIDEOS) {
-                                    openReelsOffline = false
-                                }
-                                currentTab = tab
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .height(64.dp)
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val navItems: List<@Composable RowScope.() -> Unit> = listOf(
+                            {
+                                BottomNavIconItem(
+                                    selected = currentTab == MainTab.HOME,
+                                    selectedIcon = Icons.Filled.Home,
+                                    unselectedIcon = Icons.Outlined.Home,
+                                    contentDescription = "Home",
+                                    onClick = { currentTab = MainTab.HOME },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("nav_item_home")
+                                )
                             },
-                            icon = {
-                                Box {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = tab.title,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                    if (tab == MainTab.MESSAGES && unreadMessagesCount > 0) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .offset(x = 6.dp, y = (-4).dp)
-                                                .size(8.dp)
-                                                .clip(CircleShape)
-                                                .background(LyvelSunsetCoral)
+                            {
+                                BottomNavIconItem(
+                                    selected = currentTab == MainTab.EXPLORE,
+                                    selectedIcon = Icons.Filled.Search,
+                                    unselectedIcon = Icons.Outlined.Search,
+                                    contentDescription = "Search",
+                                    onClick = { currentTab = MainTab.EXPLORE },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("nav_item_explore")
+                                )
+                            },
+                            {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        .testTag("nav_item_create")
+                                ) {
+                                    IconButton(
+                                        onClick = {
+                                            initialCreateTab = 0
+                                            showCreateModal = true
+                                        },
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(CircleShape)
+                                            .background(LyvelSunsetCoral)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Add,
+                                            contentDescription = "Create Post",
+                                            tint = androidx.compose.ui.graphics.Color.White,
+                                            modifier = Modifier.size(26.dp)
                                         )
                                     }
                                 }
                             },
-                            colors = NavigationBarItemDefaults.colors(
-                                indicatorColor = LyvelSunsetCoral.copy(alpha = 0.2f),
-                                selectedIconColor = LyvelSunsetCoral,
-                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant
-                            ),
-                            modifier = Modifier.testTag("nav_item_${tab.name.lowercase()}")
+                            {
+                                BottomNavIconItem(
+                                    selected = currentTab == MainTab.SHORT_VIDEOS,
+                                    selectedIcon = Icons.Filled.PlayCircle,
+                                    unselectedIcon = Icons.Outlined.PlayCircle,
+                                    contentDescription = "Short Videos",
+                                    onClick = {
+                                        openReelsOffline = false
+                                        currentTab = MainTab.SHORT_VIDEOS
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("nav_item_short_videos")
+                                )
+                            },
+                            {
+                                BottomNavIconItem(
+                                    selected = showLiveScreen,
+                                    selectedIcon = Icons.Filled.Videocam,
+                                    unselectedIcon = Icons.Outlined.Videocam,
+                                    contentDescription = "Live",
+                                    showLiveDot = true,
+                                    onClick = { showLiveScreen = true },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("nav_item_live")
+                                )
+                            },
+                            {
+                                BottomNavIconItem(
+                                    selected = currentTab == MainTab.MESSAGES,
+                                    selectedIcon = Icons.Filled.Chat,
+                                    unselectedIcon = Icons.Outlined.Chat,
+                                    contentDescription = "Chat",
+                                    showUnreadDot = unreadMessagesCount > 0,
+                                    onClick = { currentTab = MainTab.MESSAGES },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("nav_item_messages")
+                                )
+                            },
+                            {
+                                BottomNavIconItem(
+                                    selected = currentTab == MainTab.PROFILE,
+                                    selectedIcon = Icons.Filled.Person,
+                                    unselectedIcon = Icons.Outlined.Person,
+                                    contentDescription = "Profile",
+                                    onClick = {
+                                        viewModel.setViewingUserProfile(null)
+                                        currentTab = MainTab.PROFILE
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("nav_item_profile")
+                                )
+                            }
                         )
+                        navItems.forEach { item -> item() }
                     }
                 }
             }
@@ -806,6 +890,64 @@ fun LyvelAppRoot(
                 AppearanceCustomizationSheet(
                     onDismiss = { showAppearanceSheet = false }
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BottomNavIconItem(
+    selected: Boolean,
+    selectedIcon: ImageVector,
+    unselectedIcon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    showLiveDot: Boolean = false,
+    showUnreadDot: Boolean = false
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .fillMaxHeight()
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(width = 42.dp, height = 34.dp)
+                .clip(CircleShape)
+                .background(if (selected) LyvelSunsetCoral.copy(alpha = 0.16f) else Color.Transparent)
+        ) {
+            Box {
+                Icon(
+                    imageVector = if (selected) selectedIcon else unselectedIcon,
+                    contentDescription = contentDescription,
+                    tint = if (selected) LyvelSunsetCoral else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(24.dp)
+                )
+                if (showLiveDot) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 3.dp, y = (-2).dp)
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFEF4444))
+                            .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                    )
+                } else if (showUnreadDot) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 4.dp, y = (-3).dp)
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(LyvelSunsetCoral)
+                    )
+                }
             }
         }
     }

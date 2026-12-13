@@ -151,6 +151,7 @@ class LyvelViewModel(
     fun toggleSavePostOffline(context: Context, post: Post) = repository.toggleSavePostOffline(context, post)
     fun toggleSaveReelOffline(context: Context, reel: Reel) = repository.toggleSaveReelOffline(context, reel)
     fun toggleLikeReel(reelId: String) = repository.toggleLikeReel(reelId)
+    fun likeReelOnly(reelId: String) = repository.likeReelOnly(reelId)
     fun toggleRepostReel(reelId: String) = repository.toggleRepostReel(reelId)
     fun shareReel(reelId: String) = repository.shareReel(reelId)
     fun recordReelView(reelId: String) = repository.recordReelView(reelId)

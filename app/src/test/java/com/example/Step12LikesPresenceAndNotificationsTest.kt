@@ -127,4 +127,33 @@ class Step12LikesPresenceAndNotificationsTest {
             repo.state.value.posts.first { it.id == post.id }.comments.first { it.id == commentId }.likesCount
         )
     }
+
+    @Test
+    fun shortVideoDoubleTapLike_likesOnceAndDoesNotUnlikeWhenAlreadyLiked() {
+        val repo = LyvelSocialRepository()
+        val reel = repo.createReel(
+            thumbnailUrl = "https://res.cloudinary.com/demo/image/upload/thumb.jpg",
+            description = "Double tap short video",
+            hashtags = listOf("#shorts"),
+            musicTitle = "Original Audio",
+            videoUrl = "https://res.cloudinary.com/demo/video/upload/short.mp4"
+        )
+        assertFalse(repo.state.value.reels.first { it.id == reel.id }.isLiked)
+        assertEquals(0, repo.state.value.reels.first { it.id == reel.id }.likesCount)
+
+        // 1st double-tap: likes and increments count by 1
+        repo.likeReelOnly(reel.id)
+        assertTrue(repo.state.value.reels.first { it.id == reel.id }.isLiked)
+        assertEquals(1, repo.state.value.reels.first { it.id == reel.id }.likesCount)
+
+        // 2nd double-tap: stays liked and count does NOT unlike or double-increment
+        repo.likeReelOnly(reel.id)
+        assertTrue(repo.state.value.reels.first { it.id == reel.id }.isLiked)
+        assertEquals(1, repo.state.value.reels.first { it.id == reel.id }.likesCount)
+
+        // Side heart button still toggles off when tapped directly
+        repo.toggleLikeReel(reel.id)
+        assertFalse(repo.state.value.reels.first { it.id == reel.id }.isLiked)
+        assertEquals(0, repo.state.value.reels.first { it.id == reel.id }.likesCount)
+    }
 }

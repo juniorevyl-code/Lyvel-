@@ -34,6 +34,7 @@ import com.example.media.PhotoCropAspect
 import com.example.media.PendingUploadKind
 import com.example.media.PendingUploadStatus
 import com.example.media.UploadProgressState
+import com.example.ui.components.CameraCaptureModal
 import com.example.ui.components.LyvelVideoPlayer
 import com.example.ui.theme.LocalLyvelAppearance
 import com.example.ui.theme.LocalLyvelAppearanceController
@@ -79,6 +80,7 @@ fun CreateContentModal(
     var videoDurationMs by remember { mutableLongStateOf(0L) }
     var trimStartMs by remember { mutableLongStateOf(0L) }
     var trimEndMs by remember { mutableLongStateOf(0L) }
+    var showCameraModal by remember { mutableStateOf(false) }
 
     LaunchedEffect(selectedMediaUrl, isSelectedVideo, hasPickedMedia) {
         if (hasPickedMedia && isSelectedVideo) {
@@ -234,6 +236,33 @@ fun CreateContentModal(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Pick Video", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
+                }
+
+                FilledTonalButton(
+                    onClick = { showCameraModal = true },
+                    enabled = !isUploading,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .testTag("open_camera_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PhotoCamera,
+                        contentDescription = null,
+                        tint = LyvelSunsetCoral,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = when (selectedType) {
+                            2 -> "Record Short Video (Camera & Mic)"
+                            1 -> "Open Camera & Mic for Story"
+                            else -> "Take Photo or Record Video"
+                        },
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
 
@@ -873,6 +902,36 @@ fun CreateContentModal(
                 }
             }
         }
+    }
+
+    if (showCameraModal) {
+        CameraCaptureModal(
+            featureName = when (selectedType) {
+                1 -> "Stories"
+                2 -> "Short Videos"
+                else -> "Create Post"
+            },
+            initialVideoMode = selectedType == 2,
+            allowPhoto = selectedType != 2,
+            allowVideo = true,
+            onMediaCaptured = { uriString, capturedVideo ->
+                selectedMediaUrl = uriString
+                hasPickedMedia = true
+                isSelectedVideo = capturedVideo
+                photoRotationDegrees = 0
+                selectedCropAspect = PhotoCropAspect.ORIGINAL
+                trimStartMs = 0L
+                trimEndMs = 0L
+                viewModel.clearUploadError()
+                showCameraModal = false
+                Toast.makeText(
+                    context,
+                    if (capturedVideo) "Video recorded and ready!" else "Photo captured and ready!",
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
+            onClose = { showCameraModal = false }
+        )
     }
 }
 

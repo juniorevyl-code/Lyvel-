@@ -28,18 +28,25 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.ConnectionStatus
 import com.example.ui.theme.*
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 @Composable
 fun ConnectionStatusPill(
@@ -97,7 +104,9 @@ fun ConnectionStatusPill(
                 text = label as String,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
-                color = textColor as Color
+                color = textColor as Color,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
@@ -185,15 +194,11 @@ fun OfflineConnectionBanner(
 
 @Composable
 fun LyvelTopAppBar(
-    onLiveClick: () -> Unit,
-    onCreateClick: () -> Unit,
     onNotificationsClick: () -> Unit,
-    onAppearanceClick: (() -> Unit)? = null,
     unreadNotificationsCount: Int = 0,
     connectionStatus: ConnectionStatus = ConnectionStatus(),
     onStatusClick: () -> Unit = {},
     ghostModeEnabled: Boolean = false,
-    activeLiveViewers: Int? = null,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -209,18 +214,23 @@ fun LyvelTopAppBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // Lyvel Logo + Live Online Status Pill + Ghost Badge
+            // Lyvel Logo + Online Status Pill + optional Ghost Badge
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.testTag("app_logo_title")
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .padding(end = 12.dp)
+                    .testTag("app_logo_title")
             ) {
                 Text(
                     text = "Lyvel",
                     fontSize = 26.sp,
                     fontWeight = FontWeight.Black,
                     fontFamily = FontFamily.SansSerif,
-                    color = MaterialTheme.colorScheme.onBackground
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    softWrap = false
                 )
                 ConnectionStatusPill(
                     connectionStatus = connectionStatus,
@@ -247,106 +257,38 @@ fun LyvelTopAppBar(
                                 text = "Ghost",
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
                 }
             }
 
-            // Right Actions
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            // Notifications Bell with Badge
+            IconButton(
+                onClick = onNotificationsClick,
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .testTag("header_notifications_button")
             ) {
-                // Live Broadcast Button
-                FilledTonalButton(
-                    onClick = onLiveClick,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    shape = CircleShape,
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = LyvelSunsetCoral.copy(alpha = 0.15f),
-                        contentColor = LyvelSunsetCoral
-                    ),
-                    modifier = Modifier
-                        .height(34.dp)
-                        .testTag("header_live_button")
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(Color.Red)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = if (activeLiveViewers != null) "LIVE • $activeLiveViewers" else "LIVE",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = LyvelSunsetCoral
-                    )
-                }
-
-                // Create Post (+) Button
-                IconButton(
-                    onClick = onCreateClick,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .testTag("header_create_button")
-                ) {
+                Box(contentAlignment = Alignment.TopEnd) {
                     Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = "Create Post or Story",
-                        tint = MaterialTheme.colorScheme.onSurface,
+                        imageVector = if (unreadNotificationsCount > 0) Icons.Filled.Notifications else Icons.Outlined.Notifications,
+                        contentDescription = "Notifications",
+                        tint = if (unreadNotificationsCount > 0) LyvelSunsetCoral else MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(20.dp)
                     )
-                }
-
-                // Background & Text Colors Button
-                if (onAppearanceClick != null) {
-                    IconButton(
-                        onClick = onAppearanceClick,
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .testTag("header_appearance_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Palette,
-                            contentDescription = "Customize Background and Text Colors",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(19.dp)
+                    if (unreadNotificationsCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(LyvelSunsetCoral)
                         )
-                    }
-                }
-
-                // Notifications Bell with Badge
-                IconButton(
-                    onClick = onNotificationsClick,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .testTag("header_notifications_button")
-                ) {
-                    Box(contentAlignment = Alignment.TopEnd) {
-                        Icon(
-                            imageVector = if (unreadNotificationsCount > 0) Icons.Filled.Notifications else Icons.Outlined.Notifications,
-                            contentDescription = "Notifications",
-                            tint = if (unreadNotificationsCount > 0) LyvelSunsetCoral else MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        if (unreadNotificationsCount > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(LyvelSunsetCoral)
-                            )
-                        }
                     }
                 }
             }
@@ -450,4 +392,54 @@ fun HeartBurstAnimation(
             modifier = Modifier.size(110.dp)
         )
     }
+}
+
+@Composable
+fun PositionedHeartBurst(
+    tapOffset: Offset,
+    onAnimationEnd: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val heartSize = 104.dp
+    val heartPx = with(LocalDensity.current) { heartSize.toPx() }
+    val scale = remember { Animatable(0.35f) }
+    val alpha = remember { Animatable(1f) }
+
+    LaunchedEffect(tapOffset) {
+        scale.snapTo(0.35f)
+        alpha.snapTo(1f)
+        scale.animateTo(
+            targetValue = 1.18f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium
+            )
+        )
+        kotlinx.coroutines.delay(280)
+        val fadeJob = launch {
+            alpha.animateTo(0f, animationSpec = tween(durationMillis = 260))
+        }
+        val expandJob = launch {
+            scale.animateTo(1.32f, animationSpec = tween(durationMillis = 260))
+        }
+        fadeJob.join()
+        expandJob.join()
+        onAnimationEnd()
+    }
+
+    Icon(
+        imageVector = Icons.Filled.Favorite,
+        contentDescription = null,
+        tint = LyvelSunsetCoral,
+        modifier = modifier
+            .offset {
+                IntOffset(
+                    x = (tapOffset.x - heartPx / 2f).roundToInt(),
+                    y = (tapOffset.y - heartPx / 2f).roundToInt()
+                )
+            }
+            .size(heartSize)
+            .scale(scale.value)
+            .alpha(alpha.value)
+    )
 }

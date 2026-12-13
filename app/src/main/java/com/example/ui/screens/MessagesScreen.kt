@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.MarkChatUnread
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
@@ -52,6 +53,7 @@ import com.example.model.PresenceUtils
 import com.example.model.User
 import com.example.notifications.ActiveChatTracker
 import com.example.notifications.LyvelNotificationHelper
+import com.example.ui.components.CameraCaptureModal
 import com.example.ui.components.ConnectionStatusPill
 import com.example.ui.components.LyvelAvatar
 import com.example.ui.components.OfflineConnectionBanner
@@ -745,6 +747,7 @@ private fun ChatRoomView(
     var messageToReport by remember { mutableStateOf<DirectMessage?>(null) }
     var showChatOptions by remember { mutableStateOf(false) }
     var isUploadingMedia by remember { mutableStateOf(false) }
+    var showChatCamera by remember { mutableStateOf(false) }
 
     val nowMs by produceState(initialValue = System.currentTimeMillis()) {
         while (true) {
@@ -774,29 +777,33 @@ private fun ChatRoomView(
         mutableStateOf(ChatAppearanceStore.load(context, thread.id))
     }
 
+    fun uploadAndSendChatMedia(uriStr: String, isVideo: Boolean) {
+        scope.launch {
+            isUploadingMedia = true
+            val result = onSendMediaMessage(uriStr, isVideo)
+            isUploadingMedia = false
+            if (result.isSuccess) {
+                Toast.makeText(
+                    context,
+                    if (isVideo) "Video uploaded & sent!" else "Photo uploaded & sent!",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                val friendly = MediaUploadHelper.friendlyUploadErrorMessage(result.exceptionOrNull())
+                if (friendly != MediaUploadHelper.FRIENDLY_NO_INTERNET_MESSAGE) {
+                    Toast.makeText(context, friendly, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
     val mediaAttachmentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            scope.launch {
-                isUploadingMedia = true
-                val uriStr = uri.toString()
-                val isVideo = com.example.media.MediaUploadHelper.isVideoUri(context, uriStr)
-                val result = onSendMediaMessage(uriStr, isVideo)
-                isUploadingMedia = false
-                if (result.isSuccess) {
-                    Toast.makeText(
-                        context,
-                        if (isVideo) "Video uploaded & sent!" else "Photo uploaded & sent!",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                } else {
-                    val friendly = MediaUploadHelper.friendlyUploadErrorMessage(result.exceptionOrNull())
-                    if (friendly != MediaUploadHelper.FRIENDLY_NO_INTERNET_MESSAGE) {
-                        Toast.makeText(context, friendly, Toast.LENGTH_LONG).show()
-                    }
-                }
-            }
+            val uriStr = uri.toString()
+            val isVideo = com.example.media.MediaUploadHelper.isVideoUri(context, uriStr)
+            uploadAndSendChatMedia(uriStr, isVideo)
         }
     }
 
@@ -953,6 +960,18 @@ private fun ChatRoomView(
                                 } else {
                                     Icon(Icons.Outlined.Image, contentDescription = "Attach Photo or Video", tint = MaterialTheme.colorScheme.primary)
                                 }
+                            }
+
+                            IconButton(
+                                enabled = !isUploadingMedia,
+                                onClick = { showChatCamera = true },
+                                modifier = Modifier.testTag("chat_camera_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PhotoCamera,
+                                    contentDescription = "Camera Photo or Video",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
                             }
 
                             OutlinedTextField(
@@ -1512,6 +1531,20 @@ private fun ChatRoomView(
                     Toast.makeText(context, "Chat deleted", Toast.LENGTH_SHORT).show()
                 },
                 onDismiss = { showChatOptions = false }
+            )
+        }
+
+        if (showChatCamera) {
+            CameraCaptureModal(
+                featureName = "Chat Camera & Mic",
+                initialVideoMode = false,
+                allowPhoto = true,
+                allowVideo = true,
+                onMediaCaptured = { uriString, isVideo ->
+                    showChatCamera = false
+                    uploadAndSendChatMedia(uriString, isVideo)
+                },
+                onClose = { showChatCamera = false }
             )
         }
     }

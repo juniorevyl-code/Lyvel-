@@ -216,7 +216,7 @@ fun SettingsScreen(
             item {
                 ListItem(
                     headlineContent = { Text("Private Account") },
-                    supportingContent = { Text("Only approved followers can see your photos & reels") },
+                    supportingContent = { Text("Only approved followers can see your photos & short videos") },
                     leadingContent = { Icon(Icons.Default.Lock, contentDescription = null, tint = LyvelSunsetCoral) },
                     trailingContent = {
                         Switch(

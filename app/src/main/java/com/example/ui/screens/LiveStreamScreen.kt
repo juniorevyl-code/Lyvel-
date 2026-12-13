@@ -11,8 +11,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.*
@@ -30,8 +33,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.ui.components.CameraMicPermissionDeniedOverlay
 import com.example.ui.components.HeartBurstAnimation
+import com.example.ui.components.LiveCameraPreview
 import com.example.ui.components.LyvelAvatar
+import com.example.ui.components.rememberCameraAndMicPermissionState
+import com.example.ui.theme.LyvelGreen
 import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.viewmodel.LyvelViewModel
 
@@ -47,7 +54,15 @@ fun LiveStreamScreen(
     var commentText by remember { mutableStateOf("") }
     var newLiveTitle by remember { mutableStateOf("Live with ${state.currentUser.fullName} ✨") }
     var showHeartBurst by remember { mutableStateOf(false) }
+    var useFrontCamera by remember { mutableStateOf(true) }
+    var isMicMuted by remember { mutableStateOf(false) }
+    var micLevel by remember { mutableFloatStateOf(0f) }
     val commentsListState = rememberLazyListState()
+
+    val needsHostHardware = session == null || state.isLiveStreamingHost
+    val permissionState = rememberCameraAndMicPermissionState(
+        autoRequestOnFirstComposition = needsHostHardware
+    )
 
     BackHandler {
         if (state.isLiveStreamingHost) {
@@ -56,60 +71,149 @@ fun LiveStreamScreen(
         onClose()
     }
 
+    if (needsHostHardware && !permissionState.allGranted) {
+        CameraMicPermissionDeniedOverlay(
+            permissionState = permissionState,
+            featureName = "Live Broadcast",
+            onDismiss = {
+                if (state.isLiveStreamingHost) {
+                    viewModel.endBroadcast()
+                }
+                onClose()
+            },
+            modifier = modifier
+        )
+        return
+    }
+
     if (session == null) {
         Box(
             modifier = modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color(0xFF141829), Color(0xFF1E112A), Color(0xFF0B0D14))
-                    )
-                )
+                .background(Color.Black)
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .testTag("live_empty_screen")
         ) {
-            IconButton(
-                onClick = onClose,
+            // Live Camera Preview behind setup controls so user can frame shot & verify mic before going live
+            LiveCameraPreview(
+                useFrontCamera = useFrontCamera,
+                micGranted = permissionState.micGranted,
+                isMicMuted = isMicMuted,
+                onMicLevelChanged = { micLevel = it },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            Box(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(12.dp)
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.Black.copy(alpha = 0.55f),
+                                Color.Black.copy(alpha = 0.35f),
+                                Color.Black.copy(alpha = 0.78f)
+                            )
+                        )
+                    )
+            )
+
+            // Top Controls: Mic Status + Flip Camera + Close
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Icon(Icons.Default.Close, contentDescription = "Close Live", tint = Color.White)
+                Surface(
+                    color = Color.Black.copy(alpha = 0.55f),
+                    shape = CircleShape,
+                    modifier = Modifier.testTag("live_mic_status_pill")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isMicMuted) Icons.Default.MicOff else Icons.Default.Mic,
+                            contentDescription = "Microphone status",
+                            tint = when {
+                                isMicMuted -> Color.Red
+                                micLevel > 0.05f -> LyvelGreen
+                                else -> Color.White
+                            },
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (isMicMuted) "Mic Muted" else "Mic Ready",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    IconButton(
+                        onClick = { isMicMuted = !isMicMuted },
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.55f))
+                            .testTag("live_setup_mic_toggle")
+                    ) {
+                        Icon(
+                            imageVector = if (isMicMuted) Icons.Default.MicOff else Icons.Default.Mic,
+                            contentDescription = if (isMicMuted) "Unmute Microphone" else "Mute Microphone",
+                            tint = if (isMicMuted) Color.Red else Color.White
+                        )
+                    }
+                    IconButton(
+                        onClick = { useFrontCamera = !useFrontCamera },
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.55f))
+                            .testTag("live_setup_flip_camera")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Cameraswitch,
+                            contentDescription = "Flip Camera",
+                            tint = Color.White
+                        )
+                    }
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.55f))
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Close Live", tint = Color.White)
+                    }
+                }
             }
 
             Column(
                 modifier = Modifier
-                    .align(Alignment.Center)
+                    .align(Alignment.BottomCenter)
                     .padding(24.dp)
                     .widthIn(max = 420.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(72.dp)
-                        .clip(CircleShape)
-                        .background(LyvelSunsetCoral.copy(alpha = 0.2f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Videocam,
-                        contentDescription = null,
-                        tint = LyvelSunsetCoral,
-                        modifier = Modifier.size(36.dp)
-                    )
-                }
-
                 Text(
-                    text = "No Live Session Active",
+                    text = "Ready to Go Live",
                     color = Color.White,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Start a live broadcast to connect with viewers and get real-time viewer counts, comments, and reactions.",
-                    color = Color.White.copy(alpha = 0.75f),
+                    text = "Camera and microphone are active. Set a title to start broadcasting.",
+                    color = Color.White.copy(alpha = 0.85f),
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center
                 )
@@ -117,20 +221,28 @@ fun LiveStreamScreen(
                 OutlinedTextField(
                     value = newLiveTitle,
                     onValueChange = { newLiveTitle = it },
-                    label = { Text("Live Stream Title", color = Color.White.copy(alpha = 0.75f)) },
+                    label = { Text("Live Stream Title", color = Color.White.copy(alpha = 0.8f)) },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = Color.White,
                         unfocusedTextColor = Color.White,
+                        focusedContainerColor = Color.Black.copy(alpha = 0.45f),
+                        unfocusedContainerColor = Color.Black.copy(alpha = 0.35f),
                         focusedBorderColor = LyvelSunsetCoral,
-                        unfocusedBorderColor = Color.White.copy(alpha = 0.35f)
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.4f)
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 Button(
-                    onClick = { viewModel.startBroadcast(newLiveTitle) },
+                    onClick = {
+                        if (!permissionState.allGranted) {
+                            permissionState.requestPermissions()
+                        } else {
+                            viewModel.startBroadcast(newLiveTitle)
+                        }
+                    },
                     colors = ButtonDefaults.buttonColors(containerColor = Color.Red),
                     shape = RoundedCornerShape(28.dp),
                     modifier = Modifier
@@ -169,22 +281,28 @@ fun LiveStreamScreen(
             .statusBarsPadding()
             .testTag("live_stream_screen")
     ) {
-        // Stream Visual Feed (host avatar backdrop or live canvas)
-        val backdropUrl = if (state.isLiveStreamingHost) {
-            state.currentUser.avatarUrl
-        } else {
-            session.host.avatarUrl
-        }
-        if (backdropUrl.isNotBlank()) {
-            AsyncImage(
-                model = com.example.media.MediaUploadHelper.optimizeCloudinaryUrl(
-                    url = backdropUrl,
-                    maxWidth = 1080
-                ),
-                contentDescription = "Live Broadcast",
-                contentScale = ContentScale.Crop,
+        // Stream Visual Feed: real CameraX live feed when host, broadcaster backdrop when viewer
+        if (state.isLiveStreamingHost) {
+            LiveCameraPreview(
+                useFrontCamera = useFrontCamera,
+                micGranted = permissionState.micGranted,
+                isMicMuted = isMicMuted,
+                onMicLevelChanged = { micLevel = it },
                 modifier = Modifier.fillMaxSize()
             )
+        } else {
+            val backdropUrl = session.host.avatarUrl
+            if (backdropUrl.isNotBlank()) {
+                AsyncImage(
+                    model = com.example.media.MediaUploadHelper.optimizeCloudinaryUrl(
+                        url = backdropUrl,
+                        maxWidth = 1080
+                    ),
+                    contentDescription = "Live Broadcast",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
 
         // Gradient shadows
@@ -332,6 +450,50 @@ fun LiveStreamScreen(
             onAnimationEnd = { showHeartBurst = false },
             modifier = Modifier.align(Alignment.Center)
         )
+
+        // Host Live Camera & Microphone Controls
+        if (state.isLiveStreamingHost) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 12.dp, bottom = 84.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                IconButton(
+                    onClick = { isMicMuted = !isMicMuted },
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .testTag("live_mic_toggle")
+                ) {
+                    Icon(
+                        imageVector = if (isMicMuted) Icons.Default.MicOff else Icons.Default.Mic,
+                        contentDescription = if (isMicMuted) "Unmute Microphone" else "Mute Microphone",
+                        tint = when {
+                            isMicMuted -> Color.Red
+                            micLevel > 0.05f -> LyvelGreen
+                            else -> Color.White
+                        }
+                    )
+                }
+                IconButton(
+                    onClick = { useFrontCamera = !useFrontCamera },
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .testTag("live_flip_camera")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Cameraswitch,
+                        contentDescription = "Flip Camera",
+                        tint = Color.White
+                    )
+                }
+            }
+        }
 
         // Live Chat Comments Ticker
         Column(

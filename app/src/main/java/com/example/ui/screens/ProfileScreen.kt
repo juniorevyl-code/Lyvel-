@@ -583,7 +583,7 @@ fun ProfileScreen(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "Tap Save on any Reel or Post to cache it on your phone for offline viewing.",
+                                    text = "Tap Save on any Short Video or Post to cache it on your phone for offline viewing.",
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

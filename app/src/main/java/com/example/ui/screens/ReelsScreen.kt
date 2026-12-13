@@ -32,8 +32,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -46,14 +46,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.model.Reel
-import com.example.ui.components.HeartBurstAnimation
 import com.example.ui.components.LyvelAvatar
 import com.example.ui.components.LyvelVideoPlayer
+import com.example.ui.components.PositionedHeartBurst
 import com.example.ui.theme.LocalLyvelAppearance
 import com.example.ui.theme.LyvelCyan
 import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.theme.lyvelTextBackground
 import com.example.ui.viewmodel.LyvelViewModel
+import kotlinx.coroutines.launch
 
 enum class ReelsFeedFilter {
     FOR_YOU,
@@ -129,12 +130,13 @@ fun ReelsScreen(
                     autoPlay = isCurrentPage,
                     isSavingOffline = reel.id in state.offlineSavingIds,
                     onLikeClick = { viewModel.toggleLikeReel(reel.id) },
+                    onDoubleTapLike = { viewModel.likeReelOnly(reel.id) },
                     onCommentClick = { viewModel.setSelectedReelComments(reel) },
                     onRepostClick = {
                         viewModel.toggleRepostReel(reel.id)
                         Toast.makeText(
                             context,
-                            if (!reel.isReposted) "Reposted reel to your profile" else "Repost removed",
+                            if (!reel.isReposted) "Reposted short video to your profile" else "Repost removed",
                             Toast.LENGTH_SHORT
                         ).show()
                     },
@@ -144,17 +146,17 @@ fun ReelsScreen(
                             type = "text/plain"
                             putExtra(
                                 Intent.EXTRA_TEXT,
-                                "@${reel.creatorName} on LYVEL Reels: ${reel.description}"
+                                "@${reel.creatorName} on LYVEL Short Videos: ${reel.description}"
                             )
                         }
-                        context.startActivity(Intent.createChooser(shareIntent, "Share Reel via LYVEL"))
+                        context.startActivity(Intent.createChooser(shareIntent, "Share Short Video via LYVEL"))
                     },
                     onSaveOfflineClick = {
                         val wasSaved = reel.isSaved
                         viewModel.toggleSaveReelOffline(context, reel)
                         Toast.makeText(
                             context,
-                            if (wasSaved) "Removed from Offline Saves" else "Saving Reel for offline viewing...",
+                            if (wasSaved) "Removed from Offline Saves" else "Saving Short Video for offline viewing...",
                             Toast.LENGTH_SHORT
                         ).show()
                     },
@@ -165,7 +167,7 @@ fun ReelsScreen(
             }
         }
 
-        // Top Overlay Header: Clean Reels Label safely below status bar
+        // Top Overlay Header: Clean Short Videos Label safely below status bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -179,7 +181,7 @@ fun ReelsScreen(
                 modifier = Modifier.testTag("reels_for_you_tab")
             ) {
                 Text(
-                    text = "Reels",
+                    text = "Short Videos",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
@@ -237,12 +239,18 @@ fun ReelsScreen(
     }
 }
 
+private data class TapHeartBurst(
+    val id: Long,
+    val offset: Offset
+)
+
 @Composable
 private fun ReelItemPage(
     reel: Reel,
     autoPlay: Boolean,
     isSavingOffline: Boolean,
     onLikeClick: () -> Unit,
+    onDoubleTapLike: () -> Unit,
     onCommentClick: () -> Unit,
     onRepostClick: () -> Unit,
     onShareClick: () -> Unit,
@@ -253,7 +261,9 @@ private fun ReelItemPage(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var showHeartBurst by remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
+    var heartBursts by remember(reel.id) { mutableStateOf<List<TapHeartBurst>>(emptyList()) }
+    var nextBurstId by remember(reel.id) { mutableLongStateOf(0L) }
     var isExpanded by remember { mutableStateOf(false) }
 
     val playableSource = remember(reel.videoUrl, reel.localVideoPath) {
@@ -269,28 +279,37 @@ private fun ReelItemPage(
         }
     }
 
-    val likeScale by animateFloatAsState(
-        targetValue = if (reel.isLiked) 1.25f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-        label = "reel_like_scale"
-    )
+    val likeButtonScale = remember(reel.id) { Animatable(1f) }
+    var lastObservedLiked by remember(reel.id) { mutableStateOf(reel.isLiked) }
 
-    val currentIsLiked by rememberUpdatedState(reel.isLiked)
-    val currentOnLikeClick by rememberUpdatedState(onLikeClick)
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .pointerInput(reel.id) {
-                detectTapGestures(
-                    onDoubleTap = {
-                        val willLike = !currentIsLiked
-                        currentOnLikeClick()
-                        showHeartBurst = willLike
-                    }
+    LaunchedEffect(reel.isLiked) {
+        if (lastObservedLiked != reel.isLiked) {
+            lastObservedLiked = reel.isLiked
+            if (!likeButtonScale.isRunning) {
+                likeButtonScale.snapTo(1f)
+                likeButtonScale.animateTo(
+                    targetValue = if (reel.isLiked) 1.38f else 0.85f,
+                    animationSpec = tween(durationMillis = 110, easing = FastOutSlowInEasing)
+                )
+                likeButtonScale.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessHigh
+                    )
                 )
             }
-    ) {
+        }
+    }
+
+    val currentOnDoubleTapLike by rememberUpdatedState(onDoubleTapLike)
+    val handleDoubleTapAt: (Offset) -> Unit = { tapOffset ->
+        nextBurstId += 1L
+        heartBursts = heartBursts + TapHeartBurst(id = nextBurstId, offset = tapOffset)
+        currentOnDoubleTapLike()
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
         // Fullscreen Video Player only when page is active; thumbnail otherwise to prevent offscreen stray corner players
         if (!playableSource.isNullOrBlank() && autoPlay) {
             LyvelVideoPlayer(
@@ -299,6 +318,7 @@ private fun ReelItemPage(
                 initiallyMuted = false,
                 showNativeController = false,
                 onFirstPlaybackStarted = onVideoViewed,
+                onDoubleTap = handleDoubleTapAt,
                 modifier = Modifier.fillMaxSize()
             )
         } else if (thumbnailSource.isNotBlank()) {
@@ -307,15 +327,22 @@ private fun ReelItemPage(
                     url = thumbnailSource,
                     maxWidth = 720
                 ),
-                contentDescription = "Reel Content",
+                contentDescription = "Short Video Content",
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(reel.id) {
+                        detectTapGestures(onDoubleTap = handleDoubleTapAt)
+                    }
             )
         } else {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black)
+                    .pointerInput(reel.id) {
+                        detectTapGestures(onDoubleTap = handleDoubleTapAt)
+                    }
             )
         }
 
@@ -343,12 +370,17 @@ private fun ReelItemPage(
                 )
         )
 
-        // Heart Burst Animation on Double Tap
-        HeartBurstAnimation(
-            visible = showHeartBurst,
-            onAnimationEnd = { showHeartBurst = false },
-            modifier = Modifier.align(Alignment.Center)
-        )
+        // Heart Burst Animations at Double-Tap Coordinates
+        heartBursts.forEach { burst ->
+            key(burst.id) {
+                PositionedHeartBurst(
+                    tapOffset = burst.offset,
+                    onAnimationEnd = {
+                        heartBursts = heartBursts.filterNot { it.id == burst.id }
+                    }
+                )
+            }
+        }
 
         // Right-side Action Column
         Column(
@@ -391,18 +423,34 @@ private fun ReelItemPage(
             // Like
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 IconButton(
-                    onClick = onLikeClick,
+                    onClick = {
+                        coroutineScope.launch {
+                            likeButtonScale.snapTo(1f)
+                            likeButtonScale.animateTo(
+                                targetValue = 1.38f,
+                                animationSpec = tween(durationMillis = 100, easing = FastOutSlowInEasing)
+                            )
+                            likeButtonScale.animateTo(
+                                targetValue = 1f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessHigh
+                                )
+                            )
+                        }
+                        onLikeClick()
+                    },
                     modifier = Modifier
                         .size(44.dp)
                         .testTag("reel_like_${reel.id}")
                 ) {
                     Icon(
                         imageVector = if (reel.isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                        contentDescription = "Like Reel",
+                        contentDescription = "Like Short Video",
                         tint = if (reel.isLiked) LyvelSunsetCoral else Color.White,
                         modifier = Modifier
                             .size(28.dp)
-                            .scale(likeScale)
+                            .scale(likeButtonScale.value)
                     )
                 }
                 Text(
@@ -423,7 +471,7 @@ private fun ReelItemPage(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.ChatBubbleOutline,
-                        contentDescription = "Reel Comments",
+                        contentDescription = "Short Video Comments",
                         tint = Color.White,
                         modifier = Modifier.size(26.dp)
                     )
@@ -446,7 +494,7 @@ private fun ReelItemPage(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Repeat,
-                        contentDescription = "Repost Reel",
+                        contentDescription = "Repost Short Video",
                         tint = if (reel.isReposted) LyvelCyan else Color.White,
                         modifier = Modifier.size(26.dp)
                     )
@@ -469,7 +517,7 @@ private fun ReelItemPage(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Share,
-                        contentDescription = "Share Reel",
+                        contentDescription = "Share Short Video",
                         tint = Color.White,
                         modifier = Modifier.size(26.dp)
                     )
@@ -504,7 +552,7 @@ private fun ReelItemPage(
                                 reel.isSaved -> Icons.Filled.Bookmark
                                 else -> Icons.Outlined.BookmarkBorder
                             },
-                            contentDescription = "Save Reel Offline",
+                            contentDescription = "Save Short Video Offline",
                             tint = when {
                                 reel.isOfflineReady() -> Color(0xFF22C55E)
                                 reel.isSaved -> LyvelSunsetCoral
