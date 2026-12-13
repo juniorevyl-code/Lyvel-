@@ -121,10 +121,12 @@ fun ReelsScreen(
             val pagerState = rememberPagerState(pageCount = { safeReels.size })
             VerticalPager(
                 state = pagerState,
+                beyondViewportPageCount = 0,
+                key = { safeReels[it].id },
                 modifier = Modifier.fillMaxSize()
             ) { page ->
                 val reel = safeReels[page]
-                val isCurrentPage = pagerState.currentPage == page
+                val isCurrentPage = !pagerState.isScrollInProgress && pagerState.settledPage == page
                 ReelItemPage(
                     reel = reel,
                     autoPlay = isCurrentPage,

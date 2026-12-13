@@ -31,10 +31,6 @@ fun WelcomeAuthScreen(
     viewModel: AuthViewModel,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
-    var isGoogleLoading by remember { mutableStateOf(false) }
-
     val infiniteTransition = rememberInfiniteTransition(label = "pulse")
     val pulseScale by infiniteTransition.animateFloat(
         initialValue = 1f,
@@ -153,52 +149,6 @@ fun WelcomeAuthScreen(
                     fontWeight = FontWeight.Bold,
                     color = Color.White
                 )
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Continue with Google Button
-            OutlinedButton(
-                onClick = {
-                    isGoogleLoading = true
-                    GoogleSignInHelper.performGoogleSignIn(
-                        context = context,
-                        scope = coroutineScope,
-                        onSuccess = {
-                            coroutineScope.launch {
-                                viewModel.syncGoogleUser()
-                                isGoogleLoading = false
-                                Toast.makeText(context, "Signed in with Google successfully!", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        onError = { errorMsg ->
-                            isGoogleLoading = false
-                            Toast.makeText(context, errorMsg, Toast.LENGTH_LONG).show()
-                        },
-                        onCancelled = {
-                            isGoogleLoading = false
-                        }
-                    )
-                },
-                enabled = !isGoogleLoading,
-                shape = RoundedCornerShape(28.dp),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .testTag("welcome_google_btn")
-            ) {
-                if (isGoogleLoading) {
-                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
-                } else {
-                    Text(
-                        text = "Continue with Google",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White
-                    )
-                }
             }
 
             Spacer(modifier = Modifier.height(24.dp))

@@ -80,7 +80,10 @@ data class LyvelSocialState(
     val uploadState: UploadProgressState = UploadProgressState.Idle,
     val uploadError: String? = null,
     val pendingUploads: List<PendingMediaUpload> = emptyList(),
-    val connectionStatus: ConnectionStatus = ConnectionStatus()
+    val connectionStatus: ConnectionStatus = ConnectionStatus(),
+    val myFollowerIds: Set<String> = emptySet(),
+    val followListUsers: List<User> = emptyList(),
+    val isFollowListLoading: Boolean = false
 )
 
 class LyvelSocialRepository(
@@ -139,11 +142,14 @@ class LyvelSocialRepository(
     private var activeChatPresenceJob: Job? = null
     private var activeProfilePresenceJob: Job? = null
     private var reportsSyncJob: Job? = null
+    private var notificationsSyncJob: Job? = null
+    private var followListJob: Job? = null
     private var pendingQueueJob: Job? = null
     private var pendingCompletedJob: Job? = null
     private var appContextRef: Context? = null
     private var joinedLiveSessionId: String? = null
     private var activeLiveObservedId: String? = null
+    private val hasFollowingSynced = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile
     private var isForegroundActive: Boolean = false
 
@@ -375,6 +381,7 @@ class LyvelSocialRepository(
         }
 
         val firstError = postsResult.exceptionOrNull() ?: liveResult.exceptionOrNull() ?: chatsResult.exceptionOrNull()
+        refreshCreatorsFollowStatsAsync()
         _state.update { current ->
             current.copy(
                 connectionStatus = current.connectionStatus.copy(
@@ -386,6 +393,47 @@ class LyvelSocialRepository(
             )
         }
         return if (firstError == null) Result.success(Unit) else Result.failure(firstError)
+    }
+
+    fun refreshCreatorsFollowStatsAsync() {
+        val ds = firestoreDataSource ?: return
+        if (!isCloudAuthenticated()) return
+        val targets = _state.value.creators.take(25)
+        if (targets.isEmpty()) return
+        repoScope.launch {
+            val updates = mutableMapOf<String, UserFollowStats>()
+            targets.forEach { creator ->
+                val stats = ds.fetchUserFollowStats(creator.id).getOrNull()
+                if (stats != null) {
+                    updates[creator.id] = stats
+                }
+            }
+            if (updates.isNotEmpty()) {
+                _state.update { current ->
+                    val updatedCreators = current.creators.map { c ->
+                        val stats = updates[c.id]
+                        if (stats != null) {
+                            c.copy(
+                                followersCount = stats.followersCount,
+                                followingCount = stats.followingCount,
+                                isFollowing = if (hasFollowingSynced.get()) followedUserIds.contains(c.id) else stats.isFollowing
+                            )
+                        } else c
+                    }
+                    val updatedViewing = current.viewingUserProfile?.let { viewed ->
+                        val stats = updates[viewed.id]
+                        if (stats != null) {
+                            viewed.copy(
+                                followersCount = stats.followersCount,
+                                followingCount = stats.followingCount,
+                                isFollowing = if (hasFollowingSynced.get()) followedUserIds.contains(viewed.id) else stats.isFollowing
+                            )
+                        } else viewed
+                    }
+                    current.copy(creators = updatedCreators, viewingUserProfile = updatedViewing)
+                }
+            }
+        }
     }
 
     fun startRealtimeSync(scope: CoroutineScope = repoScope) {
@@ -468,9 +516,14 @@ class LyvelSocialRepository(
                     val nowMs = System.currentTimeMillis()
                     _state.update { current ->
                         val existingById = current.creators.associateBy { it.id }
+                        val followingSynced = hasFollowingSynced.get()
                         val mergedUsers = remoteUsers.map { ru ->
                             val existing = existingById[ru.id]
-                            val followingState = followedUserIds.contains(ru.id) || (existing?.isFollowing == true)
+                            val followingState = if (followingSynced || inFlightFollowIds.contains(ru.id)) {
+                                followedUserIds.contains(ru.id)
+                            } else {
+                                followedUserIds.contains(ru.id) || (existing?.isFollowing == true)
+                            }
                             val postCountForUser = current.posts.count { it.authorId == ru.id }
                             if (existing != null) {
                                 ru.copy(
@@ -488,11 +541,14 @@ class LyvelSocialRepository(
                         }
                         val remoteIds = mergedUsers.map { it.id }.toSet()
                         val remaining = current.creators.filterNot { it.id in remoteIds }
-                            .map { it.copy(isFollowing = followedUserIds.contains(it.id) || it.isFollowing) }
+                            .map {
+                                val followingState = if (followingSynced) followedUserIds.contains(it.id) else (followedUserIds.contains(it.id) || it.isFollowing)
+                                it.copy(isFollowing = followingState)
+                            }
                         val allCreators = mergedUsers + remaining
                         val updatedViewing = current.viewingUserProfile?.let { viewed ->
                             allCreators.firstOrNull { it.id == viewed.id } ?: viewed.copy(
-                                isFollowing = followedUserIds.contains(viewed.id) || viewed.isFollowing
+                                isFollowing = if (followingSynced) followedUserIds.contains(viewed.id) else (followedUserIds.contains(viewed.id) || viewed.isFollowing)
                             )
                         }
                         val updatedThreads = current.chatThreads.map { thread ->
@@ -508,6 +564,7 @@ class LyvelSocialRepository(
                             activeChatThread = updatedActiveThread
                         )
                     }
+                    refreshCreatorsFollowStatsAsync()
                 }
         }
 
@@ -516,6 +573,7 @@ class LyvelSocialRepository(
             ds.observeMyFollowingIds()
                 .catch { e -> Log.w("LyvelRepo", "Following sync error: ${e.message}") }
                 .collect { remoteFollowing ->
+                    hasFollowingSynced.set(true)
                     synchronized(followedUserIds) {
                         followedUserIds.clear()
                         followedUserIds.addAll(remoteFollowing)
@@ -530,10 +588,14 @@ class LyvelSocialRepository(
                         val updatedViewing = current.viewingUserProfile?.let { viewed ->
                             viewed.copy(isFollowing = remoteFollowing.contains(viewed.id))
                         }
+                        val updatedFollowList = current.followListUsers.map { u ->
+                            u.copy(isFollowing = remoteFollowing.contains(u.id))
+                        }
                         current.copy(
                             creators = updatedCreators,
                             reels = updatedReels,
                             viewingUserProfile = updatedViewing,
+                            followListUsers = updatedFollowList,
                             currentUser = current.currentUser.copy(followingCount = remoteFollowing.size)
                         )
                     }
@@ -547,8 +609,25 @@ class LyvelSocialRepository(
                 .collect { remoteFollowers ->
                     _state.update { current ->
                         current.copy(
+                            myFollowerIds = remoteFollowers,
                             currentUser = current.currentUser.copy(followersCount = remoteFollowers.size)
                         )
+                    }
+                }
+        }
+
+        notificationsSyncJob?.cancel()
+        notificationsSyncJob = scope.launch {
+            ds.observeMyNotifications()
+                .catch { e -> Log.w("LyvelRepo", "Notifications sync error: ${e.message}") }
+                .collect { remoteNotifications ->
+                    _state.update { current ->
+                        val remoteIds = remoteNotifications.map { it.id }.toSet()
+                        val localOnly = current.notifications.filter {
+                            it.id !in remoteIds && (it.type == NotificationType.DEVELOPER_UPDATE || it.type == NotificationType.CHANNEL_POST)
+                        }
+                        val merged = (remoteNotifications + localOnly).sortedByDescending { it.timestamp }
+                        current.copy(notifications = merged)
                     }
                 }
         }
@@ -582,6 +661,35 @@ class LyvelSocialRepository(
                         current.copy(reports = (remoteReports + localUnsynced).sortedByDescending { it.timestamp })
                     }
                 }
+        }
+    }
+
+    private fun sendNotificationSafe(
+        recipientUserId: String,
+        notificationId: String,
+        type: NotificationType,
+        message: String,
+        targetPostId: String? = null,
+        targetChatId: String? = null,
+        targetUserId: String? = null
+    ) {
+        val ds = firestoreDataSource ?: return
+        if (!isCloudAuthenticated()) return
+        val actor = _state.value.currentUser
+        if (recipientUserId.isBlank() || recipientUserId == actor.id || recipientUserId == "unknown") return
+        repoScope.launch {
+            runCatching {
+                ds.createUserNotification(
+                    recipientUserId = recipientUserId,
+                    notificationId = notificationId,
+                    type = type,
+                    actor = actor,
+                    message = message,
+                    targetPostId = targetPostId,
+                    targetChatId = targetChatId,
+                    targetUserId = targetUserId ?: actor.id
+                )
+            }
         }
     }
 
@@ -1101,7 +1209,7 @@ class LyvelSocialRepository(
 
         if (isVideo) {
             if (!isCloudAuthenticated()) {
-                val msg = "Please sign in with Google to upload and publish videos."
+                val msg = "Please log in to upload and publish videos."
                 _state.update { it.copy(uploadState = UploadProgressState.Idle, uploadError = msg) }
                 return Result.failure(IllegalStateException(msg))
             }
@@ -1435,6 +1543,15 @@ class LyvelSocialRepository(
                             newLiked = newLiked,
                             authoritativeLikesCount = result.getOrNull()?.toInt()
                         )
+                        if (newLiked) {
+                            sendNotificationSafe(
+                                recipientUserId = targetPost.authorId,
+                                notificationId = "like_${postId}_${currentMe.id}",
+                                type = NotificationType.LIKE,
+                                message = if (targetPost.type == "video") "liked your video" else "liked your post",
+                                targetPostId = postId
+                            )
+                        }
                     }
                 } finally {
                     inFlightPostLikeIds.remove(postId)
@@ -1537,6 +1654,15 @@ class LyvelSocialRepository(
                     )
                     if (result.isSuccess) {
                         applyCommentLikeLocal(resolvedPostId, linkedReelId, commentId, newLiked)
+                        if (newLiked) {
+                            sendNotificationSafe(
+                                recipientUserId = commentAuthorId,
+                                notificationId = "clike_${commentId}_${currentMe.id}",
+                                type = NotificationType.LIKE,
+                                message = "liked your comment: ${targetComment.text.take(50)}",
+                                targetPostId = resolvedPostId
+                            )
+                        }
                     }
                 } finally {
                     inFlightCommentLikeIds.remove(commentId)
@@ -1625,6 +1751,13 @@ class LyvelSocialRepository(
                     authorAvatar = currentMe.avatarUrl,
                     text = cleanText,
                     commentId = commentId
+                )
+                sendNotificationSafe(
+                    recipientUserId = targetPost.authorId,
+                    notificationId = "cmt_${commentId}",
+                    type = NotificationType.COMMENT,
+                    message = "commented on your post: ${cleanText.take(60)}",
+                    targetPostId = postId
                 )
             }
         }
@@ -2037,6 +2170,13 @@ class LyvelSocialRepository(
             )
         val thread = getOrCreateChatThreadSilently(targetAuthor)
         sendMessage(thread.id, "Replied to story: $cleanReply")
+        sendNotificationSafe(
+            recipientUserId = story.authorId,
+            notificationId = "sreply_${UUID.randomUUID().toString().replace("-", "").take(14)}",
+            type = NotificationType.STORY_REACTION,
+            message = "replied to your story: ${cleanReply.take(60)}",
+            targetChatId = thread.id
+        )
     }
 
     private fun computeDmChatId(otherUserId: String): String {
@@ -2767,6 +2907,15 @@ class LyvelSocialRepository(
                             newLiked = newLiked,
                             authoritativeLikesCount = result.getOrNull()?.toInt()
                         )
+                        if (newLiked) {
+                            sendNotificationSafe(
+                                recipientUserId = authorId,
+                                notificationId = "like_${linkedPostId}_${currentMe.id}",
+                                type = NotificationType.LIKE,
+                                message = "liked your short video",
+                                targetPostId = linkedPostId
+                            )
+                        }
                     }
                 } finally {
                     inFlightPostLikeIds.remove(linkedPostId)
@@ -2803,6 +2952,13 @@ class LyvelSocialRepository(
                             linkedReelId = reelId,
                             newLiked = true,
                             authoritativeLikesCount = result.getOrNull()?.toInt()
+                        )
+                        sendNotificationSafe(
+                            recipientUserId = authorId,
+                            notificationId = "like_${linkedPostId}_${currentMe.id}",
+                            type = NotificationType.LIKE,
+                            message = "liked your short video",
+                            targetPostId = linkedPostId
                         )
                     }
                 } finally {
@@ -2963,6 +3119,13 @@ class LyvelSocialRepository(
                     text = cleanText,
                     commentId = commentId
                 )
+                sendNotificationSafe(
+                    recipientUserId = targetPost.authorId,
+                    notificationId = "cmt_${commentId}",
+                    type = NotificationType.COMMENT,
+                    message = "commented on your short video: ${cleanText.take(60)}",
+                    targetPostId = linkedPostId
+                )
             }
         }
         return newComment
@@ -3118,6 +3281,15 @@ class LyvelSocialRepository(
                 } else {
                     // Keep current user's public_profiles counts synced
                     firestoreDataSource?.upsertPublicProfile(_state.value.currentUser)
+                    if (targetFollow) {
+                        sendNotificationSafe(
+                            recipientUserId = creatorId,
+                            notificationId = "follow_${myUid}",
+                            type = NotificationType.FOLLOW,
+                            message = "started following you",
+                            targetUserId = myUid
+                        )
+                    }
                 }
             } finally {
                 inFlightFollowIds.remove(creatorId)
@@ -3275,6 +3447,57 @@ class LyvelSocialRepository(
         }
     }
 
+    suspend fun sendVoiceNoteMessage(
+        context: Context,
+        chatId: String,
+        audioFilePath: String
+    ): Result<Unit> {
+        val me = _state.value.currentUser
+        val thread = _state.value.chatThreads.firstOrNull { it.id == chatId }
+        if (thread != null && me.blockedUserIds.contains(thread.otherUser.id)) {
+            val msg = "Cannot send message to blocked user."
+            _state.update { it.copy(uploadError = msg) }
+            return Result.failure(IllegalStateException(msg))
+        }
+        if (!isCloudAuthenticated()) {
+            val msg = "Please sign in to send voice notes."
+            _state.update { it.copy(uploadError = msg) }
+            return Result.failure(IllegalStateException(msg))
+        }
+        val audioFile = java.io.File(audioFilePath)
+        if (!audioFile.exists() || audioFile.length() <= 0L) {
+            val msg = "Voice note recording was empty."
+            _state.update { it.copy(uploadError = msg) }
+            return Result.failure(IllegalStateException(msg))
+        }
+        return try {
+            _state.update { it.copy(uploadState = UploadProgressState.Uploading(0f), uploadError = null) }
+            val result = MediaUploadHelper.uploadAudioToCloudinary(
+                context = context,
+                localAudioFile = audioFile,
+                folder = "lyvel_chats"
+            ) { pct ->
+                _state.update { it.copy(uploadState = UploadProgressState.Uploading(pct)) }
+            }
+            _state.update { it.copy(uploadState = UploadProgressState.Idle, uploadError = null) }
+            sendMessage(
+                chatId = chatId,
+                text = "",
+                mediaUrl = result.secureUrl,
+                mediaType = "audio",
+                cloudinaryPublicId = result.publicId.takeIf { it.isNotBlank() }
+            )
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e("LyvelRepo", "Voice note upload failed", e)
+            val msg = MediaUploadHelper.friendlyUploadErrorMessage(e)
+            _state.update { it.copy(uploadState = UploadProgressState.Idle, uploadError = msg) }
+            Result.failure(e)
+        } finally {
+            runCatching { audioFile.delete() }
+        }
+    }
+
     fun sendMessage(
         chatId: String,
         text: String,
@@ -3346,7 +3569,12 @@ class LyvelSocialRepository(
             val existing = current.messagesByChatId[chatId] ?: emptyList()
             val updatedMessages = existing.filterNot { it.id == msgId || it.clientId == msgId } + newMsg
             val updatedMap = current.messagesByChatId + (chatId to updatedMessages)
-            val preview = if (cleanText.isNotBlank()) cleanText else if (mediaType == "video") "🎬 Sent a video" else "📷 Shared photo"
+            val preview = when {
+                cleanText.isNotBlank() -> cleanText
+                mediaType == "video" -> "🎬 Sent a video"
+                mediaType == "audio" -> "🎤 Voice message"
+                else -> "📷 Shared photo"
+            }
             val updatedThreads = current.chatThreads.map { t ->
                 if (t.id == chatId) {
                     t.copy(
@@ -3420,6 +3648,22 @@ class LyvelSocialRepository(
                         } else m
                     }
                     current.copy(messagesByChatId = current.messagesByChatId + (thread.id to list))
+                }
+                if (!thread.isGroup && thread.otherUser.id.isNotBlank() && thread.otherUser.id != me.id) {
+                    val notifPreview = when {
+                        message.text.isNotBlank() -> "sent you a message: ${message.text.take(60)}"
+                        message.mediaType == "audio" -> "sent you a voice message"
+                        message.mediaType == "video" -> "sent you a video"
+                        !message.mediaUrl.isNullOrBlank() -> "sent you a photo"
+                        else -> "sent you a message"
+                    }
+                    sendNotificationSafe(
+                        recipientUserId = thread.otherUser.id,
+                        notificationId = "msg_${message.id}",
+                        type = NotificationType.MESSAGE,
+                        message = notifPreview,
+                        targetChatId = thread.id
+                    )
                 }
             } else {
                 val exception = result.exceptionOrNull()
@@ -4336,6 +4580,115 @@ class LyvelSocialRepository(
         return reel.hashtags.none { it.trim().removePrefix("#").lowercase() in restrictedTags }
     }
 
+    fun loadFollowList(targetUserId: String, showFollowers: Boolean) {
+        followListJob?.cancel()
+        _state.update { it.copy(isFollowListLoading = true, followListUsers = emptyList()) }
+        val currentSnapshot = _state.value
+        val ds = firestoreDataSource
+        if (ds == null || !isCloudAuthenticated()) {
+            val fallbackUsers = if (showFollowers) {
+                currentSnapshot.creators.filter { it.id in currentSnapshot.myFollowerIds }
+            } else {
+                currentSnapshot.creators.filter { it.isFollowing }
+            }
+            _state.update { it.copy(followListUsers = fallbackUsers, isFollowListLoading = false) }
+            return
+        }
+        followListJob = repoScope.launch {
+            try {
+                val idsRes = if (showFollowers) {
+                    ds.fetchFollowerUserIds(targetUserId)
+                } else {
+                    ds.fetchFollowingUserIds(targetUserId)
+                }
+                val ids = idsRes.getOrDefault(emptyList())
+                if (ids.isEmpty()) {
+                    _state.update { it.copy(followListUsers = emptyList(), isFollowListLoading = false) }
+                    return@launch
+                }
+                val fetched = ds.fetchPublicProfilesByIds(ids).getOrDefault(emptyList())
+                val fetchedById = fetched.associateBy { it.id }
+                val latestState = _state.value
+                val creatorsById = latestState.creators.associateBy { it.id }
+                val postsByAuthor = latestState.posts.associateBy { it.authorId }
+                val resolvedUsers = ids.map { uid ->
+                    val base = when {
+                        uid == latestState.currentUser.id -> latestState.currentUser
+                        fetchedById[uid] != null -> fetchedById[uid]!!
+                        creatorsById[uid] != null -> creatorsById[uid]!!
+                        postsByAuthor[uid] != null -> {
+                            val p = postsByAuthor[uid]!!
+                            User(
+                                id = p.authorId,
+                                username = p.authorName,
+                                fullName = p.authorName,
+                                avatarUrl = p.authorAvatar,
+                                bio = "",
+                                website = "",
+                                followersCount = 0,
+                                followingCount = 0,
+                                postsCount = latestState.posts.count { it.authorId == uid },
+                                isVerified = p.isAuthorVerified
+                            )
+                        }
+                        else -> User(
+                            id = uid,
+                            username = "user_${uid.take(6)}",
+                            fullName = "LYVEL User",
+                            avatarUrl = "",
+                            bio = "",
+                            website = "",
+                            followersCount = 0,
+                            followingCount = 0,
+                            postsCount = 0
+                        )
+                    }
+                    base.copy(isFollowing = followedUserIds.contains(uid))
+                }
+                _state.update { it.copy(followListUsers = resolvedUsers, isFollowListLoading = false) }
+            } catch (_: Exception) {
+                _state.update { it.copy(isFollowListLoading = false) }
+            }
+        }
+    }
+
+    suspend fun loadUserProfileById(userId: String): User? {
+        if (userId.isBlank()) return null
+        val snapshot = _state.value
+        if (userId == snapshot.currentUser.id) return snapshot.currentUser
+        val existing = snapshot.creators.firstOrNull { it.id == userId }
+        if (existing != null) return existing
+        val ds = firestoreDataSource
+        val remote = if (ds != null && isCloudAuthenticated()) {
+            ds.fetchPublicProfileById(userId).getOrNull()
+        } else null
+        val fallbackFromPost = snapshot.posts.firstOrNull { it.authorId == userId }?.let { p ->
+            User(
+                id = p.authorId,
+                username = p.authorName,
+                fullName = p.authorName,
+                avatarUrl = p.authorAvatar,
+                bio = "",
+                website = "",
+                followersCount = 0,
+                followingCount = 0,
+                postsCount = snapshot.posts.count { it.authorId == userId },
+                isVerified = p.isAuthorVerified,
+                isFollowing = followedUserIds.contains(userId)
+            )
+        }
+        val resolved = remote ?: fallbackFromPost
+        if (resolved != null) {
+            val hydrated = resolved.copy(isFollowing = followedUserIds.contains(resolved.id) || resolved.isFollowing)
+            _state.update { current ->
+                if (current.creators.any { it.id == hydrated.id }) current
+                else current.copy(creators = current.creators + hydrated)
+            }
+            return hydrated
+        }
+        return null
+    }
+
     fun markNotificationAsRead(id: String) {
         _state.update { current ->
             current.copy(
@@ -4344,11 +4697,22 @@ class LyvelSocialRepository(
                 }
             )
         }
+        if (isCloudAuthenticated()) {
+            repoScope.launch {
+                firestoreDataSource?.markNotificationsRead(listOf(id))
+            }
+        }
     }
 
     fun markAllNotificationsRead() {
+        val unreadIds = _state.value.notifications.filter { !it.isRead }.map { it.id }
         _state.update { current ->
             current.copy(notifications = current.notifications.map { it.copy(isRead = true) })
+        }
+        if (unreadIds.isNotEmpty() && isCloudAuthenticated()) {
+            repoScope.launch {
+                firestoreDataSource?.markNotificationsRead(unreadIds)
+            }
         }
     }
 }

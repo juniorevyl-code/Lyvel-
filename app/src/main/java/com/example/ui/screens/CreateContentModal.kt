@@ -62,10 +62,7 @@ fun CreateContentModal(
 
     var selectedType by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 3)) } // 0: Post, 1: Story, 2: Short Video, 3: Live
 
-    val defaultPhotoUrl =
-        "https://images.unsplash.com/photo-1534447677768-be436bb09401?w=800&auto=format&fit=crop&q=80"
-
-    var selectedMediaUrl by remember { mutableStateOf(defaultPhotoUrl) }
+    var selectedMediaUrl by remember { mutableStateOf("") }
     var hasPickedMedia by remember { mutableStateOf(false) }
     var isSelectedVideo by remember { mutableStateOf(false) }
     var captionText by remember { mutableStateOf("") }
@@ -133,67 +130,83 @@ fun CreateContentModal(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .fillMaxHeight(0.92f)
+                .imePadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 10.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "Create New",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                IconButton(onClick = { if (!isUploading) onDismiss() }, enabled = !isUploading) {
-                    Icon(Icons.Default.Close, contentDescription = "Close")
-                }
-            }
-
-            // Single-line Pill Tab Selector: Post / Story / Video / Live
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
+            // Pinned Header & Tab Selector
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    listOf("Post", "Story", "Video", "Live").forEachIndexed { index, title ->
-                        val isSelected = selectedType == index
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 38.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(
-                                    if (isSelected) LyvelSunsetCoral else Color.Transparent
+                    Text(
+                        text = "Create New",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    IconButton(onClick = { if (!isUploading) onDismiss() }, enabled = !isUploading) {
+                        Icon(Icons.Default.Close, contentDescription = "Close")
+                    }
+                }
+
+                // Single-line Pill Tab Selector: Post / Story / Video / Live
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf("Post", "Story", "Video", "Live").forEachIndexed { index, title ->
+                            val isSelected = selectedType == index
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (isSelected) LyvelSunsetCoral else Color.Transparent
+                                    )
+                                    .clickable(enabled = !isUploading) { selectedType = index }
+                                    .padding(horizontal = 6.dp, vertical = 8.dp)
+                                    .testTag("create_tab_${title.lowercase()}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = title,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                .clickable(enabled = !isUploading) { selectedType = index }
-                                .padding(horizontal = 6.dp, vertical = 8.dp)
-                                .testTag("create_tab_${title.lowercase()}"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = title,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                softWrap = false,
-                                color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            }
                         }
                     }
                 }
             }
+
+            // Scrollable Form Body
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
 
             // Media Pickers (Photos & Videos via zero-permission Android Photo Picker)
             if (selectedType != 3) {
@@ -612,50 +625,6 @@ fun CreateContentModal(
                             )
                         }
                     }
-
-                    Button(
-                        onClick = {
-                            val tags = hashtagsText.split(" ").filter { it.isNotBlank() }
-                            scope.launch {
-                                val result = viewModel.publishMediaPost(
-                                    context = context,
-                                    mediaUriString = selectedMediaUrl,
-                                    isVideo = isSelectedVideo,
-                                    caption = captionText,
-                                    hashtags = tags,
-                                    location = locationText.ifBlank { null },
-                                    alsoAddReel = isSelectedVideo,
-                                    learnCategory = selectedLearnCategory,
-                                    isAgeRestricted = if (state.currentUser.isUnder18) false else isAgeRestricted,
-                                    photoRotationDegrees = photoRotationDegrees,
-                                    photoCropRatio = selectedCropAspect.ratio,
-                                    videoTrimStartMs = trimStartMs,
-                                    videoTrimEndMs = trimEndMs.takeIf { it > trimStartMs && it < videoDurationMs }
-                                )
-                                if (result.isSuccess) {
-                                    Toast.makeText(
-                                        context,
-                                        if (isSelectedVideo) "Video published to feed!" else "Photo published to feed!",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                    onDismiss()
-                                }
-                            }
-                        },
-                        enabled = !isUploading,
-                        colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
-                        shape = RoundedCornerShape(28.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("publish_post_button")
-                    ) {
-                        Text(
-                            text = if (isUploading) "Publishing..." else "Publish",
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
-                    }
                 }
                 1 -> {
                     // New Story View (Photo or Video, disappears in 24 hours)
@@ -698,45 +667,6 @@ fun CreateContentModal(
                             .testTag("story_caption_input")
                     )
 
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                val result = viewModel.publishStory(
-                                    context = context,
-                                    mediaUriString = selectedMediaUrl,
-                                    isVideo = isSelectedVideo,
-                                    caption = captionText.ifBlank { "Daily vibes on Lyvel ✨" },
-                                    stickers = listOf("✨ 24h Story", "🔥 Lyvel Vibe"),
-                                    musicTrack = "Golden Hour Sound",
-                                    photoRotationDegrees = photoRotationDegrees,
-                                    photoCropRatio = selectedCropAspect.ratio,
-                                    videoTrimStartMs = trimStartMs,
-                                    videoTrimEndMs = trimEndMs.takeIf { it > trimStartMs && it < videoDurationMs }
-                                )
-                                if (result.isSuccess) {
-                                    Toast.makeText(
-                                        context,
-                                        "Story published! Disappears in 24 hours.",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                    onDismiss()
-                                }
-                            }
-                        },
-                        enabled = !isUploading,
-                        colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
-                        shape = RoundedCornerShape(28.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("publish_story_button")
-                    ) {
-                        Text(
-                            text = if (isUploading) "Publishing Story..." else "Publish Story (24h)",
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
-                    }
                 }
                 2 -> {
                     // New Short Video View
@@ -822,47 +752,6 @@ fun CreateContentModal(
                             }
                         }
                     }
-
-                    Button(
-                        onClick = {
-                            if (!isSelectedVideo) {
-                                Toast.makeText(context, "Please tap 'Pick Video' first to select a video.", Toast.LENGTH_SHORT).show()
-                                return@Button
-                            }
-                            scope.launch {
-                                val result = viewModel.publishMediaPost(
-                                    context = context,
-                                    mediaUriString = selectedMediaUrl,
-                                    isVideo = true,
-                                    caption = captionText.ifBlank { "Fresh short video clip! Feel the energy ⚡" },
-                                    hashtags = listOf("#lyvelshorts", "#trending", "#explore"),
-                                    location = null,
-                                    alsoAddReel = true,
-                                    learnCategory = selectedLearnCategory,
-                                    isAgeRestricted = if (state.currentUser.isUnder18) false else isAgeRestricted,
-                                    videoTrimStartMs = trimStartMs,
-                                    videoTrimEndMs = trimEndMs.takeIf { it > trimStartMs && it < videoDurationMs }
-                                )
-                                if (result.isSuccess) {
-                                    Toast.makeText(context, "Short video published!", Toast.LENGTH_SHORT).show()
-                                    onDismiss()
-                                }
-                            }
-                        },
-                        enabled = !isUploading,
-                        colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
-                        shape = RoundedCornerShape(28.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("publish_short_video_button")
-                    ) {
-                        Text(
-                            text = if (isUploading) "Publishing Video..." else "Publish Short Video",
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
-                    }
                 }
                 3 -> {
                     // Go Live View
@@ -881,23 +770,170 @@ fun CreateContentModal(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
+                }
+            }
+            }
 
-                    Button(
-                        onClick = {
-                            viewModel.startBroadcast(liveTitle)
-                            onDismiss()
-                            onStartLive()
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color.Red),
-                        shape = RoundedCornerShape(28.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("go_live_now_button")
-                    ) {
-                        Icon(Icons.Default.Videocam, contentDescription = null, tint = Color.White)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Go Live Now", fontWeight = FontWeight.Bold, color = Color.White)
+            // Pinned Bottom Action Button
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 4.dp,
+                shadowElevation = 8.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                ) {
+                    when (selectedType) {
+                        0 -> Button(
+                            onClick = {
+                                if (!hasPickedMedia || selectedMediaUrl.isBlank()) {
+                                    Toast.makeText(context, "Please select a photo or video first.", Toast.LENGTH_SHORT).show()
+                                    return@Button
+                                }
+                                val tags = hashtagsText.split(" ").filter { it.isNotBlank() }
+                                scope.launch {
+                                    val result = viewModel.publishMediaPost(
+                                        context = context,
+                                        mediaUriString = selectedMediaUrl,
+                                        isVideo = isSelectedVideo,
+                                        caption = captionText,
+                                        hashtags = tags,
+                                        location = locationText.ifBlank { null },
+                                        alsoAddReel = isSelectedVideo,
+                                        learnCategory = selectedLearnCategory,
+                                        isAgeRestricted = if (state.currentUser.isUnder18) false else isAgeRestricted,
+                                        photoRotationDegrees = photoRotationDegrees,
+                                        photoCropRatio = selectedCropAspect.ratio,
+                                        videoTrimStartMs = trimStartMs,
+                                        videoTrimEndMs = trimEndMs.takeIf { it > trimStartMs && it < videoDurationMs }
+                                    )
+                                    if (result.isSuccess) {
+                                        Toast.makeText(
+                                            context,
+                                            if (isSelectedVideo) "Video published to feed!" else "Photo published to feed!",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                        onDismiss()
+                                    }
+                                }
+                            },
+                            enabled = !isUploading,
+                            colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
+                            shape = RoundedCornerShape(28.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("publish_post_button")
+                        ) {
+                            Text(
+                                text = if (isUploading) "Publishing..." else "Publish",
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                        1 -> Button(
+                            onClick = {
+                                if (!hasPickedMedia || selectedMediaUrl.isBlank()) {
+                                    Toast.makeText(context, "Please select a photo or video for your story.", Toast.LENGTH_SHORT).show()
+                                    return@Button
+                                }
+                                scope.launch {
+                                    val result = viewModel.publishStory(
+                                        context = context,
+                                        mediaUriString = selectedMediaUrl,
+                                        isVideo = isSelectedVideo,
+                                        caption = captionText.ifBlank { "Daily vibes on Lyvel ✨" },
+                                        stickers = listOf("✨ 24h Story", "🔥 Lyvel Vibe"),
+                                        musicTrack = "Golden Hour Sound",
+                                        photoRotationDegrees = photoRotationDegrees,
+                                        photoCropRatio = selectedCropAspect.ratio,
+                                        videoTrimStartMs = trimStartMs,
+                                        videoTrimEndMs = trimEndMs.takeIf { it > trimStartMs && it < videoDurationMs }
+                                    )
+                                    if (result.isSuccess) {
+                                        Toast.makeText(
+                                            context,
+                                            "Story published! Disappears in 24 hours.",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                        onDismiss()
+                                    }
+                                }
+                            },
+                            enabled = !isUploading,
+                            colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
+                            shape = RoundedCornerShape(28.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("publish_story_button")
+                        ) {
+                            Text(
+                                text = if (isUploading) "Publishing Story..." else "Publish Story (24h)",
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                        2 -> Button(
+                            onClick = {
+                                if (!hasPickedMedia || !isSelectedVideo || selectedMediaUrl.isBlank()) {
+                                    Toast.makeText(context, "Please tap 'Pick Video' first to select a video.", Toast.LENGTH_SHORT).show()
+                                    return@Button
+                                }
+                                scope.launch {
+                                    val result = viewModel.publishMediaPost(
+                                        context = context,
+                                        mediaUriString = selectedMediaUrl,
+                                        isVideo = true,
+                                        caption = captionText.ifBlank { "Fresh short video clip! Feel the energy ⚡" },
+                                        hashtags = listOf("#lyvelshorts", "#trending", "#explore"),
+                                        location = null,
+                                        alsoAddReel = true,
+                                        learnCategory = selectedLearnCategory,
+                                        isAgeRestricted = if (state.currentUser.isUnder18) false else isAgeRestricted,
+                                        videoTrimStartMs = trimStartMs,
+                                        videoTrimEndMs = trimEndMs.takeIf { it > trimStartMs && it < videoDurationMs }
+                                    )
+                                    if (result.isSuccess) {
+                                        Toast.makeText(context, "Short video published!", Toast.LENGTH_SHORT).show()
+                                        onDismiss()
+                                    }
+                                }
+                            },
+                            enabled = !isUploading,
+                            colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
+                            shape = RoundedCornerShape(28.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("publish_short_video_button")
+                        ) {
+                            Text(
+                                text = if (isUploading) "Publishing Video..." else "Publish Short Video",
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                        else -> Button(
+                            onClick = {
+                                viewModel.startBroadcast(liveTitle)
+                                onDismiss()
+                                onStartLive()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.Red),
+                            shape = RoundedCornerShape(28.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("go_live_now_button")
+                        ) {
+                            Icon(Icons.Default.Videocam, contentDescription = null, tint = Color.White)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Go Live Now", fontWeight = FontWeight.Bold, color = Color.White)
+                        }
                     }
                 }
             }
@@ -1063,10 +1099,31 @@ private fun MediaPreviewBox(
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(Color.Black),
+            .background(
+                if (mediaUrl.isBlank()) MaterialTheme.colorScheme.surfaceVariant else Color.Black
+            ),
         contentAlignment = Alignment.Center
     ) {
-        if (isVideo) {
+        if (mediaUrl.isBlank()) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(20.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AddPhotoAlternate,
+                    contentDescription = "No media selected",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(40.dp)
+                )
+                Text(
+                    text = "Select a photo or video above",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else if (isVideo) {
             LyvelVideoPlayer(
                 videoUrl = mediaUrl,
                 autoPlay = true,

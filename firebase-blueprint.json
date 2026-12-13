@@ -117,7 +117,7 @@
         "senderName": { "type": "string", "description": "Sender username." },
         "text": { "type": "string", "description": "Message body (max 2000 chars)." },
         "mediaUrl": { "type": "string", "description": "Optional Cloudinary HTTPS attachment URL." },
-        "mediaType": { "type": "string", "enum": ["image", "video"], "description": "Attachment media type." },
+        "mediaType": { "type": "string", "enum": ["image", "video", "audio"], "description": "Attachment media type." },
         "cloudinaryPublicId": { "type": "string", "description": "Cloudinary public ID." },
         "clientId": { "type": "string", "description": "Client deduplication ID." },
         "read": { "type": "boolean", "description": "Read flag." },
@@ -253,13 +253,38 @@
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
       },
-      "required": ["authorId", "authorName", "mediaType", "mediaUrl", "caption", "visibility", "likesCount", "viewsCount", "expiresAtMs", "createdAt", "updatedAt"]
+      "description": "24-hour disappearing photo and video stories."
+    },
+    "UserNotification": {
+      "title": "UserNotification",
+      "description": "Persistent in-app notification for follows, likes, comments, story replies, and direct messages.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["LIKE", "COMMENT", "FOLLOW", "MESSAGE", "STORY_REACTION", "LIVE", "SYSTEM", "DEVELOPER_UPDATE", "CHANNEL_POST"] },
+        "actorId": { "type": "string" },
+        "actorName": { "type": "string" },
+        "actorAvatar": { "type": "string" },
+        "actorVerified": { "type": "boolean" },
+        "message": { "type": "string" },
+        "targetPostId": { "type": "string" },
+        "targetChatId": { "type": "string" },
+        "targetUserId": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "actorId", "actorName", "message", "read", "createdAtMs", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Owner-private user profile and FCM token store."
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/UserNotification" },
+      "description": "Recipient-owned social and message notifications."
     },
     "/users/{userId}/blockedUsers/{blockedUid}": {
       "schema": { "$ref": "#/entities/BlockedUser" },

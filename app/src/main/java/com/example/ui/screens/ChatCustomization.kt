@@ -69,7 +69,7 @@ data class ChatAppearanceState(
     val bgMode: ChatBgMode = ChatBgMode.DEFAULT,
     val bgColorId: String = "default",
     val bgImageUri: String = "",
-    val overlayDim: Float = 0.35f,
+    val overlayDim: Float = 0.52f,
     val incomingTextBgPreset: TextBackgroundPreset = TextBackgroundPreset.NONE
 )
 
@@ -147,7 +147,7 @@ object ChatAppearanceStore {
         val mode = ChatBgMode.entries.firstOrNull { it.name == modeName } ?: ChatBgMode.DEFAULT
         val colorId = prefs.getString("${prefix}bg_color", "default") ?: "default"
         val imageUri = prefs.getString("${prefix}bg_image", "") ?: ""
-        val dim = prefs.getFloat("${prefix}dim", 0.35f).coerceIn(0f, 0.75f)
+        val dim = prefs.getFloat("${prefix}dim", 0.52f).coerceIn(0f, 0.80f)
         val textBgName = prefs.getString("${prefix}text_bg", TextBackgroundPreset.NONE.name)
         val textBg = TextBackgroundPreset.entries.firstOrNull { it.name == textBgName } ?: TextBackgroundPreset.NONE
         return ChatAppearanceState(
@@ -359,7 +359,7 @@ fun ChatCustomizationSheet(
                     Slider(
                         value = currentSettings.overlayDim,
                         onValueChange = { onUpdateSettings(currentSettings.copy(overlayDim = it)) },
-                        valueRange = 0f..0.75f
+                        valueRange = 0f..0.80f
                     )
                 }
             }

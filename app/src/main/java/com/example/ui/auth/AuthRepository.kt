@@ -67,6 +67,17 @@ class AuthRepository(
     )
     val authState: StateFlow<AuthScreenState> = _authState.asStateFlow()
 
+    init {
+        runCatching {
+            auth?.addAuthStateListener { firebaseAuth ->
+                val user = firebaseAuth.currentUser
+                if (user != null && _authState.value !is AuthScreenState.Authenticated) {
+                    _authState.update { AuthScreenState.Authenticated }
+                }
+            }
+        }
+    }
+
     fun navigateTo(screen: AuthScreenState) {
         _authState.update { screen }
     }
@@ -107,7 +118,7 @@ class AuthRepository(
     suspend fun login(identifier: String, pass: String): LoginOutcome = withContext(Dispatchers.IO) {
         val cleanId = identifier.trim().lowercase()
         if (cleanId.isBlank() || pass.isBlank()) {
-            return@withContext LoginOutcome.Error("Please enter your username/email and password.")
+            return@withContext LoginOutcome.Error("Wrong username or password")
         }
 
         val lockoutMsg = checkLockout(cleanId)
@@ -124,9 +135,9 @@ class AuthRepository(
                 val usernameDoc = db.collection("usernames").document(cleanId).get().await()
                 if (!usernameDoc.exists()) {
                     recordFailedAttempt(cleanId)
-                    return@withContext LoginOutcome.Error("No account found with username '@$cleanId'. Please check your username or register.")
+                    return@withContext LoginOutcome.Error("Wrong username or password")
                 }
-                usernameDoc.getString("email") ?: return@withContext LoginOutcome.Error("Associated email not found for this username.")
+                usernameDoc.getString("email") ?: "${cleanId}@lyvel.app"
             }
 
             val currentAuth = auth ?: return@withContext LoginOutcome.Error("Authentication service is temporarily unavailable.")
@@ -140,15 +151,109 @@ class AuthRepository(
             recordFailedAttempt(cleanId)
             val raw = e.message.orEmpty()
             val msg = when {
-                raw.contains("password", true) || raw.contains("wrong", true) || raw.contains("invalid", true) ->
-                    "Incorrect password. Please try again or tap Forgot Password."
-                raw.contains("no user", true) || raw.contains("not found", true) ->
-                    "No account found with this email or username. Please check your credentials or create an account."
                 raw.contains("network", true) ->
                     "Network error. Please check your internet connection and try again."
                 raw.contains("too many", true) ->
                     "Too many attempts. Please wait a few moments and try again."
-                else -> e.localizedMessage ?: "Log in failed. Please check your credentials."
+                else -> "Wrong username or password"
+            }
+            LoginOutcome.Error(msg)
+        }
+    }
+
+    suspend fun signUp(
+        username: String,
+        pass: String
+    ): LoginOutcome = withContext(Dispatchers.IO) {
+        val cleanUsername = username.trim().lowercase()
+
+        if (cleanUsername.length < 3) {
+            return@withContext LoginOutcome.Error("Username must be at least 3 characters.")
+        }
+        if (!cleanUsername.matches(Regex("^[a-z0-9_]{3,30}$"))) {
+            return@withContext LoginOutcome.Error("Username must be 3-30 characters using only lowercase letters, numbers, and underscores (_).")
+        }
+        if (pass.length < 6) {
+            return@withContext LoginOutcome.Error("Password must be at least 6 characters.")
+        }
+
+        try {
+            val ctx = context ?: return@withContext LoginOutcome.Error("System context unavailable.")
+            val db = LyvelFirestoreProvider.getOnlineDatabase(ctx)
+
+            val usernameRef = db.collection("usernames").document(cleanUsername)
+            val usernameSnapshot = usernameRef.get().await()
+            if (usernameSnapshot.exists()) {
+                return@withContext LoginOutcome.Error("Username already taken")
+            }
+
+            val currentAuth = auth ?: return@withContext LoginOutcome.Error("Authentication service is temporarily unavailable.")
+            val internalEmail = "${cleanUsername}@lyvel.app"
+            val authResult = try {
+                currentAuth.createUserWithEmailAndPassword(internalEmail, pass).await()
+            } catch (authEx: Exception) {
+                val rawAuth = authEx.message.orEmpty()
+                if (rawAuth.contains("already in use", true) || rawAuth.contains("exists", true)) {
+                    return@withContext LoginOutcome.Error("Username already taken")
+                } else if (rawAuth.contains("weak", true) || pass.length < 6) {
+                    return@withContext LoginOutcome.Error("Password must be at least 6 characters.")
+                } else if (rawAuth.contains("network", true)) {
+                    return@withContext LoginOutcome.Error("Network error. Please check your internet connection and try again.")
+                } else {
+                    return@withContext LoginOutcome.Error(authEx.localizedMessage ?: "Account creation failed. Please try again.")
+                }
+            }
+            val user = authResult.user ?: throw IllegalStateException("Failed to create user account.")
+
+            val usernameData = mapOf(
+                "uid" to user.uid,
+                "email" to internalEmail,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            usernameRef.set(usernameData).await()
+
+            val defaultAvatar = "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80"
+            val defaultBio = "New on Lyvel 🌟"
+            val profileData = mapOf(
+                "id" to user.uid,
+                "username" to cleanUsername,
+                "fullName" to cleanUsername,
+                "email" to internalEmail,
+                "avatarUrl" to defaultAvatar,
+                "bio" to defaultBio,
+                "isVerified" to false,
+                "notificationsEnabled" to true,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("users").document(user.uid).set(profileData).await()
+
+            val publicProfileData = mapOf(
+                "id" to user.uid,
+                "username" to cleanUsername,
+                "fullName" to cleanUsername,
+                "avatarUrl" to defaultAvatar,
+                "bio" to defaultBio,
+                "isVerified" to false,
+                "online" to true,
+                "status" to "online",
+                "lastSeen" to FieldValue.serverTimestamp(),
+                "lastSeenMs" to System.currentTimeMillis(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            runCatching {
+                db.collection("public_profiles").document(user.uid).set(publicProfileData).await()
+            }
+
+            _authState.update { AuthScreenState.Authenticated }
+            LoginOutcome.Success
+        } catch (e: Exception) {
+            val raw = e.message.orEmpty()
+            val msg = when {
+                raw.contains("already in use", true) || raw.contains("exists", true) -> "Username already taken"
+                raw.contains("network", true) -> "Network error. Please check your internet connection and try again."
+                raw.contains("weak", true) -> "Password must be at least 6 characters."
+                else -> e.localizedMessage ?: "Account creation failed. Please try again."
             }
             LoginOutcome.Error(msg)
         }
@@ -163,12 +268,12 @@ class AuthRepository(
     ): LoginOutcome = withContext(Dispatchers.IO) {
         val cleanUsername = username.trim().lowercase()
         val cleanName = fullName.trim().ifBlank { cleanUsername }
-        val cleanEmail = email.trim().lowercase()
+        val cleanEmail = email.trim().lowercase().ifBlank { "${cleanUsername}@lyvel.app" }
 
-        if (!cleanUsername.matches(Regex("^[a-z0-9_]{3,30}$"))) {
-            return@withContext LoginOutcome.Error("Username must be 3-30 characters using only lowercase letters, numbers, and underscores (_).")
+        if (cleanUsername.length < 3) {
+            return@withContext LoginOutcome.Error("Username must be at least 3 characters.")
         }
-        if (cleanEmail.isBlank() || !cleanEmail.matches(Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$"))) {
+        if (email.isNotBlank() && !email.trim().matches(Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$"))) {
             return@withContext LoginOutcome.Error("Please enter a valid email address.")
         }
         if (pass.length < 6) {
@@ -182,22 +287,29 @@ class AuthRepository(
             val ctx = context ?: return@withContext LoginOutcome.Error("System context unavailable.")
             val db = LyvelFirestoreProvider.getOnlineDatabase(ctx)
 
-            // Direct Firestore get check without runTransaction to avoid unauthenticated transaction permission denial
             val usernameRef = db.collection("usernames").document(cleanUsername)
             val usernameSnapshot = usernameRef.get().await()
             if (usernameSnapshot.exists()) {
-                return@withContext LoginOutcome.Error("Username '@$cleanUsername' is already taken. Please choose another username.")
+                return@withContext LoginOutcome.Error("Username already taken")
             }
 
-            // Create Firebase Auth user
             val currentAuth = auth ?: return@withContext LoginOutcome.Error("Authentication service is temporarily unavailable.")
-            val authResult = currentAuth.createUserWithEmailAndPassword(cleanEmail, pass).await()
+            val authResult = try {
+                currentAuth.createUserWithEmailAndPassword(cleanEmail, pass).await()
+            } catch (authEx: Exception) {
+                val rawAuth = authEx.message.orEmpty()
+                if (rawAuth.contains("already in use", true) || rawAuth.contains("exists", true)) {
+                    return@withContext LoginOutcome.Error("Username already taken")
+                } else if (rawAuth.contains("weak", true) || pass.length < 6) {
+                    return@withContext LoginOutcome.Error("Password must be at least 6 characters.")
+                } else if (rawAuth.contains("network", true)) {
+                    return@withContext LoginOutcome.Error("Network error. Please check your internet connection and try again.")
+                } else {
+                    return@withContext LoginOutcome.Error(authEx.localizedMessage ?: "Account creation failed. Please try again.")
+                }
+            }
             val user = authResult.user ?: throw IllegalStateException("Failed to create user account.")
 
-            // Send email verification link
-            runCatching { user.sendEmailVerification().await() }
-
-            // Store unique username mapping
             val usernameData = mapOf(
                 "uid" to user.uid,
                 "email" to cleanEmail,
@@ -205,7 +317,6 @@ class AuthRepository(
             )
             usernameRef.set(usernameData).await()
 
-            // Store full user profile in Firestore
             val defaultAvatar = "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80"
             val defaultBio = "New on Lyvel 🌟"
             val profileData = mapOf(
@@ -239,110 +350,17 @@ class AuthRepository(
                 db.collection("public_profiles").document(user.uid).set(publicProfileData).await()
             }
 
-            // Navigate user to Email Verification screen
-            _authState.update { AuthScreenState.VerifyEmail(cleanEmail) }
-            LoginOutcome.NeedsEmailVerification(cleanEmail)
+            _authState.update { AuthScreenState.Authenticated }
+            LoginOutcome.Success
         } catch (e: Exception) {
             val raw = e.message.orEmpty()
             val msg = when {
-                raw.contains("already in use", true) -> "An account with this email address already exists. Please log in instead."
+                raw.contains("already in use", true) || raw.contains("exists", true) -> "Username already taken"
                 raw.contains("network", true) -> "Network error. Please check your internet connection and try again."
-                raw.contains("weak", true) -> "Password is too weak. Please choose a stronger password."
+                raw.contains("weak", true) -> "Password must be at least 6 characters."
                 else -> e.localizedMessage ?: "Account creation failed. Please try again."
             }
             LoginOutcome.Error(msg)
-        }
-    }
-
-    suspend fun syncGoogleUser(): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            val user = auth?.currentUser ?: throw IllegalStateException("Not authenticated with Google.")
-            val ctx = context ?: return@runCatching
-            val db = LyvelFirestoreProvider.getOnlineDatabase(ctx)
-            val userDoc = db.collection("users").document(user.uid).get().await()
-
-            if (!userDoc.exists()) {
-                val email = user.email.orEmpty().lowercase()
-                val baseUsername = email.substringBefore("@").replace(Regex("[^a-z0-9_]"), "").ifBlank { "user" }.take(20)
-                var candidate = baseUsername
-                var counter = 1
-                while (db.collection("usernames").document(candidate).get().await().exists()) {
-                    candidate = "${baseUsername}_$counter"
-                    counter++
-                }
-
-                val usernameData = mapOf(
-                    "uid" to user.uid,
-                    "email" to email,
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-                db.collection("usernames").document(candidate).set(usernameData).await()
-
-                val resolvedName = (user.displayName ?: candidate).take(100)
-                val resolvedAvatar = user.photoUrl?.toString()
-                    ?: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80"
-                val defaultBio = "Connected via Google 🚀"
-
-                val profileData = mapOf(
-                    "id" to user.uid,
-                    "username" to candidate,
-                    "fullName" to resolvedName,
-                    "email" to email,
-                    "avatarUrl" to resolvedAvatar,
-                    "bio" to defaultBio,
-                    "isVerified" to true,
-                    "notificationsEnabled" to true,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                db.collection("users").document(user.uid).set(profileData).await()
-
-                val publicProfileData = mapOf(
-                    "id" to user.uid,
-                    "username" to candidate,
-                    "fullName" to resolvedName,
-                    "avatarUrl" to resolvedAvatar,
-                    "bio" to defaultBio,
-                    "isVerified" to true,
-                    "online" to true,
-                    "status" to "online",
-                    "lastSeen" to FieldValue.serverTimestamp(),
-                    "lastSeenMs" to System.currentTimeMillis(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                runCatching {
-                    db.collection("public_profiles").document(user.uid).set(publicProfileData).await()
-                }
-            } else {
-                val existingUsername = userDoc.getString("username")
-                    ?: user.email?.substringBefore("@")?.lowercase()
-                    ?: "user"
-                val existingName = userDoc.getString("fullName")
-                    ?: user.displayName
-                    ?: existingUsername
-                val existingAvatar = userDoc.getString("avatarUrl")
-                    ?: user.photoUrl?.toString()
-                    ?: ""
-                val existingBio = userDoc.getString("bio").orEmpty()
-                val existingVerified = userDoc.getBoolean("isVerified") ?: false
-                val publicProfileData = mapOf(
-                    "id" to user.uid,
-                    "username" to existingUsername.take(64),
-                    "fullName" to existingName.take(100),
-                    "avatarUrl" to existingAvatar.take(2048),
-                    "bio" to existingBio.take(500),
-                    "isVerified" to existingVerified,
-                    "online" to true,
-                    "status" to "online",
-                    "lastSeen" to FieldValue.serverTimestamp(),
-                    "lastSeenMs" to System.currentTimeMillis(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                runCatching {
-                    db.collection("public_profiles").document(user.uid).set(publicProfileData).await()
-                }
-            }
-            _authState.update { AuthScreenState.Authenticated }
         }
     }
 

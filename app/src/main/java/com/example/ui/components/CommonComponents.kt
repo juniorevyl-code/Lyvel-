@@ -266,28 +266,52 @@ fun LyvelTopAppBar(
                 }
             }
 
-            // Notifications Bell with Badge
-            IconButton(
-                onClick = onNotificationsClick,
+            // Notifications Bell with Red Unread Count Badge
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .clickable(onClick = onNotificationsClick)
                     .testTag("header_notifications_button")
             ) {
-                Box(contentAlignment = Alignment.TopEnd) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                ) {
                     Icon(
                         imageVector = if (unreadNotificationsCount > 0) Icons.Filled.Notifications else Icons.Outlined.Notifications,
-                        contentDescription = "Notifications",
+                        contentDescription = if (unreadNotificationsCount > 0) {
+                            "$unreadNotificationsCount unread notifications"
+                        } else {
+                            "Notifications"
+                        },
                         tint = if (unreadNotificationsCount > 0) LyvelSunsetCoral else MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(20.dp)
                     )
-                    if (unreadNotificationsCount > 0) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(LyvelSunsetCoral)
+                }
+                if (unreadNotificationsCount > 0) {
+                    val badgeText = if (unreadNotificationsCount > 99) "99+" else unreadNotificationsCount.toString()
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 2.dp, end = 2.dp)
+                            .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFEF4444))
+                            .padding(horizontal = 4.dp)
+                            .testTag("notifications_unread_badge")
+                    ) {
+                        Text(
+                            text = badgeText,
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }

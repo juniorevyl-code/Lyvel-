@@ -987,6 +987,113 @@ test("Real-time presence: status, lastSeen serverTimestamp, and cross-user visib
   );
 });
 
+test("Voice note audio messages and persistent user notifications rules", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const past = new Date(Date.now() - 2000);
+  const chatId = "dm_alice_bob_voice";
+
+  // Create shared chat + voice note audio message
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).set({
+      participantIds: [ALICE_UID, BOB_UID],
+      lastMessage: "🎤 Voice message",
+      lastSenderId: ALICE_UID,
+      lastTimestampMs: Date.now() - 1000,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc("voice_1").set({
+      chatId,
+      participantIds: [ALICE_UID, BOB_UID],
+      senderId: ALICE_UID,
+      senderName: "alice",
+      text: "",
+      mediaUrl: "https://res.cloudinary.com/demo/video/upload/v1/lyvel_chats/voice_1.m4a",
+      mediaType: "audio",
+      read: false,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Alice notifies Bob on follow
+  const notifRef = aliceDb.collection("users").doc(BOB_UID).collection("notifications").doc(`follow_${ALICE_UID}`);
+  await assertSucceeds(
+    notifRef.set({
+      type: "FOLLOW",
+      actorId: ALICE_UID,
+      actorName: "alice",
+      actorAvatar: "",
+      actorVerified: false,
+      message: "started following you",
+      targetUserId: ALICE_UID,
+      read: false,
+      createdAtMs: Date.now() - 500,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Alice cannot read Bob's notifications or forge Bob as actor
+  await assertFails(aliceDb.collection("users").doc(BOB_UID).collection("notifications").get());
+  await assertFails(
+    aliceDb.collection("users").doc(BOB_UID).collection("notifications").doc("forged").set({
+      type: "FOLLOW",
+      actorId: BOB_UID,
+      actorName: "bob",
+      message: "forged",
+      read: false,
+      createdAtMs: Date.now(),
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Bob can list and mark his notification read
+  await assertSucceeds(bobDb.collection("users").doc(BOB_UID).collection("notifications").get());
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).collection("notifications").doc(`follow_${ALICE_UID}`).update({
+      read: true,
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+});
+
+test("Username lookup: public get allowed for login, create requires auth and matching uid", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const past = new Date(Date.now() - 2000);
+
+  // Unauthenticated can get a specific username for login resolution
+  await assertSucceeds(unauthDb.collection("usernames").doc("alice").get());
+  // Unauthenticated cannot list usernames
+  await assertFails(unauthDb.collection("usernames").get());
+
+  // Authenticated user creates their own username doc
+  await assertSucceeds(
+    aliceDb.collection("usernames").doc("alice_unique").set({
+      uid: ALICE_UID,
+      email: "alice_unique@lyvel.app",
+      createdAt: past,
+    })
+  );
+
+  // User cannot forge another user's uid in usernames
+  await assertFails(
+    aliceDb.collection("usernames").doc("bob_spoof").set({
+      uid: BOB_UID,
+      email: "bob_spoof@lyvel.app",
+      createdAt: past,
+    })
+  );
+});
+
+
+
 
 
 

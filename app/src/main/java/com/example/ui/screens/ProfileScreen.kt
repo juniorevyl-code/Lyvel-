@@ -71,6 +71,7 @@ fun ProfileScreen(
     var selectedTab by remember { mutableIntStateOf(0) }
     var showEditProfileSheet by remember { mutableStateOf(false) }
     var showAppearanceSheet by remember { mutableStateOf(false) }
+    var followListMode by remember { mutableStateOf<Boolean?>(null) } // true = Followers, false = Following
 
     if (isViewingOther) {
         BackHandler {
@@ -91,11 +92,17 @@ fun ProfileScreen(
         }
     }
 
-    val userPosts = remember(state.posts, targetUser.id) {
-        state.posts.filter { it.authorId == targetUser.id }
+    val userPosts = remember(state.posts, targetUser.id, isViewingOther, state.currentUser.isUnder18) {
+        state.posts
+            .filter {
+                it.authorId == targetUser.id && (!isViewingOther || viewModel.isSafeForCurrentUser(it))
+            }
+            .sortedByDescending { it.createdAt }
     }
-    val userReels = remember(state.reels, targetUser.id) {
-        state.reels.filter { it.creatorId == targetUser.id }
+    val userReels = remember(state.reels, targetUser.id, isViewingOther, state.currentUser.isUnder18) {
+        state.reels.filter {
+            it.creatorId == targetUser.id && (!isViewingOther || viewModel.isSafeForCurrentUser(it))
+        }
     }
 
     Column(
@@ -193,7 +200,7 @@ fun ProfileScreen(
                         )
 
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(24.dp),
+                            horizontalArrangement = Arrangement.spacedBy(20.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             val displayPostsCount = if (!isViewingOther || userPosts.isNotEmpty()) {
@@ -204,9 +211,22 @@ fun ProfileScreen(
                             StatColumn(count = "$displayPostsCount", label = "Posts")
                             StatColumn(
                                 count = if (targetUser.followersCount >= 1000) "${targetUser.followersCount / 1000}k" else "${targetUser.followersCount}",
-                                label = "Followers"
+                                label = "Followers",
+                                onClick = {
+                                    viewModel.loadFollowList(targetUser.id, showFollowers = true)
+                                    followListMode = true
+                                },
+                                modifier = Modifier.testTag("profile_followers_stat")
                             )
-                            StatColumn(count = "${targetUser.followingCount}", label = "Following")
+                            StatColumn(
+                                count = "${targetUser.followingCount}",
+                                label = "Following",
+                                onClick = {
+                                    viewModel.loadFollowList(targetUser.id, showFollowers = false)
+                                    followListMode = false
+                                },
+                                modifier = Modifier.testTag("profile_following_stat")
+                            )
                         }
                     }
 
@@ -672,14 +692,244 @@ fun ProfileScreen(
                 onDismiss = { showAppearanceSheet = false }
             )
         }
+
+        followListMode?.let { showFollowers ->
+            FollowListSheet(
+                title = if (showFollowers) "Followers" else "Following",
+                users = state.followListUsers,
+                isLoading = state.isFollowListLoading,
+                currentUserId = state.currentUser.id,
+                myFollowerIds = state.myFollowerIds,
+                onDismiss = { followListMode = null },
+                onToggleFollow = { userId -> viewModel.toggleFollowCreator(userId) },
+                onUserClick = { clickedUser ->
+                    followListMode = null
+                    if (clickedUser.id == state.currentUser.id) {
+                        viewModel.setViewingUserProfile(null)
+                    } else {
+                        viewModel.setViewingUserProfile(clickedUser)
+                    }
+                }
+            )
+        }
     }
 }
 
 @Composable
-private fun StatColumn(count: String, label: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+private fun StatColumn(
+    count: String,
+    label: String,
+    onClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 6.dp, vertical = 4.dp)
+    ) {
         Text(text = count, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         Text(text = label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FollowListSheet(
+    title: String,
+    users: List<User>,
+    isLoading: Boolean,
+    currentUserId: String,
+    myFollowerIds: Set<String>,
+    onDismiss: () -> Unit,
+    onToggleFollow: (String) -> Unit,
+    onUserClick: (User) -> Unit
+) {
+    var searchQuery by remember { mutableStateOf("") }
+    val filteredUsers = remember(users, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isBlank()) users
+        else users.filter {
+            it.username.contains(q, ignoreCase = true) ||
+                it.fullName.contains(q, ignoreCase = true)
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.testTag("follow_list_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.82f)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = title,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Default.Close, contentDescription = "Close")
+                }
+            }
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search $title...", fontSize = 13.sp) },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search") },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Default.Clear, contentDescription = "Clear search")
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = CircleShape,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    focusedBorderColor = LyvelSunsetCoral,
+                    unfocusedBorderColor = Color.Transparent
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp)
+                    .testTag("follow_list_search")
+            )
+
+            when {
+                isLoading && filteredUsers.isEmpty() -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = LyvelSunsetCoral)
+                    }
+                }
+                filteredUsers.isEmpty() -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (searchQuery.isBlank()) "No ${title.lowercase()} yet" else "No matching people",
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(bottom = 24.dp)
+                    ) {
+                        items(filteredUsers, key = { it.id }) { person ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onUserClick(person) }
+                                    .padding(vertical = 6.dp, horizontal = 4.dp)
+                                    .testTag("follow_list_row_${person.id}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    LyvelAvatar(
+                                        avatarUrl = person.avatarUrl,
+                                        size = 46.dp,
+                                        isVerified = person.isVerified
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "@${person.username}",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp,
+                                            maxLines = 1,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        if (person.fullName.isNotBlank()) {
+                                            Text(
+                                                text = person.fullName,
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (person.id != currentUserId) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    val buttonText = when {
+                                        person.isFollowing -> "Following"
+                                        person.id in myFollowerIds -> "Follow back"
+                                        else -> "Follow"
+                                    }
+                                    Button(
+                                        onClick = { onToggleFollow(person.id) },
+                                        shape = CircleShape,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (person.isFollowing) {
+                                                MaterialTheme.colorScheme.surfaceVariant
+                                            } else {
+                                                LyvelSunsetCoral
+                                            },
+                                            contentColor = if (person.isFollowing) {
+                                                MaterialTheme.colorScheme.onSurface
+                                            } else {
+                                                Color.White
+                                            }
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 36.dp)
+                                            .testTag("follow_list_btn_${person.id}")
+                                    ) {
+                                        Text(
+                                            text = buttonText,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

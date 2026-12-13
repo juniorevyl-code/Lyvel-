@@ -177,6 +177,12 @@ class LyvelViewModel(
         isVideo: Boolean
     ): Result<Unit> = repository.sendMediaMessage(context, chatId, mediaUriString, isVideo)
 
+    suspend fun sendVoiceNoteMessage(
+        context: Context,
+        chatId: String,
+        audioFilePath: String
+    ): Result<Unit> = repository.sendVoiceNoteMessage(context, chatId, audioFilePath)
+
     fun sendMessage(chatId: String, text: String, mediaUrl: String? = null) =
         repository.sendMessage(chatId, text, mediaUrl)
     fun markChatAsRead(chatId: String) = repository.markChatAsRead(chatId)
@@ -250,6 +256,10 @@ class LyvelViewModel(
     fun setActiveChatThread(thread: ChatThread?) = repository.setActiveChatThread(thread)
     fun openChatWithUser(user: UserSummary): ChatThread = repository.getOrCreateChatWithUser(user)
     fun setViewingUserProfile(user: User?) = repository.setViewingUserProfile(user)
+    fun loadFollowList(targetUserId: String, showFollowers: Boolean) =
+        repository.loadFollowList(targetUserId, showFollowers)
+    fun refreshCreatorsFollowStatsAsync() = repository.refreshCreatorsFollowStatsAsync()
+    suspend fun loadUserProfileById(userId: String): User? = repository.loadUserProfileById(userId)
     fun setSearchQuery(query: String) = repository.setSearchQuery(query)
     fun setSearchCategory(category: String) = repository.setSearchCategory(category)
     fun setHomeFeedMode(mode: HomeFeedMode) = repository.setHomeFeedMode(mode)

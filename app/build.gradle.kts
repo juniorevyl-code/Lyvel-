@@ -117,11 +117,8 @@ dependencies {
   implementation(libs.firebase.messaging)
   // implementation(libs.firebase.storage)
 
-  // Firebase Auth:
+  // Firebase Auth (username + password):
   implementation(libs.firebase.auth)
-  implementation(libs.androidx.credentials)
-  implementation(libs.androidx.credentials.play.services)
-  implementation(libs.googleid)
 
   // Jetpack Media3 ExoPlayer & Transformer (video compression and playback):
   implementation(libs.androidx.media3.exoplayer)

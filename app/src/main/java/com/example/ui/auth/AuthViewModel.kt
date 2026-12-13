@@ -31,6 +31,13 @@ class AuthViewModel(
     }
 
     suspend fun signUp(
+        username: String,
+        pass: String
+    ): LoginOutcome {
+        return repository.signUp(username, pass)
+    }
+
+    suspend fun signUp(
         fullName: String,
         username: String,
         email: String,
@@ -38,10 +45,6 @@ class AuthViewModel(
         confirmPass: String
     ): LoginOutcome {
         return repository.signUp(fullName, username, email, pass, confirmPass)
-    }
-
-    suspend fun syncGoogleUser(): Result<Unit> {
-        return repository.syncGoogleUser()
     }
 
     suspend fun resendVerificationEmail(): Result<Unit> {

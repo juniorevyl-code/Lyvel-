@@ -51,6 +51,21 @@ fun NotificationsScreen(
 ) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
+    var highlightedUnreadIds by remember {
+        mutableStateOf(state.notifications.filter { !it.isRead }.map { it.id }.toSet())
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.markAllNotificationsRead()
+    }
+
+    val sortedNotifications = remember(state.notifications) {
+        state.notifications.sortedByDescending { it.timestamp }
+    }
+
+    val followingById = remember(state.creators) {
+        state.creators.associate { it.id to it.isFollowing }
+    }
 
     Scaffold(
         topBar = {
@@ -62,20 +77,34 @@ fun NotificationsScreen(
                     }
                 },
                 actions = {
-                    IconButton(
+                    TextButton(
                         onClick = {
+                            highlightedUnreadIds = emptySet()
                             viewModel.markAllNotificationsRead()
                             Toast.makeText(context, "All marked as read", Toast.LENGTH_SHORT).show()
-                        }
+                        },
+                        modifier = Modifier.testTag("notifications_mark_all_read")
                     ) {
-                        Icon(Icons.Default.DoneAll, contentDescription = "Mark all read", tint = LyvelSunsetCoral)
+                        Icon(
+                            imageVector = Icons.Default.DoneAll,
+                            contentDescription = "Mark all as read",
+                            tint = LyvelSunsetCoral,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Mark all as read",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = LyvelSunsetCoral
+                        )
                     }
                 }
             )
         },
         modifier = modifier.testTag("notifications_screen")
     ) { padding ->
-        if (state.notifications.isEmpty()) {
+        if (sortedNotifications.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -84,7 +113,8 @@ fun NotificationsScreen(
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(24.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Notifications,
@@ -94,7 +124,7 @@ fun NotificationsScreen(
                     )
                     Text("You're all caught up!", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     Text(
-                        "Likes, comments, follows, messages, and Developer Channel updates appear here.",
+                        "Likes, comments, follows, messages, and story replies appear here.",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -107,10 +137,20 @@ fun NotificationsScreen(
                     .padding(padding),
                 contentPadding = PaddingValues(vertical = 8.dp)
             ) {
-                items(state.notifications, key = { it.id }) { notif ->
+                items(sortedNotifications, key = { it.id }) { notif ->
+                    val actorId = notif.targetUserId ?: notif.actor.id
+                    val isFollowingActor = followingById[actorId] == true
+                    val showAsUnread = !notif.isRead || notif.id in highlightedUnreadIds
                     NotificationRow(
                         notification = notif,
+                        showAsUnread = showAsUnread,
+                        isFollowingActor = isFollowingActor,
+                        showFollowAction = notif.type == NotificationType.FOLLOW &&
+                            actorId.isNotBlank() &&
+                            actorId != state.currentUser.id,
+                        onFollowToggle = { viewModel.toggleFollowCreator(actorId) },
                         onClick = {
+                            highlightedUnreadIds = highlightedUnreadIds - notif.id
                             viewModel.markNotificationAsRead(notif.id)
                             onNotificationClick(notif)
                         }
@@ -124,6 +164,10 @@ fun NotificationsScreen(
 @Composable
 private fun NotificationRow(
     notification: NotificationItem,
+    showAsUnread: Boolean,
+    isFollowingActor: Boolean,
+    showFollowAction: Boolean,
+    onFollowToggle: () -> Unit,
     onClick: () -> Unit
 ) {
     val (badgeIcon, badgeColor) = when (notification.type) {
@@ -141,7 +185,7 @@ private fun NotificationRow(
             .fillMaxWidth()
             .clickable { onClick() }
             .background(
-                if (!notification.isRead) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                if (showAsUnread) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
                 else MaterialTheme.colorScheme.background
             )
             .padding(horizontal = 16.dp, vertical = 10.dp)
@@ -176,7 +220,7 @@ private fun NotificationRow(
                     )
                 }
             }
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = buildAnnotatedString {
                         withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
@@ -191,13 +235,35 @@ private fun NotificationRow(
                 Text(
                     text = formatNotificationAge(notification.timestamp),
                     fontSize = 11.sp,
-                    color = if (!notification.isRead) LyvelSunsetCoral else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = if (!notification.isRead) FontWeight.SemiBold else FontWeight.Normal
+                    color = if (showAsUnread) LyvelSunsetCoral else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = if (showAsUnread) FontWeight.SemiBold else FontWeight.Normal
                 )
             }
         }
 
-        if (notification.targetMediaUrl != null) {
+        if (showFollowAction) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Button(
+                onClick = onFollowToggle,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isFollowingActor) MaterialTheme.colorScheme.surfaceVariant else LyvelSunsetCoral,
+                    contentColor = if (isFollowingActor) MaterialTheme.colorScheme.onSurface else Color.White
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .heightIn(min = 34.dp)
+                    .testTag("notification_follow_btn_${notification.id}")
+            ) {
+                Text(
+                    text = if (isFollowingActor) "Following" else "Follow back",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        } else if (notification.targetMediaUrl != null) {
             Spacer(modifier = Modifier.width(8.dp))
             AsyncImage(
                 model = com.example.media.MediaUploadHelper.optimizeCloudinaryUrl(

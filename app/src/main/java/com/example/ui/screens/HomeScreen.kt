@@ -303,7 +303,7 @@ fun HomeScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("home_feed_list"),
-                    contentPadding = PaddingValues(bottom = 80.dp)
+                    contentPadding = PaddingValues(bottom = 112.dp)
                 ) {
                     // Stories Row (shown in main Feed mode)
                     if (state.homeFeedMode == HomeFeedMode.FEED) {

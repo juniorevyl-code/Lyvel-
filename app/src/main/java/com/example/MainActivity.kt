@@ -16,8 +16,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -319,6 +321,7 @@ fun LyvelAppRoot(
 ) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var currentTab by remember { mutableStateOf(MainTab.HOME) }
     var openReelsOffline by remember { mutableStateOf(false) }
 
@@ -371,8 +374,9 @@ fun LyvelAppRoot(
                 }
             }
             !target.userId.isNullOrBlank() || !target.senderId.isNullOrBlank() -> {
-                val targetUserId = target.userId ?: target.senderId
+                val targetUserId = (target.userId ?: target.senderId).orEmpty()
                 val matchingUser = state.creators.firstOrNull { it.id == targetUserId }
+                    ?: viewModel.loadUserProfileById(targetUserId)
                 if (matchingUser != null) {
                     viewModel.setViewingUserProfile(matchingUser)
                     currentTab = MainTab.PROFILE
@@ -556,7 +560,10 @@ fun LyvelAppRoot(
                             initialCreateTab = 1
                             showCreateModal = true
                         },
-                        onNotificationsClick = { showNotificationsScreen = true },
+                        onNotificationsClick = {
+                            viewModel.markAllNotificationsRead()
+                            showNotificationsScreen = true
+                        },
                         onAppearanceClick = { showAppearanceSheet = true },
                         onUserClick = { userId ->
                             if (userId == state.currentUser.id) {
@@ -713,55 +720,69 @@ fun LyvelAppRoot(
                                 style = MaterialTheme.typography.titleMedium
                             )
                         }
-                        PostCard(
-                            post = detailPost,
-                            currentUserId = state.currentUser.id,
-                            onLikeClick = { viewModel.toggleLikePost(detailPost.id) },
-                            onCommentClick = { viewModel.setSelectedPostComments(detailPost) },
-                            onRepostClick = { viewModel.toggleRepost(detailPost.id) },
-                            onShareClick = {
-                                viewModel.sharePost(detailPost.id)
-                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(
-                                        Intent.EXTRA_TEXT,
-                                        "${detailPost.authorName} on LYVEL: ${detailPost.caption}"
-                                    )
-                                }
-                                context.startActivity(Intent.createChooser(shareIntent, "Share via LYVEL"))
-                            },
-                            onSaveClick = {
-                                val wasSaved = detailPost.isSaved
-                                viewModel.toggleSavePostOffline(context, detailPost)
-                                Toast.makeText(
-                                    context,
-                                    if (!wasSaved) "Saving post for offline viewing..." else "Removed from Saved & Offline",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            },
-                            onUserClick = { userId ->
-                                viewModel.setSelectedPostDetail(null)
-                                val user = state.creators.firstOrNull { it.id == userId }
-                                if (user != null) {
-                                    viewModel.setViewingUserProfile(user)
-                                    currentTab = MainTab.PROFILE
-                                }
-                            },
-                            onReportClick = { id, reason ->
-                                viewModel.reportEntity(id, "POST", detailPost.caption.take(40), reason)
-                                Toast.makeText(context, "Report submitted", Toast.LENGTH_SHORT).show()
-                            },
-                            onDeleteClick = { id ->
-                                viewModel.deletePost(id)
-                                viewModel.setSelectedPostDetail(null)
-                                Toast.makeText(context, "Post removed", Toast.LENGTH_SHORT).show()
-                            },
-                            onEditClick = { id, caption, hashtags, location ->
-                                viewModel.editPost(id, caption, hashtags, location)
-                                Toast.makeText(context, "Post updated", Toast.LENGTH_SHORT).show()
-                            },
-                            onPostViewed = { viewModel.recordPostView(detailPost.id) }
-                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(bottom = 96.dp)
+                        ) {
+                            PostCard(
+                                post = detailPost,
+                                currentUserId = state.currentUser.id,
+                                onLikeClick = { viewModel.toggleLikePost(detailPost.id) },
+                                onCommentClick = { viewModel.setSelectedPostComments(detailPost) },
+                                onRepostClick = { viewModel.toggleRepost(detailPost.id) },
+                                onShareClick = {
+                                    viewModel.sharePost(detailPost.id)
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(
+                                            Intent.EXTRA_TEXT,
+                                            "${detailPost.authorName} on LYVEL: ${detailPost.caption}"
+                                        )
+                                    }
+                                    context.startActivity(Intent.createChooser(shareIntent, "Share via LYVEL"))
+                                },
+                                onSaveClick = {
+                                    val wasSaved = detailPost.isSaved
+                                    viewModel.toggleSavePostOffline(context, detailPost)
+                                    Toast.makeText(
+                                        context,
+                                        if (!wasSaved) "Saving post for offline viewing..." else "Removed from Saved & Offline",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                onUserClick = { userId ->
+                                    viewModel.setSelectedPostDetail(null)
+                                    val user = state.creators.firstOrNull { it.id == userId }
+                                    if (user != null) {
+                                        viewModel.setViewingUserProfile(user)
+                                        currentTab = MainTab.PROFILE
+                                    } else {
+                                        scope.launch {
+                                            viewModel.loadUserProfileById(userId)?.let { fetched ->
+                                                viewModel.setViewingUserProfile(fetched)
+                                                currentTab = MainTab.PROFILE
+                                            }
+                                        }
+                                    }
+                                },
+                                onReportClick = { id, reason ->
+                                    viewModel.reportEntity(id, "POST", detailPost.caption.take(40), reason)
+                                    Toast.makeText(context, "Report submitted", Toast.LENGTH_SHORT).show()
+                                },
+                                onDeleteClick = { id ->
+                                    viewModel.deletePost(id)
+                                    viewModel.setSelectedPostDetail(null)
+                                    Toast.makeText(context, "Post removed", Toast.LENGTH_SHORT).show()
+                                },
+                                onEditClick = { id, caption, hashtags, location ->
+                                    viewModel.editPost(id, caption, hashtags, location)
+                                    Toast.makeText(context, "Post updated", Toast.LENGTH_SHORT).show()
+                                },
+                                onPostViewed = { viewModel.recordPostView(detailPost.id) }
+                            )
+                        }
                     }
                 }
             }
@@ -823,10 +844,21 @@ fun LyvelAppRoot(
                                 }
                             }
                             com.example.model.NotificationType.FOLLOW -> {
-                                val targetUser = state.creators.firstOrNull { it.id == (notif.targetUserId ?: notif.actor.id) }
+                                val targetUid = notif.targetUserId ?: notif.actor.id
+                                val targetUser = state.creators.firstOrNull { it.id == targetUid }
                                 if (targetUser != null) {
                                     viewModel.setViewingUserProfile(targetUser)
                                     currentTab = MainTab.PROFILE
+                                } else {
+                                    scope.launch {
+                                        val fetched = viewModel.loadUserProfileById(targetUid)
+                                        if (fetched != null) {
+                                            viewModel.setViewingUserProfile(fetched)
+                                            currentTab = MainTab.PROFILE
+                                        } else {
+                                            Toast.makeText(context, "Opening @${notif.actor.username}", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
                                 }
                             }
                             else -> {
@@ -836,12 +868,21 @@ fun LyvelAppRoot(
                                 if (targetPost != null) {
                                     viewModel.setSelectedPostDetail(targetPost)
                                 } else {
-                                    val creator = state.creators.firstOrNull { it.id == (notif.targetUserId ?: notif.actor.id) }
+                                    val targetUid = notif.targetUserId ?: notif.actor.id
+                                    val creator = state.creators.firstOrNull { it.id == targetUid }
                                     if (creator != null) {
                                         viewModel.setViewingUserProfile(creator)
                                         currentTab = MainTab.PROFILE
                                     } else {
-                                        Toast.makeText(context, "Opening ${notif.actor.username}", Toast.LENGTH_SHORT).show()
+                                        scope.launch {
+                                            val fetched = viewModel.loadUserProfileById(targetUid)
+                                            if (fetched != null) {
+                                                viewModel.setViewingUserProfile(fetched)
+                                                currentTab = MainTab.PROFILE
+                                            } else {
+                                                Toast.makeText(context, "Opening ${notif.actor.username}", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
                                     }
                                 }
                             }

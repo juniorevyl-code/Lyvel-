@@ -131,6 +131,8 @@ fun LyvelVideoPlayer(
                 (LayoutInflater.from(ctx).inflate(R.layout.lyvel_player_view, null) as PlayerView).apply {
                     player = exoPlayer
                     useController = showNativeController
+                    controllerAutoShow = showNativeController
+                    setKeepContentOnPlayerReset(false)
                     if (!showNativeController) hideController()
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                     layoutParams = ViewGroup.LayoutParams(
@@ -144,9 +146,13 @@ fun LyvelVideoPlayer(
                     view.player = exoPlayer
                 }
                 view.useController = showNativeController
+                view.controllerAutoShow = showNativeController
                 if (!showNativeController) {
                     view.hideController()
                 }
+            },
+            onRelease = { view ->
+                view.player = null
             },
             modifier = Modifier
                 .fillMaxSize()
@@ -214,22 +220,24 @@ fun LyvelVideoPlayer(
         }
 
         if (showCompactFeedControls) {
-            Row(
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = {
+                    .align(Alignment.BottomStart)
+                    .padding(start = 10.dp, bottom = 10.dp)
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable {
                         if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                    },
+                    }
+                    .testTag("video_play_pause_toggle")
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.62f))
-                        .testTag("video_play_pause_toggle")
+                        .background(Color.Black.copy(alpha = 0.65f))
                 ) {
                     Icon(
                         imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -238,44 +246,68 @@ fun LyvelVideoPlayer(
                         modifier = Modifier.size(20.dp)
                     )
                 }
+            }
 
-                IconButton(
-                    onClick = {
-                        isMuted = !isMuted
-                        exoPlayer.volume = if (isMuted) 0f else 1f
-                    },
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 10.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.62f))
+                        .clickable {
+                            isMuted = !isMuted
+                            exoPlayer.volume = if (isMuted) 0f else 1f
+                        }
                         .testTag("video_mute_toggle")
                 ) {
-                    Icon(
-                        imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                        contentDescription = if (isMuted) "Unmute" else "Mute",
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.65f))
+                    ) {
+                        Icon(
+                            imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = if (isMuted) "Unmute" else "Mute",
+                            tint = Color.White,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
                 }
 
                 if (onFullscreenClick != null) {
-                    IconButton(
-                        onClick = {
-                            exoPlayer.pause()
-                            onFullscreenClick()
-                        },
+                    Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.62f))
+                            .clickable {
+                                exoPlayer.pause()
+                                onFullscreenClick()
+                            }
                             .testTag("video_fullscreen_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Fullscreen,
-                            contentDescription = "Fullscreen",
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.65f))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Fullscreen,
+                                contentDescription = "Fullscreen",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -283,8 +315,11 @@ fun LyvelVideoPlayer(
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(
+                        top = if (showNativeController) 8.dp else 54.dp,
+                        end = 12.dp
+                    ),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (showNativeController) {
                     IconButton(
@@ -292,7 +327,7 @@ fun LyvelVideoPlayer(
                             if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
                         },
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(36.dp)
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.55f))
                     ) {
@@ -311,7 +346,7 @@ fun LyvelVideoPlayer(
                         exoPlayer.volume = if (isMuted) 0f else 1f
                     },
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(36.dp)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.55f))
                         .testTag("video_mute_toggle")

@@ -125,7 +125,7 @@ service cloud.firestore {
              data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 64 &&
              data.text is string && data.text.size() <= 2000 &&
              (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 2048)) &&
-             (!('mediaType' in data) || (data.mediaType is string && data.mediaType in ['image', 'video'])) &&
+             (!('mediaType' in data) || (data.mediaType is string && data.mediaType in ['image', 'video', 'audio'])) &&
              (!('cloudinaryPublicId' in data) || (data.cloudinaryPublicId is string && data.cloudinaryPublicId.size() <= 256)) &&
              data.read is bool &&
              (!('reactionEmoji' in data) || (data.reactionEmoji is string && data.reactionEmoji.size() <= 16));
@@ -154,7 +154,7 @@ service cloud.firestore {
               ('mediaUrl' in data && data.mediaUrl is string && data.mediaUrl.size() >= 1) ||
               ('deletedForEveryone' in data && data.deletedForEveryone == true)) &&
              (!('mediaUrl' in data) || data.mediaUrl == null || isValidMediaUrl(data.mediaUrl)) &&
-             (!('mediaType' in data) || (data.mediaType is string && data.mediaType in ['image', 'video'])) &&
+             (!('mediaType' in data) || (data.mediaType is string && data.mediaType in ['image', 'video', 'audio'])) &&
              (!('cloudinaryPublicId' in data) || (data.cloudinaryPublicId is string && data.cloudinaryPublicId.size() <= 256)) &&
              (!('clientId' in data) || (data.clientId is string && data.clientId.size() <= 128)) &&
              data.read is bool &&
@@ -210,6 +210,20 @@ service cloud.firestore {
              (!('chatId' in data) || (data.chatId is string && data.chatId.size() <= 128)) &&
              data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 500 &&
              data.status is string && data.status in ['PENDING', 'RESOLVED', 'DISMISSED'];
+    }
+
+    function isValidNotification(data) {
+      return data.type is string && data.type in ['LIKE', 'COMMENT', 'FOLLOW', 'MESSAGE', 'STORY_REACTION', 'LIVE', 'SYSTEM', 'DEVELOPER_UPDATE', 'CHANNEL_POST'] &&
+             data.actorId is string && data.actorId.size() >= 1 && data.actorId.size() <= 128 &&
+             data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 64 &&
+             (!('actorAvatar' in data) || (data.actorAvatar is string && data.actorAvatar.size() <= 2048)) &&
+             (!('actorVerified' in data) || data.actorVerified is bool) &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 300 &&
+             (!('targetPostId' in data) || data.targetPostId == null || (data.targetPostId is string && data.targetPostId.size() <= 128)) &&
+             (!('targetChatId' in data) || data.targetChatId == null || (data.targetChatId is string && data.targetChatId.size() <= 128)) &&
+             (!('targetUserId' in data) || data.targetUserId == null || (data.targetUserId is string && data.targetUserId.size() <= 128)) &&
+             data.read is bool &&
+             data.createdAtMs is int && data.createdAtMs >= 0;
     }
 
     match /usernames/{username} {
@@ -358,6 +372,52 @@ service cloud.firestore {
                          incoming().keys().hasOnly(['userId', 'postId', 'commentId', 'createdAt']) &&
                          incoming().createdAt is timestamp && incoming().createdAt <= request.time;
         allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(userId) && isValidId(commentId);
+      }
+
+      match /notifications/{notificationId} {
+        allow get, list: if isSignedIn() && request.auth.uid == userId && isValidId(userId);
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(notificationId) &&
+                         request.auth.uid != userId &&
+                         incoming().actorId == request.auth.uid &&
+                         !isBlocked(userId, request.auth.uid) &&
+                         !isBlocked(request.auth.uid, userId) &&
+                         isValidNotification(incoming()) &&
+                         incoming().read == false &&
+                         incoming().keys().hasAll([
+                           'type', 'actorId', 'actorName', 'message', 'read', 'createdAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'type', 'actorId', 'actorName', 'actorAvatar', 'actorVerified',
+                           'message', 'targetPostId', 'targetChatId', 'targetUserId',
+                           'read', 'createdAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(notificationId) &&
+                         (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         (
+                           (request.auth.uid == userId &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']) &&
+                            incoming().read is bool) ||
+                           (request.auth.uid != userId &&
+                            existing().actorId == request.auth.uid &&
+                            incoming().actorId == request.auth.uid &&
+                            !isBlocked(userId, request.auth.uid) &&
+                            !isBlocked(request.auth.uid, userId) &&
+                            isValidNotification(incoming()) &&
+                            incoming().read == false &&
+                            incoming().diff(existing()).affectedKeys().hasOnly([
+                              'type', 'actorId', 'actorName', 'actorAvatar', 'actorVerified',
+                              'message', 'targetPostId', 'targetChatId', 'targetUserId',
+                              'read', 'createdAtMs', 'updatedAt'
+                            ]))
+                         );
+        allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(userId) && isValidId(notificationId);
       }
     }
 

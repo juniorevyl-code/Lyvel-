@@ -101,7 +101,7 @@ exports.getSignedChatMediaUrl = onRequest(
       configureCloudinary();
 
       const publicId = String(req.query.publicId || req.body?.publicId || "").trim();
-      const resourceType = req.query.resourceType === "video" ? "video" : "image";
+      const resourceType = (req.query.resourceType === "video" || req.query.resourceType === "audio") ? "video" : "image";
       if (!publicId || !publicId.startsWith("lyvel_chats/")) {
         return res.status(400).json({ error: "Invalid chat media publicId" });
       }
@@ -277,7 +277,9 @@ exports.onChatMessageCreated = onDocumentCreated(
       ? rawText.slice(0, 180)
       : data.mediaType === "video"
         ? "Sent a video"
-        : "Sent a photo";
+        : data.mediaType === "audio"
+          ? "Sent a voice message"
+          : "Sent a photo";
 
     await Promise.all(
       recipients.map(async (recipientId) => {

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,6 +47,7 @@ import com.example.media.MediaUploadHelper
 import com.example.media.PendingMediaUpload
 import com.example.media.PendingUploadKind
 import com.example.media.PendingUploadStatus
+import com.example.model.ChatFormatUtils
 import com.example.model.ChatThread
 import com.example.model.DirectMessage
 import com.example.model.MessageSendStatus
@@ -56,6 +58,7 @@ import com.example.notifications.LyvelNotificationHelper
 import com.example.ui.components.CameraCaptureModal
 import com.example.ui.components.ConnectionStatusPill
 import com.example.ui.components.LyvelAvatar
+import com.example.ui.components.LyvelMediaPermissions
 import com.example.ui.components.OfflineConnectionBanner
 import com.example.ui.theme.LocalLyvelAppearance
 import com.example.ui.theme.LyvelGreen
@@ -115,6 +118,9 @@ fun MessagesScreen(
             },
             onSendMediaMessage = { uriString, isVideo ->
                 viewModel.sendMediaMessage(context, thread.id, uriString, isVideo)
+            },
+            onSendVoiceNote = { audioFilePath ->
+                viewModel.sendVoiceNoteMessage(context, thread.id, audioFilePath)
             },
             onRetryPendingUpload = { uploadId ->
                 scope.launch {
@@ -726,6 +732,7 @@ private fun ChatRoomView(
     onToggleMessageRead: (String, Boolean) -> Unit,
     onSendMessage: (String, String?) -> Unit,
     onSendMediaMessage: suspend (String, Boolean) -> Result<Unit>,
+    onSendVoiceNote: suspend (String) -> Result<Unit>,
     onRetryPendingUpload: (String) -> Unit,
     onDismissPendingUpload: (String) -> Unit,
     onRetryMessage: (String) -> Unit,
@@ -749,6 +756,11 @@ private fun ChatRoomView(
     var isUploadingMedia by remember { mutableStateOf(false) }
     var showChatCamera by remember { mutableStateOf(false) }
 
+    var isRecordingVoice by remember { mutableStateOf(false) }
+    var recordingSeconds by remember { mutableIntStateOf(0) }
+    var recordingFilePath by remember { mutableStateOf<String?>(null) }
+    var mediaRecorder by remember { mutableStateOf<android.media.MediaRecorder?>(null) }
+
     val nowMs by produceState(initialValue = System.currentTimeMillis()) {
         while (true) {
             kotlinx.coroutines.delay(10_000L)
@@ -756,9 +768,106 @@ private fun ChatRoomView(
         }
     }
 
+    fun releaseRecorder() {
+        runCatching { mediaRecorder?.stop() }
+        runCatching { mediaRecorder?.release() }
+        mediaRecorder = null
+    }
+
+    fun startVoiceRecording() {
+        val outFile = java.io.File(context.cacheDir, "lyvel_voice_${System.currentTimeMillis()}.m4a")
+        val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            android.media.MediaRecorder(context)
+        } else {
+            @Suppress("DEPRECATION")
+            android.media.MediaRecorder()
+        }
+        runCatching {
+            recorder.apply {
+                setAudioSource(android.media.MediaRecorder.AudioSource.MIC)
+                setOutputFormat(android.media.MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(android.media.MediaRecorder.AudioEncoder.AAC)
+                setAudioEncodingBitRate(96_000)
+                setAudioSamplingRate(44_100)
+                setOutputFile(outFile.absolutePath)
+                prepare()
+                start()
+            }
+            mediaRecorder = recorder
+            recordingFilePath = outFile.absolutePath
+            recordingSeconds = 0
+            isRecordingVoice = true
+        }.onFailure { e ->
+            runCatching { recorder.release() }
+            runCatching { outFile.delete() }
+            Toast.makeText(
+                context,
+                "Could not start voice recording: ${e.message ?: "Microphone unavailable"}",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    fun stopAndSendVoiceRecording() {
+        val path = recordingFilePath
+        isRecordingVoice = false
+        recordingFilePath = null
+        runCatching { mediaRecorder?.stop() }
+        runCatching { mediaRecorder?.release() }
+        mediaRecorder = null
+        if (!path.isNullOrBlank()) {
+            val recordedFile = java.io.File(path)
+            if (recordedFile.exists() && recordedFile.length() > 0L) {
+                scope.launch {
+                    isUploadingMedia = true
+                    val res = onSendVoiceNote(path)
+                    isUploadingMedia = false
+                    runCatching { recordedFile.delete() }
+                    if (res.isFailure) {
+                        val friendly = MediaUploadHelper.friendlyUploadErrorMessage(res.exceptionOrNull())
+                        if (friendly != MediaUploadHelper.FRIENDLY_NO_INTERNET_MESSAGE) {
+                            Toast.makeText(context, friendly, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            } else {
+                runCatching { recordedFile.delete() }
+                Toast.makeText(context, "Voice note too short", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun cancelVoiceRecording() {
+        val path = recordingFilePath
+        isRecordingVoice = false
+        recordingFilePath = null
+        releaseRecorder()
+        if (!path.isNullOrBlank()) {
+            runCatching { java.io.File(path).delete() }
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startVoiceRecording()
+        } else {
+            Toast.makeText(context, "Microphone permission is required for voice notes", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    LaunchedEffect(isRecordingVoice) {
+        while (isRecordingVoice) {
+            kotlinx.coroutines.delay(1000L)
+            recordingSeconds += 1
+        }
+    }
+
     DisposableEffect(thread.id) {
         ActiveChatTracker.activeChatId = thread.id
         onDispose {
+            releaseRecorder()
             if (ActiveChatTracker.activeChatId == thread.id) {
                 ActiveChatTracker.activeChatId = null
             }
@@ -815,219 +924,103 @@ private fun ChatRoomView(
         chatColorBackgrounds.firstOrNull { it.id == chatAppearance.bgColorId }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        LyvelAvatar(avatarUrl = thread.otherUser.avatarUrl, size = 36.dp)
-                        Column {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = thread.groupName ?: thread.otherUser.username,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                if (thread.isMutedFor(currentUser.id)) {
-                                    Icon(
-                                        imageVector = Icons.Default.NotificationsOff,
-                                        contentDescription = "Muted",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-                            }
-                            val effectiveOnline = PresenceUtils.isEffectivelyOnline(thread.isOnline, thread.otherLastSeenMs, nowMs)
-                            Text(
-                                text = when {
-                                    isOtherBlocked -> "Blocked user"
-                                    isOwnerBroadcastGroup && isDeveloper -> "Developer Controls • ${thread.participants.size} members joined"
-                                    isOwnerBroadcastGroup -> "Official LYVEL Updates (Read-Only)"
-                                    else -> PresenceUtils.formatChatPresence(thread.isOnline, thread.otherLastSeenMs, nowMs)
-                                },
-                                fontSize = 11.sp,
-                                color = when {
-                                    isOtherBlocked -> MaterialTheme.colorScheme.error
-                                    effectiveOnline -> LyvelGreen
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                            )
-                        }
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                actions = {
-                    ConnectionStatusPill(
-                        connectionStatus = connectionStatus,
-                        onClick = onRefresh
-                    )
-                    IconButton(
-                        onClick = { showChatOptions = true },
-                        modifier = Modifier.testTag("chat_customize_bg_button")
-                    ) {
-                        Icon(Icons.Default.Wallpaper, contentDescription = "Change Chat Background")
-                    }
-                    IconButton(onClick = { showChatOptions = true }) {
-                        Icon(Icons.Default.MoreVert, contentDescription = "Options")
-                    }
-                }
-            )
-        },
-        bottomBar = {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 6.dp,
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .imePadding()
+            .testTag("chat_room_view")
+    ) {
+        // Custom unclipped Chat Header with single live presence status
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp,
+            shadowElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
+                    .statusBarsPadding()
+                    .heightIn(min = 68.dp)
+                    .padding(horizontal = 6.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (isOwnerBroadcastGroup && !isDeveloper) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp)
-                            .testTag("developer_channel_readonly_banner"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "🔒 Official LYVEL Developer Channel — Read-only updates. Member list & replies are private.",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                } else if (isOtherBlocked) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "You blocked @${thread.otherUser.username}",
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.error,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        OutlinedButton(onClick = { onUnblockUser(thread.otherUser.id) }) {
-                            Text("Unblock")
-                        }
-                    }
-                } else {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        if (inputText.length >= 1500) {
-                            Text(
-                                text = "${inputText.length}/2000",
-                                fontSize = 11.sp,
-                                color = if (inputText.length >= 1950) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier
-                                    .align(Alignment.End)
-                                    .padding(end = 18.dp, top = 4.dp)
-                            )
-                        }
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.testTag("chat_back_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 6.dp)
+                ) {
+                    LyvelAvatar(avatarUrl = thread.otherUser.avatarUrl, size = 38.dp)
+                    Column(modifier = Modifier.weight(1f)) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            IconButton(
-                                enabled = !isUploadingMedia,
-                                onClick = {
-                                    mediaAttachmentLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                                    )
-                                }
-                            ) {
-                                if (isUploadingMedia) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(20.dp),
-                                        strokeWidth = 2.dp
-                                    )
-                                } else {
-                                    Icon(Icons.Outlined.Image, contentDescription = "Attach Photo or Video", tint = MaterialTheme.colorScheme.primary)
-                                }
-                            }
-
-                            IconButton(
-                                enabled = !isUploadingMedia,
-                                onClick = { showChatCamera = true },
-                                modifier = Modifier.testTag("chat_camera_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.PhotoCamera,
-                                    contentDescription = "Camera Photo or Video",
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            }
-
-                            OutlinedTextField(
-                                value = inputText,
-                                onValueChange = { next ->
-                                    if (next.length <= 2000) {
-                                        inputText = next
-                                    } else {
-                                        inputText = next.take(2000)
-                                        Toast.makeText(context, "Max message length is 2000 characters", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                placeholder = { Text(if (isOwnerBroadcastGroup) "Post developer update..." else "Message...", fontSize = 14.sp) },
-                                maxLines = 4,
-                                shape = RoundedCornerShape(24.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                    unfocusedBorderColor = Color.Transparent
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("chat_input_field")
+                            Text(
+                                text = thread.groupName ?: thread.otherUser.username,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
-
-                            IconButton(
-                                onClick = {
-                                    if (inputText.isNotBlank()) {
-                                        onSendMessage(inputText, null)
-                                        inputText = ""
-                                    }
-                                },
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary)
-                                    .testTag("chat_send_button")
-                            ) {
+                            if (thread.isMutedFor(currentUser.id)) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = "Send",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
+                                    imageVector = Icons.Default.NotificationsOff,
+                                    contentDescription = "Muted",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
                                 )
                             }
                         }
+                        val effectiveOnline = PresenceUtils.isEffectivelyOnline(thread.isOnline, thread.otherLastSeenMs, nowMs)
+                        Text(
+                            text = when {
+                                isOtherBlocked -> "Blocked user"
+                                isOwnerBroadcastGroup && isDeveloper -> "Developer Controls • ${thread.participants.size} members joined"
+                                isOwnerBroadcastGroup -> "Official LYVEL Updates (Read-Only)"
+                                else -> PresenceUtils.formatChatPresence(thread.isOnline, thread.otherLastSeenMs, nowMs)
+                            },
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = when {
+                                isOtherBlocked -> MaterialTheme.colorScheme.error
+                                effectiveOnline -> LyvelGreen
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.testTag("chat_header_presence")
+                        )
                     }
+                }
+
+                IconButton(
+                    onClick = { showChatOptions = true },
+                    modifier = Modifier.testTag("chat_customize_bg_button")
+                ) {
+                    Icon(Icons.Default.Wallpaper, contentDescription = "Change Chat Background")
+                }
+                IconButton(onClick = { showChatOptions = true }) {
+                    Icon(Icons.Default.MoreVert, contentDescription = "Options")
                 }
             }
         }
-    ) { padding ->
+
+        // Chat Messages Area
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
+                .weight(1f)
+                .fillMaxWidth()
                 .then(
                     if (chatAppearance.bgMode == ChatBgMode.COLOR && selectedBgColor != null) {
                         Modifier.background(selectedBgColor.color)
@@ -1175,7 +1168,33 @@ private fun ChatRoomView(
                     }
                 }
 
-                items(messages, key = { it.id }) { msg ->
+                itemsIndexed(messages, key = { _, msg -> msg.id }) { index, msg ->
+                    val showDayHeader = index == 0 ||
+                        !ChatFormatUtils.isSameCalendarDay(messages[index - 1].timestamp, msg.timestamp)
+
+                    if (showDayHeader) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.88f),
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("chat_day_separator_${msg.id}")
+                            ) {
+                                Text(
+                                    text = ChatFormatUtils.formatChatDayLabel(msg.timestamp, nowMs),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+
                     val isMe = msg.senderId == currentUser.id || msg.senderId == "user_me"
                     val effectiveTextBgPreset = if (chatAppearance.incomingTextBgPreset != TextBackgroundPreset.NONE) {
                         chatAppearance.incomingTextBgPreset
@@ -1183,9 +1202,9 @@ private fun ChatRoomView(
                         globalAppearance.textBackgroundPreset
                     }
                     val incomingBubbleColor = if (effectiveTextBgPreset != TextBackgroundPreset.NONE) {
-                        effectiveTextBgPreset.baseColor.copy(alpha = 0.88f)
+                        effectiveTextBgPreset.baseColor.copy(alpha = 0.94f)
                     } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f)
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.95f)
                     }
                     val incomingTextColor = if (effectiveTextBgPreset != TextBackgroundPreset.NONE) {
                         effectiveTextBgPreset.forcedTextColor ?: MaterialTheme.colorScheme.onSurface
@@ -1210,7 +1229,7 @@ private fun ChatRoomView(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .widthIn(max = 280.dp)
+                                    .widthIn(min = 84.dp, max = 285.dp)
                                     .clip(
                                         RoundedCornerShape(
                                             topStart = 16.dp,
@@ -1226,104 +1245,115 @@ private fun ChatRoomView(
                                             Modifier.background(incomingBubbleColor)
                                         }
                                     )
-                                    .clickable { selectedMessageForOptions = msg }
-                                    .padding(horizontal = 14.dp, vertical = 9.dp)
+                                    .clickable {
+                                        if (isMe && msg.sendStatus == MessageSendStatus.FAILED) {
+                                            onRetryMessage(msg.id)
+                                        } else {
+                                            selectedMessageForOptions = msg
+                                        }
+                                    }
+                                    .padding(horizontal = 13.dp, vertical = 8.dp)
                             ) {
                                 Column {
                                     if (msg.mediaUrl != null) {
-                                        val isChatVideo = msg.mediaType == "video" ||
-                                            com.example.media.MediaUploadHelper.isVideoUri(context, msg.mediaUrl)
-                                        if (isChatVideo) {
-                                            com.example.ui.components.LyvelVideoPlayer(
-                                                videoUrl = msg.mediaUrl,
-                                                autoPlay = false,
-                                                initiallyMuted = true,
-                                                showNativeController = true,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(180.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
+                                        val isAudioNote = msg.mediaType == "audio"
+                                        val isChatVideo = !isAudioNote && (
+                                            msg.mediaType == "video" ||
+                                                com.example.media.MediaUploadHelper.isVideoUri(context, msg.mediaUrl)
                                             )
-                                        } else {
-                                            AsyncImage(
-                                                model = com.example.media.MediaUploadHelper.optimizeCloudinaryUrl(
-                                                    url = msg.mediaUrl,
-                                                    maxWidth = 800
-                                                ),
-                                                contentDescription = "Message media",
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(160.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
-                                            )
+                                        when {
+                                            isAudioNote -> {
+                                                VoiceNoteBubblePlayer(
+                                                    audioUrl = msg.mediaUrl,
+                                                    isMe = isMe,
+                                                    contentColor = if (isMe) Color.White else incomingTextColor
+                                                )
+                                            }
+                                            isChatVideo -> {
+                                                com.example.ui.components.LyvelVideoPlayer(
+                                                    videoUrl = msg.mediaUrl,
+                                                    autoPlay = false,
+                                                    initiallyMuted = true,
+                                                    showNativeController = true,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(180.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                )
+                                            }
+                                            else -> {
+                                                AsyncImage(
+                                                    model = com.example.media.MediaUploadHelper.optimizeCloudinaryUrl(
+                                                        url = msg.mediaUrl,
+                                                        maxWidth = 800
+                                                    ),
+                                                    contentDescription = "Message media",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(160.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                )
+                                            }
                                         }
-                                        if (msg.text.isNotBlank()) {
+                                        if (msg.text.isNotBlank() && msg.mediaType != "audio") {
                                             Spacer(modifier = Modifier.height(6.dp))
                                         }
                                     }
-                                    if (msg.text.isNotBlank()) {
+                                    if (msg.text.isNotBlank() && msg.mediaType != "audio") {
                                         Text(
                                             text = msg.text,
                                             color = if (isMe) Color.White else incomingTextColor,
                                             fontSize = 14.sp
                                         )
                                     }
-                                }
-                            }
 
-                            // Send / Delivered / Read / Failed indicator for sent messages
-                            if (isMe) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.padding(top = 2.dp, start = 4.dp, end = 4.dp)
-                                ) {
-                                    val isFailed = msg.sendStatus == MessageSendStatus.FAILED
-                                    val statusText = when {
-                                        isFailed -> "Failed • Tap to retry"
-                                        msg.sendStatus == MessageSendStatus.SENDING -> "Sending..."
-                                        msg.sendStatus == MessageSendStatus.READ || msg.isRead -> "Read ✓✓"
-                                        msg.sendStatus == MessageSendStatus.DELIVERED -> "Delivered ✓✓"
-                                        msg.sendStatus == MessageSendStatus.SENT || msg.isDelivered -> "Sent ✓"
-                                        else -> "Sending..."
-                                    }
-                                    val statusColor = when {
-                                        isFailed -> MaterialTheme.colorScheme.error
-                                        msg.sendStatus == MessageSendStatus.READ || msg.isRead -> LyvelGreen
-                                        msg.sendStatus == MessageSendStatus.DELIVERED || msg.sendStatus == MessageSendStatus.SENT || msg.isDelivered ->
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-                                    }
-
-                                    Text(
-                                        text = statusText,
-                                        fontSize = 10.sp,
-                                        fontWeight = if (isFailed) FontWeight.Bold else FontWeight.Normal,
-                                        color = statusColor,
+                                    // Timestamp + Delivery/Read Ticks inside the bubble
+                                    val timeLabel = ChatFormatUtils.formatChatMessageTime(msg.timestamp)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                                         modifier = Modifier
-                                            .then(
-                                                if (isFailed) Modifier.clickable { onRetryMessage(msg.id) }
-                                                else Modifier
-                                            )
-                                            .testTag("message_read_status_${msg.id}")
-                                    )
-
-                                    if (msg.reactionEmoji != null) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.surfaceVariant,
-                                            modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.surface, CircleShape)
-                                        ) {
+                                            .align(Alignment.End)
+                                            .padding(top = 3.dp)
+                                    ) {
+                                        Text(
+                                            text = timeLabel,
+                                            fontSize = 10.sp,
+                                            color = if (isMe) {
+                                                Color.White.copy(alpha = 0.8f)
+                                            } else {
+                                                incomingTextColor.copy(alpha = 0.65f)
+                                            }
+                                        )
+                                        if (isMe) {
+                                            val isFailed = msg.sendStatus == MessageSendStatus.FAILED
+                                            val tickText = when {
+                                                isFailed -> "! Retry"
+                                                msg.sendStatus == MessageSendStatus.SENDING -> "…"
+                                                msg.sendStatus == MessageSendStatus.READ || msg.isRead -> "✓✓"
+                                                msg.sendStatus == MessageSendStatus.DELIVERED -> "✓✓"
+                                                msg.sendStatus == MessageSendStatus.SENT || msg.isDelivered -> "✓"
+                                                else -> "…"
+                                            }
+                                            val tickColor = when {
+                                                isFailed -> Color(0xFFFCA5A5)
+                                                msg.sendStatus == MessageSendStatus.READ || msg.isRead -> Color(0xFF7DD3FC)
+                                                else -> Color.White.copy(alpha = 0.82f)
+                                            }
                                             Text(
-                                                text = msg.reactionEmoji,
-                                                fontSize = 12.sp,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                text = tickText,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = tickColor,
+                                                modifier = Modifier.testTag("message_read_status_${msg.id}")
                                             )
                                         }
                                     }
                                 }
-                            } else if (msg.reactionEmoji != null) {
+                            }
+
+                            if (msg.reactionEmoji != null) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.padding(top = 2.dp, start = 4.dp, end = 4.dp)
@@ -1344,6 +1374,219 @@ private fun ChatRoomView(
                         }
                     }
                 }
+                }
+            }
+        }
+        }
+
+        // Bottom Chat Input Bar (sits cleanly above keyboard/nav bar with zero black strip)
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(
+                    WindowInsets.navigationBars.only(WindowInsetsSides.Bottom).exclude(WindowInsets.ime)
+                )
+        ) {
+            if (isOwnerBroadcastGroup && !isDeveloper) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp)
+                        .testTag("developer_channel_readonly_banner"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "🔒 Official LYVEL Developer Channel — Read-only updates. Member list & replies are private.",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            } else if (isOtherBlocked) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "You blocked @${thread.otherUser.username}",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    OutlinedButton(onClick = { onUnblockUser(thread.otherUser.id) }) {
+                        Text("Unblock")
+                    }
+                }
+            } else if (isRecordingVoice) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFEF4444))
+                    )
+                    Text(
+                        text = "Recording voice note ${ChatFormatUtils.formatVoiceDuration(recordingSeconds)}",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = { cancelVoiceRecording() },
+                        modifier = Modifier.testTag("chat_voice_cancel_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "Cancel Voice Recording",
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    IconButton(
+                        onClick = { stopAndSendVoiceRecording() },
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(LyvelSunsetCoral)
+                            .testTag("chat_voice_send_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            contentDescription = "Send Voice Note",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            } else {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (inputText.length >= 1500) {
+                        Text(
+                            text = "${inputText.length}/2000",
+                            fontSize = 11.sp,
+                            color = if (inputText.length >= 1950) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .align(Alignment.End)
+                                .padding(end = 18.dp, top = 4.dp)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        IconButton(
+                            enabled = !isUploadingMedia,
+                            onClick = {
+                                mediaAttachmentLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                )
+                            }
+                        ) {
+                            if (isUploadingMedia) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(Icons.Outlined.Image, contentDescription = "Attach Photo or Video", tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+
+                        IconButton(
+                            enabled = !isUploadingMedia,
+                            onClick = { showChatCamera = true },
+                            modifier = Modifier.testTag("chat_camera_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PhotoCamera,
+                                contentDescription = "Camera Photo or Video",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = inputText,
+                            onValueChange = { next ->
+                                if (next.length <= 2000) {
+                                    inputText = next
+                                } else {
+                                    inputText = next.take(2000)
+                                    Toast.makeText(context, "Max message length is 2000 characters", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            placeholder = { Text(if (isOwnerBroadcastGroup) "Post developer update..." else "Message...", fontSize = 14.sp) },
+                            maxLines = 4,
+                            shape = RoundedCornerShape(24.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                unfocusedBorderColor = Color.Transparent
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("chat_input_field")
+                        )
+
+                        IconButton(
+                            enabled = !isUploadingMedia,
+                            onClick = {
+                                if (LyvelMediaPermissions.hasMicPermission(context)) {
+                                    startVoiceRecording()
+                                } else {
+                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            },
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .testTag("chat_voice_mic_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Mic,
+                                contentDescription = "Record Voice Note",
+                                tint = LyvelSunsetCoral,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = {
+                                if (inputText.isNotBlank()) {
+                                    onSendMessage(inputText, null)
+                                    inputText = ""
+                                }
+                            },
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                                .testTag("chat_send_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                contentDescription = "Send",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1545,6 +1788,154 @@ private fun ChatRoomView(
                     uploadAndSendChatMedia(uriString, isVideo)
                 },
                 onClose = { showChatCamera = false }
+            )
+        }
+}
+
+@Composable
+private fun VoiceNoteBubblePlayer(
+    audioUrl: String,
+    isMe: Boolean,
+    contentColor: Color
+) {
+    val context = LocalContext.current
+    var isPlaying by remember(audioUrl) { mutableStateOf(false) }
+    var isPreparing by remember(audioUrl) { mutableStateOf(false) }
+    var durationMs by remember(audioUrl) { mutableIntStateOf(0) }
+    var positionMs by remember(audioUrl) { mutableIntStateOf(0) }
+    var mediaPlayer by remember(audioUrl) { mutableStateOf<android.media.MediaPlayer?>(null) }
+
+    DisposableEffect(audioUrl) {
+        onDispose {
+            runCatching { mediaPlayer?.stop() }
+            runCatching { mediaPlayer?.release() }
+            mediaPlayer = null
+        }
+    }
+
+    LaunchedEffect(isPlaying, mediaPlayer) {
+        while (isPlaying) {
+            val mp = mediaPlayer
+            if (mp != null && runCatching { mp.isPlaying }.getOrDefault(false)) {
+                positionMs = runCatching { mp.currentPosition }.getOrDefault(positionMs)
+                val total = runCatching { mp.duration }.getOrDefault(0)
+                if (total > 0) durationMs = total
+            }
+            kotlinx.coroutines.delay(150L)
+        }
+    }
+
+    fun togglePlayback() {
+        val current = mediaPlayer
+        if (current != null) {
+            if (isPlaying) {
+                runCatching { current.pause() }
+                isPlaying = false
+            } else {
+                runCatching { current.start() }
+                isPlaying = true
+            }
+            return
+        }
+        isPreparing = true
+        val mp = android.media.MediaPlayer()
+        mediaPlayer = mp
+        runCatching {
+            mp.setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .build()
+            )
+            mp.setDataSource(audioUrl)
+            mp.setOnPreparedListener { player ->
+                isPreparing = false
+                durationMs = player.duration.coerceAtLeast(0)
+                player.start()
+                isPlaying = true
+            }
+            mp.setOnCompletionListener { player ->
+                isPlaying = false
+                positionMs = 0
+                runCatching { player.seekTo(0) }
+            }
+            mp.setOnErrorListener { _, _, _ ->
+                isPreparing = false
+                isPlaying = false
+                Toast.makeText(context, "Unable to play voice note", Toast.LENGTH_SHORT).show()
+                true
+            }
+            mp.prepareAsync()
+        }.onFailure {
+            isPreparing = false
+            isPlaying = false
+            runCatching { mp.release() }
+            mediaPlayer = null
+            Toast.makeText(context, "Unable to load voice note", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val progress = if (durationMs > 0) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+    val displaySeconds = if (isPlaying || positionMs > 0) {
+        (positionMs / 1000)
+    } else if (durationMs > 0) {
+        (durationMs / 1000)
+    } else {
+        0
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .widthIn(min = 180.dp, max = 230.dp)
+            .padding(vertical = 2.dp)
+            .testTag("chat_voice_note_player")
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(
+                    if (isMe) Color.White.copy(alpha = 0.22f)
+                    else MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                )
+                .clickable(enabled = !isPreparing) { togglePlayback() }
+        ) {
+            if (isPreparing) {
+                CircularProgressIndicator(
+                    color = contentColor,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(18.dp)
+                )
+            } else {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = if (isPlaying) "Pause Voice Note" else "Play Voice Note",
+                    tint = contentColor,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            LinearProgressIndicator(
+                progress = { progress },
+                color = contentColor,
+                trackColor = contentColor.copy(alpha = 0.28f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(CircleShape)
+            )
+            Text(
+                text = if (durationMs > 0 || isPlaying) {
+                    "Voice • ${ChatFormatUtils.formatVoiceDuration(displaySeconds)}"
+                } else {
+                    "Voice message"
+                },
+                fontSize = 11.sp,
+                color = contentColor.copy(alpha = 0.86f)
             )
         }
     }

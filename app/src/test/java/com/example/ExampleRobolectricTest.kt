@@ -149,6 +149,20 @@ class LyvelSocialRepositoryTest {
         // Empty login credentials
         val emptyLogin = authRepo.login("", "")
         assertTrue(emptyLogin is LoginOutcome.Error)
+        assertEquals("Wrong username or password", (emptyLogin as LoginOutcome.Error).message)
+
+        // Username + Password only sign up validation
+        val shortPassword = authRepo.signUp("new_user", "123")
+        assertTrue(shortPassword is LoginOutcome.Error)
+        assertEquals("Password must be at least 6 characters.", (shortPassword as LoginOutcome.Error).message)
+
+        val shortUsername = authRepo.signUp("ab", "pass123")
+        assertTrue(shortUsername is LoginOutcome.Error)
+        assertEquals("Username must be at least 3 characters.", (shortUsername as LoginOutcome.Error).message)
+
+        val validUsernamePass = authRepo.signUp("alex_new", "secret123")
+        assertTrue(validUsernamePass is LoginOutcome.Error)
+        assertEquals("System context unavailable.", (validUsernamePass as LoginOutcome.Error).message)
     }
 
     @Test

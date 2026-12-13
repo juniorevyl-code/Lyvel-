@@ -50,6 +50,9 @@ fun ExploreScreen(
     val state by viewModel.state.collectAsState()
     val focusManager = LocalFocusManager.current
     var searchText by remember { mutableStateOf(state.searchQuery) }
+    LaunchedEffect(Unit) {
+        viewModel.refreshCreatorsFollowStatsAsync()
+    }
     val categories = listOf(
         "All",
         "For You ✨",
@@ -102,9 +105,13 @@ fun ExploreScreen(
         }
     }
 
-    val matchingUsers = remember(state.creators, searchText) {
+    val recommendedCreators = remember(state.creators, state.currentUser.id) {
+        state.creators.filter { it.id != state.currentUser.id }
+    }
+
+    val matchingUsers = remember(recommendedCreators, searchText) {
         if (searchText.isBlank()) emptyList()
-        else state.creators.filter {
+        else recommendedCreators.filter {
             it.username.contains(searchText, ignoreCase = true) ||
                     it.fullName.contains(searchText, ignoreCase = true)
         }
@@ -277,7 +284,7 @@ fun ExploreScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                items(state.creators, key = { it.id }) { creator ->
+                items(recommendedCreators, key = { it.id }) { creator ->
                     ElevatedCard(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier

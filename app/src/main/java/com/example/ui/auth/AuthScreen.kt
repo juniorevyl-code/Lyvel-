@@ -195,13 +195,11 @@ private fun LoginFormContent(
     onForgotPassword: () -> Unit,
     onSwitchToSignUp: () -> Unit
 ) {
-    val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    var usernameOrEmail by remember { mutableStateOf("") }
+    var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
-    var isGoogleLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     Column(
@@ -221,7 +219,7 @@ private fun LoginFormContent(
             color = Color.White
         )
         Text(
-            text = "Enter your username or email and password",
+            text = "Enter your username and password",
             fontSize = 13.sp,
             color = Color.White.copy(alpha = 0.65f),
             textAlign = TextAlign.Center
@@ -230,9 +228,10 @@ private fun LoginFormContent(
         Spacer(modifier = Modifier.height(28.dp))
 
         OutlinedTextField(
-            value = usernameOrEmail,
-            onValueChange = { usernameOrEmail = it; errorMessage = null },
-            label = { Text("Username or Email") },
+            value = username,
+            onValueChange = { username = it; errorMessage = null },
+            label = { Text("Username") },
+            placeholder = { Text("e.g. alex_dev", color = Color.Gray) },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
             colors = OutlinedTextFieldDefaults.colors(
@@ -307,13 +306,9 @@ private fun LoginFormContent(
 
         Button(
             onClick = {
-                val identifier = usernameOrEmail.trim()
-                if (identifier.isBlank()) {
-                    errorMessage = "Please enter your username or email."
-                    return@Button
-                }
-                if (password.isBlank()) {
-                    errorMessage = "Please enter your password."
+                val identifier = username.trim()
+                if (identifier.isBlank() || password.isBlank()) {
+                    errorMessage = "Wrong username or password"
                     return@Button
                 }
 
@@ -322,16 +317,13 @@ private fun LoginFormContent(
                     errorMessage = null
                     when (val outcome = viewModel.login(identifier, password)) {
                         is LoginOutcome.Success -> onLoginSuccess()
-                        is LoginOutcome.NeedsEmailVerification -> {
-                            Toast.makeText(context, "Please verify your email address first.", Toast.LENGTH_LONG).show()
-                            viewModel.navigateTo(AuthScreenState.VerifyEmail(outcome.email))
-                        }
+                        is LoginOutcome.NeedsEmailVerification -> onLoginSuccess()
                         is LoginOutcome.Error -> errorMessage = outcome.message
                     }
                     isLoading = false
                 }
             },
-            enabled = !isLoading && !isGoogleLoading,
+            enabled = !isLoading,
             colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
             shape = RoundedCornerShape(26.dp),
             modifier = Modifier
@@ -343,45 +335,6 @@ private fun LoginFormContent(
                 CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
             } else {
                 Text("Log In", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
-            }
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        OutlinedButton(
-            onClick = {
-                isGoogleLoading = true
-                GoogleSignInHelper.performGoogleSignIn(
-                    context = context,
-                    scope = coroutineScope,
-                    onSuccess = {
-                        coroutineScope.launch {
-                            viewModel.syncGoogleUser()
-                            isGoogleLoading = false
-                            onLoginSuccess()
-                        }
-                    },
-                    onError = { errorMsg ->
-                        isGoogleLoading = false
-                        errorMessage = errorMsg
-                    },
-                    onCancelled = {
-                        isGoogleLoading = false
-                    }
-                )
-            },
-            enabled = !isLoading && !isGoogleLoading,
-            shape = RoundedCornerShape(26.dp),
-            border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(50.dp)
-                .testTag("google_login_btn")
-        ) {
-            if (isGoogleLoading) {
-                CircularProgressIndicator(color = Color.White, modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
-            } else {
-                Text("Continue with Google", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
             }
         }
 
@@ -414,18 +367,12 @@ private fun SignUpFormContent(
     onSignUpSuccess: () -> Unit,
     onSwitchToLogin: () -> Unit
 ) {
-    val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
-    var fullName by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
-    var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var confirmPassword by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
-    var confirmPasswordVisible by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
-    var isGoogleLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     Column(
@@ -451,7 +398,7 @@ private fun SignUpFormContent(
             textAlign = TextAlign.Center
         )
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(28.dp))
 
         // Username
         OutlinedTextField(
@@ -474,36 +421,13 @@ private fun SignUpFormContent(
                 .testTag("signup_username_input")
         )
 
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // Email
-        OutlinedTextField(
-            value = email,
-            onValueChange = { email = it; errorMessage = null },
-            label = { Text("Email") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-            shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = Color(0xFF1A1C28),
-                unfocusedContainerColor = Color(0xFF1A1C28),
-                focusedTextColor = Color.White,
-                unfocusedTextColor = Color.White,
-                focusedBorderColor = LyvelSunsetCoral,
-                unfocusedBorderColor = Color.Transparent
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("signup_email_input")
-        )
-
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
         // Password
         OutlinedTextField(
             value = password,
             onValueChange = { password = it; errorMessage = null },
-            label = { Text("Password (6+ characters)", maxLines = 1) },
+            label = { Text("Password (6+ characters)") },
             singleLine = true,
             visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -530,63 +454,8 @@ private fun SignUpFormContent(
                 .testTag("signup_password_input")
         )
 
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // Confirm Password
-        OutlinedTextField(
-            value = confirmPassword,
-            onValueChange = { confirmPassword = it; errorMessage = null },
-            label = { Text("Confirm Password") },
-            singleLine = true,
-            visualTransformation = if (confirmPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            trailingIcon = {
-                IconButton(onClick = { confirmPasswordVisible = !confirmPasswordVisible }) {
-                    Icon(
-                        imageVector = if (confirmPasswordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                        contentDescription = "Toggle confirm password visibility",
-                        tint = Color.White.copy(alpha = 0.6f)
-                    )
-                }
-            },
-            shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = Color(0xFF1A1C28),
-                unfocusedContainerColor = Color(0xFF1A1C28),
-                focusedTextColor = Color.White,
-                unfocusedTextColor = Color.White,
-                focusedBorderColor = LyvelSunsetCoral,
-                unfocusedBorderColor = Color.Transparent
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("signup_confirm_password_input")
-        )
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // Full Name (Optional)
-        OutlinedTextField(
-            value = fullName,
-            onValueChange = { fullName = it; errorMessage = null },
-            label = { Text("Full Name (Optional)") },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = Color(0xFF1A1C28),
-                unfocusedContainerColor = Color(0xFF1A1C28),
-                focusedTextColor = Color.White,
-                unfocusedTextColor = Color.White,
-                focusedBorderColor = LyvelSunsetCoral,
-                unfocusedBorderColor = Color.Transparent
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("signup_fullname_input")
-        )
-
         errorMessage?.let { msg ->
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
             Text(
                 text = msg,
                 color = MaterialTheme.colorScheme.error,
@@ -596,44 +465,37 @@ private fun SignUpFormContent(
             )
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(20.dp))
 
         Button(
             onClick = {
                 val uname = username.trim()
-                val name = fullName.trim().ifBlank { uname }
-                val mail = email.trim()
                 val pass = password.trim()
-                val confirmPass = confirmPassword.trim()
 
-                if (uname.length < 3) {
-                    errorMessage = "Username must be at least 3 characters."
+                if (uname.isBlank()) {
+                    errorMessage = "Please enter a username."
                     return@Button
                 }
-                if (mail.isBlank() || !mail.contains("@")) {
-                    errorMessage = "Please enter a valid email address."
+                if (uname.length < 3) {
+                    errorMessage = "Username must be at least 3 characters."
                     return@Button
                 }
                 if (pass.length < 6) {
                     errorMessage = "Password must be at least 6 characters."
                     return@Button
                 }
-                if (pass != confirmPass) {
-                    errorMessage = "Passwords do not match. Please re-enter confirm password."
-                    return@Button
-                }
 
                 coroutineScope.launch {
                     isLoading = true
                     errorMessage = null
-                    when (val outcome = viewModel.signUp(name, uname, mail, pass, confirmPass)) {
+                    when (val outcome = viewModel.signUp(uname, pass)) {
                         is LoginOutcome.Success, is LoginOutcome.NeedsEmailVerification -> onSignUpSuccess()
                         is LoginOutcome.Error -> errorMessage = outcome.message
                     }
                     isLoading = false
                 }
             },
-            enabled = !isLoading && !isGoogleLoading,
+            enabled = !isLoading,
             colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
             shape = RoundedCornerShape(26.dp),
             modifier = Modifier
@@ -648,7 +510,7 @@ private fun SignUpFormContent(
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
         Text(
             text = "By signing up you agree to the Terms and Privacy Policy.",
@@ -659,45 +521,6 @@ private fun SignUpFormContent(
                 .fillMaxWidth()
                 .testTag("signup_terms_text")
         )
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        OutlinedButton(
-            onClick = {
-                isGoogleLoading = true
-                GoogleSignInHelper.performGoogleSignIn(
-                    context = context,
-                    scope = coroutineScope,
-                    onSuccess = {
-                        coroutineScope.launch {
-                            viewModel.syncGoogleUser()
-                            isGoogleLoading = false
-                            onSignUpSuccess()
-                        }
-                    },
-                    onError = { errorMsg ->
-                        isGoogleLoading = false
-                        errorMessage = errorMsg
-                    },
-                    onCancelled = {
-                        isGoogleLoading = false
-                    }
-                )
-            },
-            enabled = !isLoading && !isGoogleLoading,
-            shape = RoundedCornerShape(26.dp),
-            border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(50.dp)
-                .testTag("google_signup_btn")
-        ) {
-            if (isGoogleLoading) {
-                CircularProgressIndicator(color = Color.White, modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
-            } else {
-                Text("Sign up with Google", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-            }
-        }
 
         Spacer(modifier = Modifier.height(20.dp))
 

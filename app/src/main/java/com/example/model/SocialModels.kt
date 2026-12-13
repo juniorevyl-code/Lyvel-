@@ -100,6 +100,41 @@ object PresenceUtils {
     }
 }
 
+object ChatFormatUtils {
+    fun isSameCalendarDay(ts1Ms: Long, ts2Ms: Long): Boolean {
+        val cal1 = java.util.Calendar.getInstance().apply { timeInMillis = ts1Ms }
+        val cal2 = java.util.Calendar.getInstance().apply { timeInMillis = ts2Ms }
+        return cal1.get(java.util.Calendar.YEAR) == cal2.get(java.util.Calendar.YEAR) &&
+            cal1.get(java.util.Calendar.DAY_OF_YEAR) == cal2.get(java.util.Calendar.DAY_OF_YEAR)
+    }
+
+    fun formatChatDayLabel(
+        timestampMs: Long,
+        nowMs: Long = System.currentTimeMillis()
+    ): String {
+        if (isSameCalendarDay(timestampMs, nowMs)) return "Today"
+        val yesterdayCal = java.util.Calendar.getInstance().apply {
+            timeInMillis = nowMs
+            add(java.util.Calendar.DAY_OF_YEAR, -1)
+        }
+        if (isSameCalendarDay(timestampMs, yesterdayCal.timeInMillis)) return "Yesterday"
+        return java.text.SimpleDateFormat("MMM d, yyyy", java.util.Locale.getDefault())
+            .format(java.util.Date(timestampMs))
+    }
+
+    fun formatChatMessageTime(timestampMs: Long): String {
+        return java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault())
+            .format(java.util.Date(timestampMs))
+    }
+
+    fun formatVoiceDuration(totalSeconds: Int): String {
+        val safeSecs = totalSeconds.coerceAtLeast(0)
+        val mins = safeSecs / 60
+        val secs = safeSecs % 60
+        return "$mins:${secs.toString().padStart(2, '0')}"
+    }
+}
+
 data class StoryHighlight(
     val id: String,
     val title: String,

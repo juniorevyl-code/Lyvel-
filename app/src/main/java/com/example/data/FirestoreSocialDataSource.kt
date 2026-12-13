@@ -605,6 +605,49 @@ data class FirestoreReport(
     }
 }
 
+@Keep
+@IgnoreExtraProperties
+data class FirestoreUserNotification(
+    @DocumentId val id: String = "",
+    val type: String = "LIKE",
+    val actorId: String = "",
+    val actorName: String = "",
+    val actorAvatar: String = "",
+    val actorVerified: Boolean = false,
+    val message: String = "",
+    val targetPostId: String? = null,
+    val targetChatId: String? = null,
+    val targetUserId: String? = null,
+    val read: Boolean = false,
+    val createdAtMs: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toDomain(): NotificationItem {
+        val resolvedType = NotificationType.entries.firstOrNull { it.name == type } ?: NotificationType.LIKE
+        val resolvedTs = createdAt?.toDate()?.time
+            ?: createdAtMs.takeIf { it > 0L }
+            ?: System.currentTimeMillis()
+        return NotificationItem(
+            id = id,
+            type = resolvedType,
+            actor = UserSummary(
+                id = actorId,
+                username = actorName.ifBlank { "user" },
+                fullName = actorName.ifBlank { "LYVEL User" },
+                avatarUrl = actorAvatar,
+                isVerified = actorVerified
+            ),
+            targetPostId = targetPostId,
+            targetChatId = targetChatId,
+            targetUserId = targetUserId,
+            message = message,
+            timestamp = resolvedTs,
+            isRead = read
+        )
+    }
+}
+
 private fun isTemporaryLocalUri(url: String?): Boolean {
     if (url.isNullOrBlank()) return false
     val lower = url.trim().lowercase()
@@ -636,7 +679,7 @@ class FirestoreSocialDataSource(
 
     private fun requireUserId(): String {
         return auth?.currentUser?.uid
-            ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+            ?: throw IllegalStateException("User must be logged in before accessing Firestore.")
     }
 
     private fun unwrapSnapshotError(error: Throwable, operationType: OperationType, path: String, expectedUid: String? = null): Throwable {
@@ -1839,6 +1882,7 @@ class FirestoreSocialDataSource(
             val preview = when {
                 cleanText.isNotBlank() -> cleanText.take(1000)
                 mediaType == "video" -> "Sent a video"
+                mediaType == "audio" -> "🎤 Voice message"
                 else -> "Shared photo"
             }
 
@@ -1895,7 +1939,7 @@ class FirestoreSocialDataSource(
                     "senderName" to currentUser.username.take(64).ifBlank { "lyvel_user" },
                     "text" to cleanText,
                     "mediaUrl" to mediaUrl?.takeIf { it.isNotBlank() }?.take(2048),
-                    "mediaType" to mediaType?.takeIf { it in setOf("image", "video") },
+                    "mediaType" to mediaType?.takeIf { it in setOf("image", "video", "audio") },
                     "cloudinaryPublicId" to cloudinaryPublicId?.takeIf { it.isNotBlank() }?.take(256),
                     "clientId" to clientId.take(128),
                     "read" to false,
@@ -2512,6 +2556,199 @@ class FirestoreSocialDataSource(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchPublicProfileById(userId: String): Result<User?> {
+        if (userId.isBlank()) return Result.success(null)
+        val path = "public_profiles/$userId"
+        return try {
+            requireUserId()
+            val doc = db.collection("public_profiles").document(userId).get().await()
+            if (!doc.exists()) return Result.success(null)
+            val base = doc.toObject(FirestorePublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?.toDomain() ?: return Result.success(null)
+            val stats = fetchUserFollowStats(userId).getOrNull()
+            val hydrated = if (stats != null) {
+                base.copy(
+                    followersCount = stats.followersCount,
+                    followingCount = stats.followingCount,
+                    isFollowing = stats.isFollowing
+                )
+            } else base
+            Result.success(hydrated)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchFollowerUserIds(targetUserId: String): Result<List<String>> {
+        val path = "users/$targetUserId/followers"
+        return try {
+            requireUserId()
+            require(targetUserId.isNotBlank()) { "Invalid target user ID" }
+            val snap = db.collection("users").document(targetUserId)
+                .collection("followers")
+                .limit(200)
+                .get()
+                .await()
+            Result.success(snap.documents.map { it.id }.filter { it.isNotBlank() })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchFollowingUserIds(targetUserId: String): Result<List<String>> {
+        val path = "users/$targetUserId/following"
+        return try {
+            requireUserId()
+            require(targetUserId.isNotBlank()) { "Invalid target user ID" }
+            val snap = db.collection("users").document(targetUserId)
+                .collection("following")
+                .limit(200)
+                .get()
+                .await()
+            Result.success(snap.documents.map { it.id }.filter { it.isNotBlank() })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchPublicProfilesByIds(userIds: List<String>): Result<List<User>> {
+        val distinctIds = userIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (distinctIds.isEmpty()) return Result.success(emptyList())
+        return try {
+            requireUserId()
+            val results = mutableListOf<User>()
+            for (chunk in distinctIds.chunked(10)) {
+                val snap = db.collection("public_profiles")
+                    .whereIn(com.google.firebase.firestore.FieldPath.documentId(), chunk)
+                    .get()
+                    .await()
+                snap.toObjects(FirestorePublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .mapTo(results) { it.toDomain() }
+            }
+            Result.success(results)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "public_profiles")
+            Result.failure(e)
+        }
+    }
+
+    fun observeMyNotifications(): Flow<List<NotificationItem>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/notifications"
+        emitAll(
+            db.collection("users").document(uid).collection("notifications")
+                .limit(100)
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snap ->
+                    snap.toObjects(FirestoreUserNotification::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .map { it.toDomain() }
+                        .sortedByDescending { it.timestamp }
+                }
+                .catch { error ->
+                    val unwrapped = unwrapSnapshotError(error, OperationType.LIST, path, uid)
+                    if (unwrapped is CancellationException) throw unwrapped
+                    throw unwrapped
+                }
+        )
+    }
+
+    suspend fun createUserNotification(
+        recipientUserId: String,
+        notificationId: String,
+        type: NotificationType,
+        actor: User,
+        message: String,
+        targetPostId: String? = null,
+        targetChatId: String? = null,
+        targetUserId: String? = null
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        if (recipientUserId.isBlank() || recipientUserId == uid) return Result.success(Unit)
+        val cleanId = notificationId.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(120)
+        if (cleanId.isBlank()) return Result.success(Unit)
+        val path = "users/$recipientUserId/notifications/$cleanId"
+        return try {
+            val payload = mapOf(
+                "type" to type.name,
+                "actorId" to uid,
+                "actorName" to actor.username.ifBlank { actor.fullName }.ifBlank { "user" }.take(64),
+                "actorAvatar" to actor.avatarUrl.take(2048),
+                "actorVerified" to actor.isVerified,
+                "message" to message.trim().ifBlank { "interacted with you" }.take(300),
+                "targetPostId" to targetPostId?.takeIf { it.isNotBlank() }?.take(128),
+                "targetChatId" to targetChatId?.takeIf { it.isNotBlank() }?.take(128),
+                "targetUserId" to (targetUserId ?: uid).takeIf { it.isNotBlank() }?.take(128),
+                "read" to false,
+                "createdAtMs" to System.currentTimeMillis(),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            val ref = db.collection("users").document(recipientUserId)
+                .collection("notifications").document(cleanId)
+            val existing = runCatching { ref.get(Source.SERVER).await() }.getOrNull()
+            if (existing != null && existing.exists()) {
+                val updatePayload = payload.toMutableMap().apply { remove("createdAt") }
+                ref.update(updatePayload).await()
+            } else {
+                ref.set(payload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markNotificationsRead(notificationIds: List<String>): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val cleanIds = notificationIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (cleanIds.isEmpty()) return Result.success(Unit)
+        val path = "users/$uid/notifications"
+        return try {
+            for (chunk in cleanIds.chunked(200)) {
+                val batch = db.batch()
+                chunk.forEach { nid ->
+                    val ref = db.collection("users").document(uid).collection("notifications").document(nid)
+                    batch.update(
+                        ref,
+                        mapOf(
+                            "read" to true,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }

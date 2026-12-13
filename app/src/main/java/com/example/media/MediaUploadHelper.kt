@@ -139,6 +139,23 @@ object MediaUploadHelper {
         return false
     }
 
+    fun isAudioUri(context: Context, uriString: String): Boolean {
+        if (uriString.isBlank()) return false
+        val lower = uriString.lowercase()
+        if (lower.endsWith(".m4a") || lower.endsWith(".aac") || lower.endsWith(".mp3") ||
+            lower.endsWith(".wav") || lower.endsWith(".ogg") || lower.endsWith(".opus") ||
+            lower.contains("audio%2f") || lower.contains("/audio/")
+        ) {
+            return true
+        }
+        val uri = Uri.parse(uriString)
+        if (uri.scheme == "content" || uri.scheme == "file") {
+            val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+            if (mime != null) return mime.startsWith("audio/")
+        }
+        return false
+    }
+
     suspend fun getVideoDurationMs(context: Context, uriString: String): Long = withContext(Dispatchers.IO) {
         if (uriString.isBlank()) return@withContext 0L
         val retriever = MediaMetadataRetriever()
@@ -450,6 +467,56 @@ object MediaUploadHelper {
             }
         } catch (e: java.io.IOException) {
             Log.w(MEDIA_TAG, "Cloudinary video upload network error: ${e.message}")
+            throw CloudinaryNetworkException(FRIENDLY_NO_INTERNET_MESSAGE, e)
+        }
+    }
+
+    suspend fun uploadAudioToCloudinary(
+        context: Context,
+        localAudioFile: File,
+        folder: String = "lyvel_chats",
+        onProgress: (Float) -> Unit = {}
+    ): CloudinaryMediaResult = withContext(Dispatchers.IO) {
+        if (!hasActiveInternet(context)) {
+            throw CloudinaryNetworkException(FRIENDLY_NO_INTERNET_MESSAGE)
+        }
+        onProgress(0.1f)
+        val cloud = DEFAULT_CLOUDINARY_CLOUD_NAME
+        val preset = DEFAULT_CLOUDINARY_UPLOAD_PRESET
+        val url = "https://api.cloudinary.com/v1_1/$cloud/video/upload"
+        val requestBody = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("upload_preset", preset)
+            .addFormDataPart("folder", folder)
+            .addFormDataPart(
+                "file",
+                localAudioFile.name,
+                localAudioFile.asRequestBody("audio/mp4".toMediaTypeOrNull())
+            )
+            .build()
+
+        onProgress(0.4f)
+        val request = Request.Builder()
+            .url(url)
+            .post(requestBody)
+            .build()
+
+        onProgress(0.7f)
+        try {
+            httpClient.newCall(request).execute().use { response ->
+                val bodyString = response.body?.string()
+                    ?: throw IllegalStateException("Empty response from Cloudinary audio upload.")
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("Cloudinary audio upload failed (${response.code}): $bodyString")
+                }
+                val json = JSONObject(bodyString)
+                val secureUrl = json.getString("secure_url")
+                val publicId = json.optString("public_id", "")
+                onProgress(1f)
+                CloudinaryMediaResult(secureUrl, publicId)
+            }
+        } catch (e: java.io.IOException) {
+            Log.w(MEDIA_TAG, "Cloudinary audio upload network error: ${e.message}")
             throw CloudinaryNetworkException(FRIENDLY_NO_INTERNET_MESSAGE, e)
         }
     }
