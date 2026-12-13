@@ -404,6 +404,7 @@ fun LyvelAppRoot(
     }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
             val hideBottomBar = showLiveScreen || showNotificationsScreen ||
                 showAdminDashboard || showSettings || state.activeChatThread != null
@@ -776,8 +777,8 @@ fun LyvelAppRoot(
                                     viewModel.setSelectedPostDetail(null)
                                     Toast.makeText(context, "Post removed", Toast.LENGTH_SHORT).show()
                                 },
-                                onEditClick = { id, caption, hashtags, location ->
-                                    viewModel.editPost(id, caption, hashtags, location)
+                                onEditClick = { id, caption, hashtags, location, fontPreset, textBackgroundPreset ->
+                                    viewModel.editPost(id, caption, hashtags, location, fontPreset, textBackgroundPreset)
                                     Toast.makeText(context, "Post updated", Toast.LENGTH_SHORT).show()
                                 },
                                 onPostViewed = { viewModel.recordPostView(detailPost.id) }

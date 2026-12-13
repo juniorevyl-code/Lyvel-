@@ -84,7 +84,9 @@ data class PendingMediaUpload(
     val otherAvatarUrl: String? = null,
     val otherVerified: Boolean = false,
     val isGroupChat: Boolean = false,
-    val groupName: String? = null
+    val groupName: String? = null,
+    val fontPreset: String? = null,
+    val textBackgroundPreset: String? = null
 )
 
 sealed class CompletedUploadResult {
@@ -236,7 +238,9 @@ object PendingUploadQueueStore {
                             otherAvatarUrl = obj.optString("otherAvatarUrl", "").takeIf { it.isNotBlank() },
                             otherVerified = obj.optBoolean("otherVerified", false),
                             isGroupChat = obj.optBoolean("isGroupChat", false),
-                            groupName = obj.optString("groupName", "").takeIf { it.isNotBlank() }
+                            groupName = obj.optString("groupName", "").takeIf { it.isNotBlank() },
+                            fontPreset = obj.optString("fontPreset", "").takeIf { it.isNotBlank() },
+                            textBackgroundPreset = obj.optString("textBackgroundPreset", "").takeIf { it.isNotBlank() }
                         )
                     )
                 }
@@ -333,6 +337,8 @@ object PendingUploadQueueStore {
                 put("otherVerified", item.otherVerified)
                 put("isGroupChat", item.isGroupChat)
                 put("groupName", item.groupName ?: "")
+                put("fontPreset", item.fontPreset ?: "")
+                put("textBackgroundPreset", item.textBackgroundPreset ?: "")
             }
             array.put(obj)
         }
@@ -521,7 +527,9 @@ object PendingUploadCoordinator {
                         location = item.location,
                         learnCategory = item.learnCategory,
                         ageRestricted = item.isAgeRestricted,
-                        cloudinaryPublicId = uploadResult.publicId
+                        cloudinaryPublicId = uploadResult.publicId,
+                        fontPreset = item.fontPreset,
+                        textBackgroundPreset = item.textBackgroundPreset
                     ).getOrThrow()
                     writtenToCloud = true
                 }
@@ -541,6 +549,8 @@ object PendingUploadCoordinator {
                     viewsCount = 0L,
                     learnCategory = item.learnCategory,
                     isAgeRestricted = item.isAgeRestricted,
+                    fontPreset = item.fontPreset,
+                    textBackgroundPreset = item.textBackgroundPreset,
                     createdAt = System.currentTimeMillis()
                 )
                 val reel = if (item.alsoAddReel && item.isVideo) {

@@ -388,9 +388,9 @@ private fun ReelItemPage(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 12.dp, bottom = 84.dp),
+                .padding(end = 12.dp, bottom = 96.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // Creator Avatar with Follow badge
             Box(contentAlignment = Alignment.BottomCenter) {

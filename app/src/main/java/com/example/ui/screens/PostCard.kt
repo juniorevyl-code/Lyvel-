@@ -7,9 +7,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
@@ -32,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -39,6 +44,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,7 +57,9 @@ import com.example.ui.components.LyvelAvatar
 import com.example.ui.components.LyvelVideoPlayer
 import com.example.ui.theme.LocalLyvelAppearance
 import com.example.ui.theme.LyvelCyan
+import com.example.ui.theme.LyvelFontPreset
 import com.example.ui.theme.LyvelSunsetCoral
+import com.example.ui.theme.TextBackgroundPreset
 import com.example.ui.theme.lyvelTextBackground
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -66,7 +74,7 @@ fun PostCard(
     onUserClick: (String) -> Unit,
     onReportClick: (String, String) -> Unit,
     onDeleteClick: (String) -> Unit,
-    onEditClick: (postId: String, caption: String, hashtags: List<String>, location: String?) -> Unit = { _, _, _, _ -> },
+    onEditClick: (postId: String, caption: String, hashtags: List<String>, location: String?, fontPreset: String?, textBackgroundPreset: String?) -> Unit = { _, _, _, _, _, _ -> },
     onShareClick: () -> Unit = {},
     onPostViewed: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -79,6 +87,7 @@ fun PostCard(
     val isVideoPost = post.type == "video" || !post.videoUrl.isNullOrBlank()
     val isOwnPost = post.authorId == currentUserId || post.authorId == "user_me"
     val primaryMedia = remember(post.mediaUrl, post.localMediaPath) { post.displayMediaSource() }
+    val isTextOnlyPost = !isVideoPost && (post.type == "text" || primaryMedia.isBlank())
     val allMedia = remember(primaryMedia, post.additionalMediaUrls) { listOf(primaryMedia) + post.additionalMediaUrls }
     val hasOfflineCache = remember(post.localMediaPath, post.localVideoPath) {
         (!post.localMediaPath.isNullOrBlank() && java.io.File(post.localMediaPath).exists()) ||
@@ -235,7 +244,15 @@ fun PostCard(
             }
         }
 
-        // Media Content: Video Player for video posts, Image Pager for photo posts
+        val appearance = LocalLyvelAppearance.current
+        val postFontPreset = remember(post.fontPreset, appearance.fontPreset) {
+            LyvelFontPreset.fromName(post.fontPreset ?: appearance.fontPreset.name)
+        }
+        val postTextBgPreset = remember(post.textBackgroundPreset) {
+            TextBackgroundPreset.entries.firstOrNull { it.name == post.textBackgroundPreset }
+        }
+
+        // Media Content: Video Player for video posts, Styled Card for text posts, Image Pager for photo posts
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -263,6 +280,34 @@ fun PostCard(
                     onFirstPlaybackStarted = onPostViewed,
                     modifier = Modifier.fillMaxSize()
                 )
+            } else if (isTextOnlyPost) {
+                val cardBgPreset = postTextBgPreset?.takeIf { it != TextBackgroundPreset.NONE }
+                val cardBrush = remember(cardBgPreset) {
+                    if (cardBgPreset != null) {
+                        Brush.linearGradient(listOf(cardBgPreset.baseColor, cardBgPreset.baseColor.copy(alpha = 0.85f)))
+                    } else {
+                        Brush.linearGradient(listOf(Color(0xFFE94057), Color(0xFF9D4EDD)))
+                    }
+                }
+                val cardTextColor = cardBgPreset?.forcedTextColor ?: Color.White
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(cardBrush)
+                        .padding(24.dp)
+                        .testTag("text_post_card_${post.id}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = post.caption,
+                        color = cardTextColor,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = postFontPreset.fontFamily,
+                        textAlign = TextAlign.Center,
+                        lineHeight = 30.sp
+                    )
+                }
             } else {
                 HorizontalPager(
                     state = pagerState,
@@ -424,9 +469,12 @@ fun PostCard(
             )
         }
 
-        // Caption with hashtags
-        val appearance = LocalLyvelAppearance.current
-        val captionColor = appearance.resolveTextColor(MaterialTheme.colorScheme.onSurface)
+        // Caption with hashtags & custom font / background
+        val captionColor = postTextBgPreset?.forcedTextColor
+            ?: appearance.resolveTextColor(MaterialTheme.colorScheme.onSurface)
+        val captionOverrideBg = postTextBgPreset?.let { preset ->
+            if (preset == TextBackgroundPreset.NONE) Color.Transparent else preset.baseColor.copy(alpha = 0.88f)
+        }
         val captionString = buildAnnotatedString {
             withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = captionColor)) {
                 append("${post.authorName} ")
@@ -439,13 +487,14 @@ fun PostCard(
         Box(
             modifier = Modifier
                 .padding(horizontal = 14.dp, vertical = 2.dp)
-                .lyvelTextBackground()
+                .lyvelTextBackground(overrideColor = captionOverrideBg)
                 .clickable { isCaptionExpanded = !isCaptionExpanded }
         ) {
             Text(
                 text = captionString,
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
+                fontFamily = postFontPreset.fontFamily,
                 maxLines = if (isCaptionExpanded) Int.MAX_VALUE else 2
             )
         }
@@ -542,21 +591,70 @@ fun PostCard(
             var editCaption by remember(post.id) { mutableStateOf(post.caption) }
             var editHashtags by remember(post.id) { mutableStateOf(post.hashtags.joinToString(" ")) }
             var editLocation by remember(post.id) { mutableStateOf(post.location.orEmpty()) }
+            var editFontPreset by remember(post.id) { mutableStateOf(LyvelFontPreset.fromName(post.fontPreset)) }
+            var editTextBgPreset by remember(post.id) {
+                mutableStateOf(
+                    TextBackgroundPreset.entries.firstOrNull { it.name == post.textBackgroundPreset }
+                        ?: TextBackgroundPreset.NONE
+                )
+            }
 
             AlertDialog(
                 onDismissRequest = { showEditPostDialog = false },
                 title = { Text("Edit Post", fontWeight = FontWeight.Bold) },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.verticalScroll(rememberScrollState())
+                    ) {
                         OutlinedTextField(
                             value = editCaption,
                             onValueChange = { editCaption = it },
-                            label = { Text("Caption") },
+                            label = { Text("Caption / Text") },
+                            textStyle = LocalTextStyle.current.copy(fontFamily = editFontPreset.fontFamily),
                             maxLines = 4,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("edit_post_caption_input")
                         )
+                        Text(
+                            text = "Font Style",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(LyvelFontPreset.entries) { preset ->
+                                FilterChip(
+                                    selected = editFontPreset == preset,
+                                    onClick = { editFontPreset = preset },
+                                    label = {
+                                        Text(
+                                            text = preset.label,
+                                            fontSize = 11.sp,
+                                            fontFamily = preset.fontFamily
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("edit_post_font_${preset.name.lowercase()}")
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Text Background",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(TextBackgroundPreset.entries) { preset ->
+                                FilterChip(
+                                    selected = editTextBgPreset == preset,
+                                    onClick = { editTextBgPreset = preset },
+                                    label = { Text(preset.label, fontSize = 11.sp) },
+                                    modifier = Modifier.testTag("edit_post_textbg_${preset.name.lowercase()}")
+                                )
+                            }
+                        }
                         OutlinedTextField(
                             value = editHashtags,
                             onValueChange = { editHashtags = it },
@@ -584,7 +682,14 @@ fun PostCard(
                             val parsedTags = editHashtags.split(" ")
                                 .map { it.trim() }
                                 .filter { it.isNotBlank() }
-                            onEditClick(post.id, editCaption, parsedTags, editLocation.ifBlank { null })
+                            onEditClick(
+                                post.id,
+                                editCaption,
+                                parsedTags,
+                                editLocation.ifBlank { null },
+                                editFontPreset.name,
+                                editTextBgPreset.name
+                            )
                             showEditPostDialog = false
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),

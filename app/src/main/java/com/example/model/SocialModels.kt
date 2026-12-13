@@ -203,6 +203,8 @@ data class Post(
     val isAgeRestricted: Boolean = false,
     val localMediaPath: String? = null,
     val localVideoPath: String? = null,
+    val fontPreset: String? = null,
+    val textBackgroundPreset: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val comments: List<Comment> = emptyList()
 ) {
@@ -400,6 +402,9 @@ data class LiveStreamSession(
     val id: String,
     val host: UserSummary,
     val title: String,
+    val description: String = "",
+    val overlayText: String = "",
+    val fontPreset: String = "MODERN",
     val viewersCount: Int,
     val reactionsCount: Int = 0,
     val comments: List<LiveComment> = emptyList(),

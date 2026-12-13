@@ -46,8 +46,21 @@ class LyvelViewModel(
         type: String = "image",
         videoUrl: String? = null,
         learnCategory: String? = null,
-        isAgeRestricted: Boolean = false
-    ) = repository.createPost(caption, mediaUrl, hashtags, location, type, videoUrl, learnCategory, isAgeRestricted)
+        isAgeRestricted: Boolean = false,
+        fontPreset: String? = null,
+        textBackgroundPreset: String? = null
+    ) = repository.createPost(
+        caption = caption,
+        mediaUrl = mediaUrl,
+        hashtags = hashtags,
+        location = location,
+        type = type,
+        videoUrl = videoUrl,
+        learnCategory = learnCategory,
+        isAgeRestricted = isAgeRestricted,
+        fontPreset = fontPreset,
+        textBackgroundPreset = textBackgroundPreset
+    )
 
     suspend fun publishMediaPost(
         context: Context,
@@ -62,7 +75,9 @@ class LyvelViewModel(
         photoRotationDegrees: Int = 0,
         photoCropRatio: Float? = null,
         videoTrimStartMs: Long = 0L,
-        videoTrimEndMs: Long? = null
+        videoTrimEndMs: Long? = null,
+        fontPreset: String? = null,
+        textBackgroundPreset: String? = null
     ): Result<Post> = repository.publishMediaPost(
         context = context,
         mediaUriString = mediaUriString,
@@ -76,7 +91,9 @@ class LyvelViewModel(
         photoRotationDegrees = photoRotationDegrees,
         photoCropRatio = photoCropRatio,
         videoTrimStartMs = videoTrimStartMs,
-        videoTrimEndMs = videoTrimEndMs
+        videoTrimEndMs = videoTrimEndMs,
+        fontPreset = fontPreset,
+        textBackgroundPreset = textBackgroundPreset
     )
 
     fun clearUploadError() = repository.clearUploadError()
@@ -86,8 +103,14 @@ class LyvelViewModel(
     fun retryAllPendingUploads(context: Context) = repository.retryAllPendingUploads(context)
     fun dismissPendingUpload(context: Context, uploadId: String) =
         repository.dismissPendingUpload(context, uploadId)
-    fun editPost(postId: String, caption: String, hashtags: List<String>, location: String?) =
-        repository.editPost(postId, caption, hashtags, location)
+    fun editPost(
+        postId: String,
+        caption: String,
+        hashtags: List<String>,
+        location: String?,
+        fontPreset: String? = null,
+        textBackgroundPreset: String? = null
+    ) = repository.editPost(postId, caption, hashtags, location, fontPreset, textBackgroundPreset)
     fun deletePost(postId: String) = repository.deletePost(postId)
     fun reportEntity(
         entityId: String,
@@ -210,7 +233,18 @@ class LyvelViewModel(
     fun leaveLiveSession(sessionId: String) = repository.leaveLiveSession(sessionId)
     fun sendLiveComment(message: String) = repository.sendLiveComment(message)
     fun incrementLiveReactions() = repository.incrementLiveReactions()
-    fun startBroadcast(title: String) = repository.startBroadcast(title)
+    fun startBroadcast(
+        title: String,
+        description: String = "",
+        overlayText: String = "",
+        fontPreset: String = "MODERN"
+    ) = repository.startBroadcast(title, description, overlayText, fontPreset)
+    fun updateBroadcastDetails(
+        title: String,
+        description: String,
+        overlayText: String,
+        fontPreset: String
+    ) = repository.updateBroadcastDetails(title, description, overlayText, fontPreset)
     fun endBroadcast() = repository.endBroadcast()
 
     // Profile & Settings

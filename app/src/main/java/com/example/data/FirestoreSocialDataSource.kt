@@ -159,6 +159,8 @@ data class FirestorePost(
     val visibility: String = "public",
     val learnCategory: String? = null,
     val ageRestricted: Boolean = false,
+    val fontPreset: String? = null,
+    val textBackgroundPreset: String? = null,
     val likesCount: Long = 0L,
     val commentsCount: Long = 0L,
     val sharesCount: Long = 0L,
@@ -172,7 +174,11 @@ data class FirestorePost(
         repostedPostIds: Set<String> = emptySet(),
         savedPostIds: Set<String> = emptySet()
     ): Post {
-        val resolvedType = if (type == "video" || !videoUrl.isNullOrBlank()) "video" else "image"
+        val resolvedType = when {
+            type == "video" || !videoUrl.isNullOrBlank() -> "video"
+            type == "text" || mediaUrl.isBlank() -> "text"
+            else -> "image"
+        }
         val resolvedMedia = mediaUrl.ifBlank { videoUrl.orEmpty() }
         return Post(
             id = id,
@@ -198,6 +204,8 @@ data class FirestorePost(
             viewsCount = viewsCount,
             learnCategory = learnCategory,
             isAgeRestricted = ageRestricted,
+            fontPreset = fontPreset,
+            textBackgroundPreset = textBackgroundPreset,
             createdAt = createdAt?.toDate()?.time ?: System.currentTimeMillis()
         )
     }
@@ -293,6 +301,9 @@ data class FirestoreLiveSession(
     val hostAvatar: String = "",
     val hostVerified: Boolean = false,
     val title: String = "",
+    val description: String = "",
+    val overlayText: String = "",
+    val fontPreset: String = "MODERN",
     val viewersCount: Long = 0L,
     val reactionsCount: Long = 0L,
     val active: Boolean = false,
@@ -309,6 +320,9 @@ data class FirestoreLiveSession(
             isVerified = hostVerified
         ),
         title = title,
+        description = description,
+        overlayText = overlayText,
+        fontPreset = fontPreset.ifBlank { "MODERN" },
         viewersCount = viewersCount.toInt(),
         reactionsCount = reactionsCount.toInt(),
         comments = comments,
@@ -984,7 +998,9 @@ class FirestoreSocialDataSource(
         location: String?,
         learnCategory: String? = null,
         ageRestricted: Boolean = false,
-        cloudinaryPublicId: String? = null
+        cloudinaryPublicId: String? = null,
+        fontPreset: String? = null,
+        textBackgroundPreset: String? = null
     ): Result<Unit> {
         var docPath = "posts/$postId"
         return try {
@@ -994,7 +1010,11 @@ class FirestoreSocialDataSource(
                 "Temporary local URI cannot be stored in Firestore. Upload media to Cloudinary first."
             }
             db.enableNetwork().await()
-            val cleanType = if (type == "video") "video" else "image"
+            val cleanType = when {
+                type == "video" -> "video"
+                type == "text" || mediaUrl.isBlank() -> "text"
+                else -> "image"
+            }
             val validLearnCategory = learnCategory?.trim()?.lowercase()
                 ?.takeIf { it in setOf("school", "business", "farming", "tech") }
             val docRef = db.collection("posts").document(postId)
@@ -1014,6 +1034,8 @@ class FirestoreSocialDataSource(
                 "visibility" to "public",
                 "learnCategory" to validLearnCategory,
                 "ageRestricted" to ageRestricted,
+                "fontPreset" to fontPreset?.takeIf { it.isNotBlank() }?.take(32),
+                "textBackgroundPreset" to textBackgroundPreset?.takeIf { it.isNotBlank() }?.take(32),
                 "likesCount" to 0L,
                 "commentsCount" to 0L,
                 "sharesCount" to 0L,
@@ -1068,7 +1090,9 @@ class FirestoreSocialDataSource(
         postId: String,
         caption: String,
         hashtags: List<String>,
-        location: String?
+        location: String?,
+        fontPreset: String? = null,
+        textBackgroundPreset: String? = null
     ): Result<Unit> {
         val docPath = "posts/$postId"
         return try {
@@ -1084,6 +1108,12 @@ class FirestoreSocialDataSource(
                 updates["location"] = location.trim().take(120)
             } else {
                 updates["location"] = FieldValue.delete()
+            }
+            if (!fontPreset.isNullOrBlank()) {
+                updates["fontPreset"] = fontPreset.trim().take(32)
+            }
+            if (!textBackgroundPreset.isNullOrBlank()) {
+                updates["textBackgroundPreset"] = textBackgroundPreset.trim().take(32)
             }
             db.collection("posts").document(postId).update(updates).await()
             Result.success(Unit)
@@ -1494,7 +1524,10 @@ class FirestoreSocialDataSource(
         hostUsername: String,
         hostAvatar: String,
         hostVerified: Boolean,
-        title: String
+        title: String,
+        description: String = "",
+        overlayText: String = "",
+        fontPreset: String = "MODERN"
     ): Result<Unit> {
         val docPath = "live_sessions/$sessionId"
         return try {
@@ -1506,6 +1539,9 @@ class FirestoreSocialDataSource(
                 "hostAvatar" to hostAvatar.take(2048),
                 "hostVerified" to hostVerified,
                 "title" to title.ifBlank { "Live with $hostUsername" }.take(200),
+                "description" to description.trim().take(500),
+                "overlayText" to overlayText.trim().take(200),
+                "fontPreset" to fontPreset.ifBlank { "MODERN" }.take(32),
                 "viewersCount" to 1L,
                 "reactionsCount" to 0L,
                 "active" to true,
@@ -1518,6 +1554,34 @@ class FirestoreSocialDataSource(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateLiveSessionDetails(
+        sessionId: String,
+        title: String,
+        description: String,
+        overlayText: String,
+        fontPreset: String
+    ): Result<Unit> {
+        val docPath = "live_sessions/$sessionId"
+        return try {
+            requireUserId()
+            db.collection("live_sessions").document(sessionId).update(
+                mapOf(
+                    "title" to title.trim().take(200),
+                    "description" to description.trim().take(500),
+                    "overlayText" to overlayText.trim().take(200),
+                    "fontPreset" to fontPreset.ifBlank { "MODERN" }.take(32),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
         }
     }

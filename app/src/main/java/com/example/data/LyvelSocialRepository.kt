@@ -1189,7 +1189,9 @@ class LyvelSocialRepository(
         photoRotationDegrees: Int = 0,
         photoCropRatio: Float? = null,
         videoTrimStartMs: Long = 0L,
-        videoTrimEndMs: Long? = null
+        videoTrimEndMs: Long? = null,
+        fontPreset: String? = null,
+        textBackgroundPreset: String? = null
     ): Result<Post> {
         val safetyCheck = checkSafetyAndApplyStrikes(caption, hashtags)
         if (safetyCheck.isFailure) {
@@ -1204,6 +1206,64 @@ class LyvelSocialRepository(
         val cleanPostId = "post_${UUID.randomUUID().toString().replace("-", "").take(16)}"
 
         appContextRef = context.applicationContext
+        if (!isVideo && mediaUriString.isBlank()) {
+            return try {
+                if (isCloudAuthenticated()) {
+                    _state.update { it.copy(uploadState = UploadProgressState.SavingPost, uploadError = null) }
+                    firestoreDataSource!!.createPost(
+                        postId = cleanPostId,
+                        authorName = me.username,
+                        authorAvatar = me.avatarUrl,
+                        authorVerified = me.isVerified,
+                        type = "text",
+                        mediaUrl = "",
+                        videoUrl = null,
+                        caption = cleanCaption,
+                        hashtags = hashtags,
+                        location = location,
+                        learnCategory = validLearnCategory,
+                        ageRestricted = isAgeRestricted,
+                        fontPreset = fontPreset,
+                        textBackgroundPreset = textBackgroundPreset
+                    ).getOrThrow()
+                }
+                val createdPost = Post(
+                    id = cleanPostId,
+                    authorId = me.id,
+                    authorName = me.username,
+                    authorAvatar = me.avatarUrl,
+                    isAuthorVerified = me.isVerified,
+                    type = "text",
+                    mediaUrl = "",
+                    videoUrl = null,
+                    caption = cleanCaption,
+                    hashtags = hashtags,
+                    location = location,
+                    viewsCount = 0L,
+                    learnCategory = validLearnCategory,
+                    isAgeRestricted = isAgeRestricted,
+                    fontPreset = fontPreset,
+                    textBackgroundPreset = textBackgroundPreset,
+                    createdAt = System.currentTimeMillis()
+                )
+                _state.update { current ->
+                    val deduped = listOf(createdPost) + current.posts.filterNot { it.id == cleanPostId }
+                    current.copy(
+                        posts = deduped,
+                        currentUser = current.currentUser.copy(
+                            postsCount = deduped.count { it.authorId == current.currentUser.id }
+                        ),
+                        uploadState = UploadProgressState.Idle,
+                        uploadError = null
+                    )
+                }
+                Result.success(createdPost)
+            } catch (e: Exception) {
+                val msg = MediaUploadHelper.friendlyUploadErrorMessage(e)
+                _state.update { it.copy(uploadState = UploadProgressState.Idle, uploadError = msg) }
+                Result.failure(e)
+            }
+        }
         val parsedUri = Uri.parse(mediaUriString)
         val isLocalMedia = parsedUri.scheme == "content" || parsedUri.scheme == "file"
 
@@ -1256,7 +1316,9 @@ class LyvelSocialRepository(
                     location = location,
                     learnCategory = validLearnCategory,
                     ageRestricted = isAgeRestricted,
-                    cloudinaryPublicId = uploadResult.publicId
+                    cloudinaryPublicId = uploadResult.publicId,
+                    fontPreset = fontPreset,
+                    textBackgroundPreset = textBackgroundPreset
                 )
                 createResult.getOrThrow()
 
@@ -1275,6 +1337,8 @@ class LyvelSocialRepository(
                     viewsCount = 0L,
                     learnCategory = validLearnCategory,
                     isAgeRestricted = isAgeRestricted,
+                    fontPreset = fontPreset,
+                    textBackgroundPreset = textBackgroundPreset,
                     createdAt = System.currentTimeMillis()
                 )
 
@@ -1342,7 +1406,9 @@ class LyvelSocialRepository(
                                 alsoAddReel = alsoAddReel,
                                 learnCategory = validLearnCategory,
                                 isAgeRestricted = isAgeRestricted,
-                                errorMessage = MediaUploadHelper.FRIENDLY_NO_INTERNET_MESSAGE
+                                errorMessage = MediaUploadHelper.FRIENDLY_NO_INTERNET_MESSAGE,
+                                fontPreset = fontPreset,
+                                textBackgroundPreset = textBackgroundPreset
                             )
                         )
                     }
@@ -1409,7 +1475,9 @@ class LyvelSocialRepository(
                         location = location,
                         learnCategory = validLearnCategory,
                         ageRestricted = isAgeRestricted,
-                        cloudinaryPublicId = cloudinaryPublicId
+                        cloudinaryPublicId = cloudinaryPublicId,
+                        fontPreset = fontPreset,
+                        textBackgroundPreset = textBackgroundPreset
                     ).getOrThrow()
                 }
 
@@ -1429,6 +1497,8 @@ class LyvelSocialRepository(
                     viewsCount = 0L,
                     learnCategory = validLearnCategory,
                     isAgeRestricted = isAgeRestricted,
+                    fontPreset = fontPreset,
+                    textBackgroundPreset = textBackgroundPreset,
                     createdAt = System.currentTimeMillis()
                 )
 
@@ -1474,7 +1544,9 @@ class LyvelSocialRepository(
                                 alsoAddReel = false,
                                 learnCategory = validLearnCategory,
                                 isAgeRestricted = isAgeRestricted,
-                                errorMessage = MediaUploadHelper.FRIENDLY_NO_INTERNET_MESSAGE
+                                errorMessage = MediaUploadHelper.FRIENDLY_NO_INTERNET_MESSAGE,
+                                fontPreset = fontPreset,
+                                textBackgroundPreset = textBackgroundPreset
                             )
                         )
                     }
@@ -1874,10 +1946,16 @@ class LyvelSocialRepository(
         type: String = "image",
         videoUrl: String? = null,
         learnCategory: String? = null,
-        isAgeRestricted: Boolean = false
+        isAgeRestricted: Boolean = false,
+        fontPreset: String? = null,
+        textBackgroundPreset: String? = null
     ): Post {
         val me = _state.value.currentUser
-        val resolvedType = if (type == "video" || !videoUrl.isNullOrBlank()) "video" else "image"
+        val resolvedType = when {
+            type == "video" || !videoUrl.isNullOrBlank() -> "video"
+            type == "text" || mediaUrl.isBlank() -> "text"
+            else -> "image"
+        }
         val validLearnCategory = learnCategory?.trim()?.lowercase()
             ?.takeIf { it in setOf("school", "business", "farming", "tech") }
         val postId = "post_${UUID.randomUUID().toString().replace("-", "").take(16)}"
@@ -1896,6 +1974,8 @@ class LyvelSocialRepository(
             viewsCount = 0L,
             learnCategory = validLearnCategory,
             isAgeRestricted = isAgeRestricted,
+            fontPreset = fontPreset,
+            textBackgroundPreset = textBackgroundPreset,
             createdAt = System.currentTimeMillis()
         )
         _state.update { current ->
@@ -1918,7 +1998,9 @@ class LyvelSocialRepository(
                     hashtags = hashtags,
                     location = location,
                     learnCategory = validLearnCategory,
-                    ageRestricted = isAgeRestricted
+                    ageRestricted = isAgeRestricted,
+                    fontPreset = fontPreset,
+                    textBackgroundPreset = textBackgroundPreset
                 )
             }
         }
@@ -1929,7 +2011,9 @@ class LyvelSocialRepository(
         postId: String,
         caption: String,
         hashtags: List<String>,
-        location: String?
+        location: String?,
+        fontPreset: String? = null,
+        textBackgroundPreset: String? = null
     ) {
         val cleanCaption = caption.trim()
         val cleanLocation = location?.trim()?.takeIf { it.isNotBlank() }
@@ -1943,7 +2027,9 @@ class LyvelSocialRepository(
                     post.copy(
                         caption = cleanCaption,
                         hashtags = cleanTags,
-                        location = cleanLocation
+                        location = cleanLocation,
+                        fontPreset = fontPreset ?: post.fontPreset,
+                        textBackgroundPreset = textBackgroundPreset ?: post.textBackgroundPreset
                     )
                 } else post
             }
@@ -1969,7 +2055,9 @@ class LyvelSocialRepository(
                     postId = postId,
                     caption = cleanCaption,
                     hashtags = cleanTags,
-                    location = cleanLocation
+                    location = cleanLocation,
+                    fontPreset = fontPreset,
+                    textBackgroundPreset = textBackgroundPreset
                 )
             }
         }
@@ -4226,14 +4314,25 @@ class LyvelSocialRepository(
         }
     }
 
-    fun startBroadcast(title: String) {
+    fun startBroadcast(
+        title: String,
+        description: String = "",
+        overlayText: String = "",
+        fontPreset: String = "MODERN"
+    ) {
         val me = _state.value.currentUser
         val sessionId = "live_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val cleanTitle = title.ifBlank { "Live with ${me.fullName} ✨" }
+        val cleanDescription = description.trim()
+        val cleanOverlay = overlayText.trim()
+        val cleanFont = fontPreset.ifBlank { "MODERN" }
         val newSession = LiveStreamSession(
             id = sessionId,
             host = me.toSummary(),
             title = cleanTitle,
+            description = cleanDescription,
+            overlayText = cleanOverlay,
+            fontPreset = cleanFont,
             viewersCount = 1,
             reactionsCount = 0,
             isBroadcasting = true
@@ -4252,7 +4351,43 @@ class LyvelSocialRepository(
                     hostUsername = me.username,
                     hostAvatar = me.avatarUrl,
                     hostVerified = me.isVerified,
-                    title = cleanTitle
+                    title = cleanTitle,
+                    description = cleanDescription,
+                    overlayText = cleanOverlay,
+                    fontPreset = cleanFont
+                )
+            }
+        }
+    }
+
+    fun updateBroadcastDetails(
+        title: String,
+        description: String,
+        overlayText: String,
+        fontPreset: String
+    ) {
+        val currentSession = _state.value.activeLiveStream ?: return
+        val cleanTitle = title.trim().ifBlank { currentSession.title }
+        val cleanDescription = description.trim()
+        val cleanOverlay = overlayText.trim()
+        val cleanFont = fontPreset.ifBlank { "MODERN" }
+        _state.update { current ->
+            val updated = current.activeLiveStream?.copy(
+                title = cleanTitle,
+                description = cleanDescription,
+                overlayText = cleanOverlay,
+                fontPreset = cleanFont
+            )
+            current.copy(activeLiveStream = updated)
+        }
+        if (isCloudAuthenticated()) {
+            repoScope.launch {
+                firestoreDataSource?.updateLiveSessionDetails(
+                    sessionId = currentSession.id,
+                    title = cleanTitle,
+                    description = cleanDescription,
+                    overlayText = cleanOverlay,
+                    fontPreset = cleanFont
                 )
             }
         }

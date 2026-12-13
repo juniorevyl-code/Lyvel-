@@ -5,10 +5,13 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Cameraswitch
@@ -16,6 +19,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.*
@@ -38,6 +42,7 @@ import com.example.ui.components.HeartBurstAnimation
 import com.example.ui.components.LiveCameraPreview
 import com.example.ui.components.LyvelAvatar
 import com.example.ui.components.rememberCameraAndMicPermissionState
+import com.example.ui.theme.LyvelFontPreset
 import com.example.ui.theme.LyvelGreen
 import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.viewmodel.LyvelViewModel
@@ -53,6 +58,10 @@ fun LiveStreamScreen(
     val context = LocalContext.current
     var commentText by remember { mutableStateOf("") }
     var newLiveTitle by remember { mutableStateOf("Live with ${state.currentUser.fullName} ✨") }
+    var newLiveDescription by remember { mutableStateOf("") }
+    var newLiveOverlayText by remember { mutableStateOf("") }
+    var selectedFontPreset by remember { mutableStateOf(LyvelFontPreset.MODERN) }
+    var showEditLiveOverlayDialog by remember { mutableStateOf(false) }
     var showHeartBurst by remember { mutableStateOf(false) }
     var useFrontCamera by remember { mutableStateOf(true) }
     var isMicMuted by remember { mutableStateOf(false) }
@@ -200,10 +209,12 @@ fun LiveStreamScreen(
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(24.dp)
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp)
                     .widthIn(max = 420.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
                     text = "Ready to Go Live",
@@ -212,10 +223,19 @@ fun LiveStreamScreen(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Camera and microphone are active. Set a title to start broadcasting.",
+                    text = "Describe what you are live streaming, add on-screen text, and pick a font.",
                     color = Color.White.copy(alpha = 0.85f),
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center
+                )
+
+                val darkOverlayFieldColors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    focusedContainerColor = Color.Black.copy(alpha = 0.45f),
+                    unfocusedContainerColor = Color.Black.copy(alpha = 0.35f),
+                    focusedBorderColor = LyvelSunsetCoral,
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.4f)
                 )
 
                 OutlinedTextField(
@@ -224,23 +244,80 @@ fun LiveStreamScreen(
                     label = { Text("Live Stream Title", color = Color.White.copy(alpha = 0.8f)) },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        focusedContainerColor = Color.Black.copy(alpha = 0.45f),
-                        unfocusedContainerColor = Color.Black.copy(alpha = 0.35f),
-                        focusedBorderColor = LyvelSunsetCoral,
-                        unfocusedBorderColor = Color.White.copy(alpha = 0.4f)
-                    ),
-                    modifier = Modifier.fillMaxWidth()
+                    colors = darkOverlayFieldColors,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("live_setup_title_input")
                 )
+
+                OutlinedTextField(
+                    value = newLiveDescription,
+                    onValueChange = { newLiveDescription = it },
+                    label = { Text("What are you live streaming? (Required)", color = Color.White.copy(alpha = 0.8f)) },
+                    placeholder = { Text("Describe your live stream...", color = Color.White.copy(alpha = 0.55f)) },
+                    maxLines = 3,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = darkOverlayFieldColors,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("live_setup_description_input")
+                )
+
+                OutlinedTextField(
+                    value = newLiveOverlayText,
+                    onValueChange = { newLiveOverlayText = it },
+                    label = { Text("On-screen text banner (Optional)", color = Color.White.copy(alpha = 0.8f)) },
+                    textStyle = LocalTextStyle.current.copy(fontFamily = selectedFontPreset.fontFamily),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = darkOverlayFieldColors,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("live_setup_overlay_input")
+                )
+
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(LyvelFontPreset.entries) { preset ->
+                        FilterChip(
+                            selected = selectedFontPreset == preset,
+                            onClick = { selectedFontPreset = preset },
+                            label = {
+                                Text(
+                                    text = preset.label,
+                                    fontSize = 11.sp,
+                                    fontFamily = preset.fontFamily,
+                                    color = if (selectedFontPreset == preset) Color.White else Color.White.copy(alpha = 0.85f)
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = LyvelSunsetCoral,
+                                containerColor = Color.Black.copy(alpha = 0.45f)
+                            ),
+                            modifier = Modifier.testTag("live_setup_font_${preset.name.lowercase()}")
+                        )
+                    }
+                }
 
                 Button(
                     onClick = {
                         if (!permissionState.allGranted) {
                             permissionState.requestPermissions()
+                        } else if (newLiveDescription.isBlank()) {
+                            Toast.makeText(
+                                context,
+                                "Please describe what you are live streaming.",
+                                Toast.LENGTH_SHORT
+                            ).show()
                         } else {
-                            viewModel.startBroadcast(newLiveTitle)
+                            viewModel.startBroadcast(
+                                title = newLiveTitle,
+                                description = newLiveDescription.trim(),
+                                overlayText = newLiveOverlayText.trim(),
+                                fontPreset = selectedFontPreset.name
+                            )
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color.Red),
@@ -325,6 +402,10 @@ fun LiveStreamScreen(
                 )
         )
 
+        val streamFontFamily = remember(session.fontPreset) {
+            LyvelFontPreset.fromName(session.fontPreset).fontFamily
+        }
+
         // Top Header
         Row(
             modifier = Modifier
@@ -352,6 +433,7 @@ fun LiveStreamScreen(
                             if (state.isLiveStreamingHost) "Host (Broadcasting)" else "Live Broadcaster"
                         },
                         fontSize = 11.sp,
+                        fontFamily = streamFontFamily,
                         color = Color.White.copy(alpha = 0.85f),
                         maxLines = 1
                     )
@@ -445,21 +527,78 @@ fun LiveStreamScreen(
             }
         }
 
+        // Live Stream Description & Floating On-Screen Text Banner
+        if (session.description.isNotBlank() || session.overlayText.isNotBlank()) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = 68.dp, start = 16.dp, end = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (session.description.isNotBlank()) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.testTag("live_stream_description_banner")
+                    ) {
+                        Text(
+                            text = session.description,
+                            color = Color.White.copy(alpha = 0.92f),
+                            fontSize = 12.sp,
+                            fontFamily = streamFontFamily,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+                if (session.overlayText.isNotBlank()) {
+                    Surface(
+                        color = LyvelSunsetCoral.copy(alpha = 0.88f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.testTag("live_overlay_text_banner")
+                    ) {
+                        Text(
+                            text = session.overlayText,
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = streamFontFamily,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         HeartBurstAnimation(
             visible = showHeartBurst,
             onAnimationEnd = { showHeartBurst = false },
             modifier = Modifier.align(Alignment.Center)
         )
 
-        // Host Live Camera & Microphone Controls
+        // Host Live Camera, Microphone & Text/Font Controls
         if (state.isLiveStreamingHost) {
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
+                    .imePadding()
                     .padding(end = 12.dp, bottom = 84.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                IconButton(
+                    onClick = { showEditLiveOverlayDialog = true },
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .testTag("live_edit_overlay_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.TextFields,
+                        contentDescription = "Edit Live Text & Font",
+                        tint = Color.White
+                    )
+                }
                 IconButton(
                     onClick = { isMicMuted = !isMicMuted },
                     modifier = Modifier
@@ -540,6 +679,7 @@ fun LiveStreamScreen(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -594,6 +734,105 @@ fun LiveStreamScreen(
             ) {
                 Icon(Icons.Filled.Favorite, contentDescription = "Heart", tint = LyvelSunsetCoral, modifier = Modifier.size(22.dp))
             }
+        }
+
+        if (showEditLiveOverlayDialog) {
+            var editTitle by remember(session.id) { mutableStateOf(session.title) }
+            var editDescription by remember(session.id) { mutableStateOf(session.description) }
+            var editOverlay by remember(session.id) { mutableStateOf(session.overlayText) }
+            var editFont by remember(session.id) { mutableStateOf(LyvelFontPreset.fromName(session.fontPreset)) }
+
+            AlertDialog(
+                onDismissRequest = { showEditLiveOverlayDialog = false },
+                title = { Text("Edit Live Details & Font", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.verticalScroll(rememberScrollState())
+                    ) {
+                        OutlinedTextField(
+                            value = editTitle,
+                            onValueChange = { editTitle = it },
+                            label = { Text("Stream Title") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("live_edit_title_input")
+                        )
+                        OutlinedTextField(
+                            value = editDescription,
+                            onValueChange = { editDescription = it },
+                            label = { Text("What are you live streaming?") },
+                            maxLines = 3,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("live_edit_description_input")
+                        )
+                        OutlinedTextField(
+                            value = editOverlay,
+                            onValueChange = { editOverlay = it },
+                            label = { Text("On-screen text banner") },
+                            textStyle = LocalTextStyle.current.copy(fontFamily = editFont.fontFamily),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("live_edit_overlay_input")
+                        )
+                        Text(
+                            text = "Font Style",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(LyvelFontPreset.entries) { preset ->
+                                FilterChip(
+                                    selected = editFont == preset,
+                                    onClick = { editFont = preset },
+                                    label = {
+                                        Text(
+                                            text = preset.label,
+                                            fontSize = 11.sp,
+                                            fontFamily = preset.fontFamily
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("live_edit_font_${preset.name.lowercase()}")
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            if (editDescription.isBlank()) {
+                                Toast.makeText(
+                                    context,
+                                    "Please describe what you are live streaming.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                viewModel.updateBroadcastDetails(
+                                    title = editTitle.trim(),
+                                    description = editDescription.trim(),
+                                    overlayText = editOverlay.trim(),
+                                    fontPreset = editFont.name
+                                )
+                                showEditLiveOverlayDialog = false
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
+                        modifier = Modifier.testTag("live_edit_save_button")
+                    ) {
+                        Text("Save", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showEditLiveOverlayDialog = false }) {
+                        Text("Cancel")
+                    }
+                }
+            )
         }
     }
 }

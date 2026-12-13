@@ -20,12 +20,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -38,6 +40,7 @@ import com.example.ui.components.CameraCaptureModal
 import com.example.ui.components.LyvelVideoPlayer
 import com.example.ui.theme.LocalLyvelAppearance
 import com.example.ui.theme.LocalLyvelAppearanceController
+import com.example.ui.theme.LyvelFontPreset
 import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.theme.TextBackgroundPreset
 import com.example.ui.theme.lyvelTextBackground
@@ -70,7 +73,12 @@ fun CreateContentModal(
     var hashtagsText by remember { mutableStateOf("") }
     var selectedLearnCategory by remember { mutableStateOf<String?>(null) }
     var isAgeRestricted by remember { mutableStateOf(false) }
+    var selectedFontPreset by remember { mutableStateOf(LyvelFontPreset.MODERN) }
+    var selectedTextBgPreset by remember { mutableStateOf(TextBackgroundPreset.NONE) }
     var liveTitle by remember { mutableStateOf("Live broadcast ✨ Ask me anything!") }
+    var liveDescription by remember { mutableStateOf("") }
+    var liveOverlayText by remember { mutableStateOf("") }
+    var liveFontPreset by remember { mutableStateOf(LyvelFontPreset.MODERN) }
 
     var photoRotationDegrees by remember { mutableIntStateOf(0) }
     var selectedCropAspect by remember { mutableStateOf(PhotoCropAspect.ORIGINAL) }
@@ -207,6 +215,7 @@ fun CreateContentModal(
                     .padding(horizontal = 20.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                Spacer(modifier = Modifier.height(8.dp))
 
             // Media Pickers (Photos & Videos via zero-permission Android Photo Picker)
             if (selectedType != 3) {
@@ -279,11 +288,34 @@ fun CreateContentModal(
                 }
             }
 
-            // Text Background Style Selector (only for text-only posts)
-            if (selectedType == 0 && !hasPickedMedia) {
+            // Font & Text Background Style Selector for Posts
+            if (selectedType == 0) {
                 val appearance = LocalLyvelAppearance.current
-                val appearanceController = LocalLyvelAppearanceController.current
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Font Style",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(LyvelFontPreset.entries) { preset ->
+                            val selected = selectedFontPreset == preset
+                            FilterChip(
+                                selected = selected,
+                                onClick = { selectedFontPreset = preset },
+                                label = {
+                                    Text(
+                                        text = preset.label,
+                                        fontSize = 11.sp,
+                                        fontFamily = preset.fontFamily
+                                    )
+                                },
+                                modifier = Modifier.testTag("post_font_chip_${preset.name.lowercase()}")
+                            )
+                        }
+                    }
+
                     Text(
                         text = "Text Background Color",
                         fontSize = 12.sp,
@@ -292,20 +324,29 @@ fun CreateContentModal(
                     )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(TextBackgroundPreset.entries) { preset ->
-                            val selected = appearance.textBackgroundPreset == preset
+                            val selected = selectedTextBgPreset == preset
                             FilterChip(
                                 selected = selected,
-                                onClick = { appearanceController?.setTextBackgroundPreset(preset) },
-                                label = { Text(preset.label, fontSize = 11.sp) }
+                                onClick = { selectedTextBgPreset = preset },
+                                label = { Text(preset.label, fontSize = 11.sp) },
+                                modifier = Modifier.testTag("post_textbg_chip_${preset.name.lowercase()}")
                             )
                         }
                     }
-                    if (captionText.isNotBlank()) {
+                    if (captionText.isNotBlank() && hasPickedMedia) {
+                        val previewBg = if (selectedTextBgPreset != TextBackgroundPreset.NONE) {
+                            selectedTextBgPreset.baseColor.copy(alpha = 0.88f)
+                        } else {
+                            appearance.resolvedTextBackgroundColor
+                        }
+                        val previewFg = selectedTextBgPreset.forcedTextColor
+                            ?: appearance.resolveTextColor(MaterialTheme.colorScheme.onSurface)
                         Text(
                             text = captionText,
                             fontSize = 13.sp,
-                            color = appearance.resolveTextColor(MaterialTheme.colorScheme.onSurface),
-                            modifier = Modifier.lyvelTextBackground()
+                            fontFamily = selectedFontPreset.fontFamily,
+                            color = previewFg,
+                            modifier = Modifier.lyvelTextBackground(overrideColor = previewBg)
                         )
                     }
                 }
@@ -434,7 +475,9 @@ fun CreateContentModal(
                                                         photoRotationDegrees = photoRotationDegrees,
                                                         photoCropRatio = selectedCropAspect.ratio,
                                                         videoTrimStartMs = trimStartMs,
-                                                        videoTrimEndMs = effectiveTrimEnd
+                                                        videoTrimEndMs = effectiveTrimEnd,
+                                                        fontPreset = selectedFontPreset.name,
+                                                        textBackgroundPreset = selectedTextBgPreset.name
                                                     )
                                                     if (res.isSuccess) {
                                                         Toast.makeText(context, "Published to feed!", Toast.LENGTH_SHORT).show()
@@ -500,12 +543,15 @@ fun CreateContentModal(
 
             when (selectedType) {
                 0 -> {
-                    // New Post View (Photo or Video)
+                    // New Post View (Photo, Video, or Styled Text Post)
                     MediaPreviewBox(
                         mediaUrl = selectedMediaUrl,
                         isVideo = isSelectedVideo,
                         photoRotationDegrees = photoRotationDegrees,
                         cropAspect = selectedCropAspect,
+                        captionPreviewText = captionText,
+                        fontPreset = selectedFontPreset,
+                        textBgPreset = selectedTextBgPreset,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(220.dp)
@@ -532,8 +578,9 @@ fun CreateContentModal(
                         value = captionText,
                         onValueChange = { captionText = it },
                         enabled = !isUploading,
-                        label = { Text("Write a caption...") },
-                        maxLines = 3,
+                        label = { Text("Write a post or caption...") },
+                        textStyle = LocalTextStyle.current.copy(fontFamily = selectedFontPreset.fontFamily),
+                        maxLines = 4,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -757,7 +804,7 @@ fun CreateContentModal(
                     // Go Live View
                     Text("Start Live Broadcast", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     Text(
-                        "Broadcast live video to your followers. Live comments and reactions are enabled.",
+                        "Describe what you are live streaming so viewers know what to expect.",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -768,8 +815,60 @@ fun CreateContentModal(
                         label = { Text("Stream Title") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("create_live_title_input")
                     )
+
+                    OutlinedTextField(
+                        value = liveDescription,
+                        onValueChange = { liveDescription = it },
+                        label = { Text("What are you live streaming? (Required)") },
+                        placeholder = { Text("e.g. Live Q&A, cooking tutorial, acoustic session...") },
+                        maxLines = 3,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("create_live_description_input")
+                    )
+
+                    OutlinedTextField(
+                        value = liveOverlayText,
+                        onValueChange = { liveOverlayText = it },
+                        label = { Text("On-screen text banner (Optional)") },
+                        placeholder = { Text("Shown over your live video") },
+                        textStyle = LocalTextStyle.current.copy(fontFamily = liveFontPreset.fontFamily),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("create_live_overlay_input")
+                    )
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Live Text Font Style",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(LyvelFontPreset.entries) { preset ->
+                                FilterChip(
+                                    selected = liveFontPreset == preset,
+                                    onClick = { liveFontPreset = preset },
+                                    label = {
+                                        Text(
+                                            text = preset.label,
+                                            fontSize = 11.sp,
+                                            fontFamily = preset.fontFamily
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("live_font_chip_${preset.name.lowercase()}")
+                                )
+                            }
+                        }
+                    }
                 }
             }
             }
@@ -789,31 +888,38 @@ fun CreateContentModal(
                     when (selectedType) {
                         0 -> Button(
                             onClick = {
-                                if (!hasPickedMedia || selectedMediaUrl.isBlank()) {
-                                    Toast.makeText(context, "Please select a photo or video first.", Toast.LENGTH_SHORT).show()
+                                val hasMedia = hasPickedMedia && selectedMediaUrl.isNotBlank()
+                                if (!hasMedia && captionText.isBlank()) {
+                                    Toast.makeText(context, "Write text or select a photo/video first.", Toast.LENGTH_SHORT).show()
                                     return@Button
                                 }
                                 val tags = hashtagsText.split(" ").filter { it.isNotBlank() }
                                 scope.launch {
                                     val result = viewModel.publishMediaPost(
                                         context = context,
-                                        mediaUriString = selectedMediaUrl,
-                                        isVideo = isSelectedVideo,
+                                        mediaUriString = if (hasMedia) selectedMediaUrl else "",
+                                        isVideo = hasMedia && isSelectedVideo,
                                         caption = captionText,
                                         hashtags = tags,
                                         location = locationText.ifBlank { null },
-                                        alsoAddReel = isSelectedVideo,
+                                        alsoAddReel = hasMedia && isSelectedVideo,
                                         learnCategory = selectedLearnCategory,
                                         isAgeRestricted = if (state.currentUser.isUnder18) false else isAgeRestricted,
                                         photoRotationDegrees = photoRotationDegrees,
                                         photoCropRatio = selectedCropAspect.ratio,
                                         videoTrimStartMs = trimStartMs,
-                                        videoTrimEndMs = trimEndMs.takeIf { it > trimStartMs && it < videoDurationMs }
+                                        videoTrimEndMs = trimEndMs.takeIf { it > trimStartMs && it < videoDurationMs },
+                                        fontPreset = selectedFontPreset.name,
+                                        textBackgroundPreset = selectedTextBgPreset.name
                                     )
                                     if (result.isSuccess) {
                                         Toast.makeText(
                                             context,
-                                            if (isSelectedVideo) "Video published to feed!" else "Photo published to feed!",
+                                            when {
+                                                hasMedia && isSelectedVideo -> "Video published to feed!"
+                                                hasMedia -> "Photo published to feed!"
+                                                else -> "Text post published to feed!"
+                                            },
                                             Toast.LENGTH_SHORT
                                         ).show()
                                         onDismiss()
@@ -919,7 +1025,20 @@ fun CreateContentModal(
                         }
                         else -> Button(
                             onClick = {
-                                viewModel.startBroadcast(liveTitle)
+                                if (liveDescription.isBlank()) {
+                                    Toast.makeText(
+                                        context,
+                                        "Please describe what you are live streaming.",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    return@Button
+                                }
+                                viewModel.startBroadcast(
+                                    title = liveTitle,
+                                    description = liveDescription.trim(),
+                                    overlayText = liveOverlayText.trim(),
+                                    fontPreset = liveFontPreset.name
+                                )
                                 onDismiss()
                                 onStartLive()
                             },
@@ -1094,17 +1213,45 @@ private fun MediaPreviewBox(
     isVideo: Boolean,
     photoRotationDegrees: Int = 0,
     cropAspect: PhotoCropAspect = PhotoCropAspect.ORIGINAL,
+    captionPreviewText: String = "",
+    fontPreset: LyvelFontPreset = LyvelFontPreset.MODERN,
+    textBgPreset: TextBackgroundPreset = TextBackgroundPreset.NONE,
     modifier: Modifier = Modifier
 ) {
+    val showTextPreview = mediaUrl.isBlank() && captionPreviewText.isNotBlank()
+    val previewBrush = remember(textBgPreset) {
+        if (textBgPreset != TextBackgroundPreset.NONE) {
+            Brush.linearGradient(listOf(textBgPreset.baseColor, textBgPreset.baseColor.copy(alpha = 0.85f)))
+        } else {
+            Brush.linearGradient(listOf(Color(0xFFE94057), Color(0xFF9D4EDD)))
+        }
+    }
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(
-                if (mediaUrl.isBlank()) MaterialTheme.colorScheme.surfaceVariant else Color.Black
+            .then(
+                when {
+                    showTextPreview -> Modifier.background(previewBrush)
+                    mediaUrl.isBlank() -> Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
+                    else -> Modifier.background(Color.Black)
+                }
             ),
         contentAlignment = Alignment.Center
     ) {
-        if (mediaUrl.isBlank()) {
+        if (showTextPreview) {
+            Text(
+                text = captionPreviewText,
+                color = textBgPreset.forcedTextColor ?: Color.White,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = fontPreset.fontFamily,
+                textAlign = TextAlign.Center,
+                lineHeight = 28.sp,
+                modifier = Modifier
+                    .padding(20.dp)
+                    .testTag("text_post_preview_text")
+            )
+        } else if (mediaUrl.isBlank()) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1117,10 +1264,11 @@ private fun MediaPreviewBox(
                     modifier = Modifier.size(40.dp)
                 )
                 Text(
-                    text = "Select a photo or video above",
+                    text = "Select a photo/video or type text below",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
                 )
             }
         } else if (isVideo) {

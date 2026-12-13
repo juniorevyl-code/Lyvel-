@@ -122,11 +122,29 @@ enum class TextBackgroundPreset(
     WARM_PAPER("Cream Paper", Color(0xFFFEF3C7), Color(0xFF1F2937))
 }
 
+enum class LyvelFontPreset(
+    val label: String,
+    val fontFamily: androidx.compose.ui.text.font.FontFamily
+) {
+    MODERN("Modern Sans", androidx.compose.ui.text.font.FontFamily.SansSerif),
+    SERIF("Classic Serif", androidx.compose.ui.text.font.FontFamily.Serif),
+    MONO("Clean Mono", androidx.compose.ui.text.font.FontFamily.Monospace),
+    CURSIVE("Creative", androidx.compose.ui.text.font.FontFamily.Cursive);
+
+    companion object {
+        fun fromName(name: String?): LyvelFontPreset {
+            return entries.firstOrNull { it.name.equals(name, ignoreCase = true) || it.label.equals(name, ignoreCase = true) }
+                ?: MODERN
+        }
+    }
+}
+
 data class LyvelAppearanceConfig(
     val backgroundPreset: AppBackgroundPreset = AppBackgroundPreset.MIDNIGHT_SLATE,
     val accentPreset: AccentColorPreset = AccentColorPreset.SUNSET_CORAL,
     val textBackgroundPreset: TextBackgroundPreset = TextBackgroundPreset.NONE,
-    val textBackgroundOpacity: Float = 0.82f
+    val textBackgroundOpacity: Float = 0.82f,
+    val fontPreset: LyvelFontPreset = LyvelFontPreset.MODERN
 ) {
     val resolvedTextBackgroundColor: Color
         get() = when (textBackgroundPreset) {
@@ -157,12 +175,21 @@ class LyvelAppearanceController(context: Context? = null) {
         val accent = AccentColorPreset.entries.firstOrNull { it.name == accentName } ?: AccentColorPreset.SUNSET_CORAL
         val textBg = TextBackgroundPreset.entries.firstOrNull { it.name == textBgName } ?: TextBackgroundPreset.NONE
 
+        val fontName = prefs?.getString("font_preset", LyvelFontPreset.MODERN.name)
+        val font = LyvelFontPreset.entries.firstOrNull { it.name == fontName } ?: LyvelFontPreset.MODERN
+
         return LyvelAppearanceConfig(
             backgroundPreset = bg,
             accentPreset = accent,
             textBackgroundPreset = textBg,
-            textBackgroundOpacity = opacity
+            textBackgroundOpacity = opacity,
+            fontPreset = font
         )
+    }
+
+    fun setFontPreset(preset: LyvelFontPreset) {
+        config = config.copy(fontPreset = preset)
+        prefs?.edit()?.putString("font_preset", preset.name)?.apply()
     }
 
     fun setBackgroundPreset(preset: AppBackgroundPreset) {
