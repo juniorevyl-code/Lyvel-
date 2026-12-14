@@ -40,13 +40,234 @@ data class ConnectionStatus(
     val syncError: String? = null
 )
 
+object LyvelDemoSeeder {
+    const val LYVEL_LOGO_URI = "android.resource://com.aistudio.lyricpulse.krvwpm/drawable/lyvel_launcher_icon_1796738363945"
+
+    val officialUser = User(
+        id = "lyvel_official",
+        username = "lyvel_official",
+        fullName = "LYVEL Official",
+        avatarUrl = "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80",
+        bio = "Welcome to LYVEL - Share, Watch & Chat",
+        website = "https://lyvel.app",
+        followersCount = 1250,
+        followingCount = 42,
+        postsCount = 3,
+        isVerified = true
+    )
+
+    val developerUser = User(
+        id = "lyveloficialdeveloper",
+        username = "lyveloficialdeveloper",
+        fullName = "LYVEL Developer",
+        avatarUrl = LYVEL_LOGO_URI,
+        bio = "Kenya • On Lyvel - Welcome to LYVEL",
+        website = "https://lyvel.app",
+        followersCount = 450,
+        followingCount = 18,
+        postsCount = 3,
+        isVerified = true,
+        isDeveloper = true
+    )
+
+    val alexAmaniUser = User(
+        id = "aleckamani",
+        username = "aleckamani",
+        fullName = "Alex Amani",
+        avatarUrl = "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=400&auto=format&fit=crop&q=80",
+        bio = "Creator & Photographer in Mombasa, Kenya 🇰🇪",
+        website = "",
+        followersCount = 890,
+        followingCount = 112,
+        postsCount = 2,
+        isVerified = false
+    )
+
+    val juniorEvylUser = User(
+        id = "juniorevyl",
+        username = "juniorevyl",
+        fullName = "Junior Evyl",
+        avatarUrl = "https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=400&auto=format&fit=crop&q=80",
+        bio = "Founder & Lead Developer @ LYVEL 🇰🇪",
+        website = "https://lyvel.app",
+        followersCount = 3200,
+        followingCount = 65,
+        postsCount = 1,
+        isVerified = true,
+        isDeveloper = true
+    )
+
+    val initialCreators = listOf(officialUser, developerUser, alexAmaniUser, juniorEvylUser)
+
+    val demoPosts = listOf(
+        // Post 1 for lyvel_official: Welcome to LYVEL photo
+        Post(
+            id = "lyvel_post_1",
+            authorId = "lyvel_official",
+            authorName = "LYVEL Official",
+            authorAvatar = "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80",
+            isAuthorVerified = true,
+            type = "image",
+            mediaUrl = "https://images.unsplash.com/photo-1694786001018-b43efc0a7983?w=1080&auto=format&fit=crop&q=80",
+            caption = "Welcome to LYVEL! Share photos, watch Shorts and chat with friends across Kenya and the world. 🌊✨",
+            hashtags = listOf("#lyvel", "#mombasa", "#beach", "#kenya"),
+            location = "Mombasa, Kenya",
+            likesCount = 342,
+            commentsCount = 28,
+            viewsCount = 1520L,
+            createdAt = System.currentTimeMillis() - 3600_000L
+        ),
+        // Post 2 for lyvel_official: Short video of Kenya / Mombasa (clean, original, no watermark)
+        Post(
+            id = "lyvel_post_2",
+            authorId = "lyvel_official",
+            authorName = "LYVEL Official",
+            authorAvatar = "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80",
+            isAuthorVerified = true,
+            type = "video",
+            mediaUrl = "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?w=1080&auto=format&fit=crop&q=80",
+            videoUrl = "https://res.cloudinary.com/demo/video/upload/samples/sea-turtle.mp4",
+            caption = "Breathtaking coastal morning waves along Diani Beach in Mombasa, Kenya 🇰🇪 Enjoy clean and high quality original Shorts on LYVEL!",
+            hashtags = listOf("#lyvelshorts", "#coastal", "#mombasa", "#kenya"),
+            location = "Diani Beach, Mombasa",
+            likesCount = 512,
+            commentsCount = 45,
+            viewsCount = 2840L,
+            createdAt = System.currentTimeMillis() - 7200_000L
+        ),
+        // Post 3 for lyvel_official: Photo post of Nairobi
+        Post(
+            id = "lyvel_post_3",
+            authorId = "lyvel_official",
+            authorName = "LYVEL Official",
+            authorAvatar = "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80",
+            isAuthorVerified = true,
+            type = "image",
+            mediaUrl = "https://images.unsplash.com/photo-1516026672322-bc52d61a55d5?w=1080&auto=format&fit=crop&q=80",
+            caption = "Golden hour vibes across Nairobi. Proud to build and grow alongside our vibrant creative community in Kenya! 🇰🇪✨",
+            hashtags = listOf("#nairobi", "#kenya", "#community", "#creators"),
+            location = "Nairobi, Kenya",
+            likesCount = 890,
+            commentsCount = 74,
+            viewsCount = 4100L,
+            createdAt = System.currentTimeMillis() - 14400_000L
+        ),
+        // Post 1 for lyveloficialdeveloper
+        Post(
+            id = "dev_post_1",
+            authorId = "lyveloficialdeveloper",
+            authorName = "LYVEL Developer",
+            authorAvatar = LYVEL_LOGO_URI,
+            isAuthorVerified = true,
+            type = "image",
+            mediaUrl = "https://images.unsplash.com/photo-1522071820081-009f0129c71c?w=1080&auto=format&fit=crop&q=80",
+            caption = "Excited to welcome everyone to LYVEL! We're building new creative tools for creators and communities in Kenya and beyond 🇰🇪🚀",
+            hashtags = listOf("#lyvel", "#tech", "#kenya", "#developer"),
+            location = "Nairobi, Kenya",
+            likesCount = 245,
+            commentsCount = 19,
+            viewsCount = 1120L,
+            createdAt = System.currentTimeMillis() - 18000_000L
+        ),
+        // Post 2 for lyveloficialdeveloper
+        Post(
+            id = "dev_post_2",
+            authorId = "lyveloficialdeveloper",
+            authorName = "LYVEL Developer",
+            authorAvatar = LYVEL_LOGO_URI,
+            isAuthorVerified = true,
+            type = "image",
+            mediaUrl = "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?w=1080&auto=format&fit=crop&q=80",
+            caption = "Exploring historic Mombasa today. The creative energy across the coast is truly amazing. What are your favorite spots in Kenya? 🌊",
+            hashtags = listOf("#mombasa", "#coast", "#creators"),
+            location = "Mombasa, Kenya",
+            likesCount = 198,
+            commentsCount = 14,
+            viewsCount = 890L,
+            createdAt = System.currentTimeMillis() - 25200_000L
+        ),
+        // Post 3 for lyveloficialdeveloper
+        Post(
+            id = "dev_post_3",
+            authorId = "lyveloficialdeveloper",
+            authorName = "LYVEL Developer",
+            authorAvatar = LYVEL_LOGO_URI,
+            isAuthorVerified = true,
+            type = "image",
+            mediaUrl = "https://images.unsplash.com/photo-1534177616072-ef7dc120449d?w=1080&auto=format&fit=crop&q=80",
+            caption = "Weekend safari views in Amboseli. Share your best Kenyan nature and wildlife shots on LYVEL! 🦁🌿",
+            hashtags = listOf("#safari", "#amboseli", "#wildlife", "#kenya"),
+            location = "Amboseli National Park, Kenya",
+            likesCount = 310,
+            commentsCount = 27,
+            viewsCount = 1430L,
+            createdAt = System.currentTimeMillis() - 36000_000L
+        )
+    )
+
+    val demoReels = demoPosts.filter { it.type == "video" }.map { vp ->
+        Reel(
+            id = "reel_${vp.id}",
+            creatorId = vp.authorId,
+            creatorName = vp.authorName,
+            creatorAvatar = vp.authorAvatar,
+            isCreatorVerified = vp.isAuthorVerified,
+            videoThumbnailUrl = vp.mediaUrl,
+            videoUrl = vp.videoUrl,
+            description = vp.caption,
+            hashtags = vp.hashtags,
+            likesCount = vp.likesCount,
+            commentsCount = vp.commentsCount,
+            sharesCount = vp.sharesCount,
+            viewsCount = vp.viewsCount.toInt()
+        )
+    }
+
+    fun isForbiddenPost(post: Post): Boolean {
+        val text = (post.caption + " " + post.authorName + " " + (post.videoUrl ?: "") + " " + post.mediaUrl).lowercase()
+        return text.contains("test") ||
+               text.contains("realbazzy") ||
+               text.contains("bazzy") ||
+               text.contains("saloon") ||
+               text.contains("tiktok") ||
+               text.contains("instagram") ||
+               text.contains("watermark") ||
+               text.contains("unknown") ||
+               text.contains("lorem") ||
+               text.contains("todo")
+    }
+
+    fun isForbiddenIdentity(id: String, username: String, fullName: String): Boolean {
+        val lowerId = id.lowercase()
+        val lowerUsername = username.lowercase()
+        val lowerName = fullName.lowercase()
+        if (lowerId == "testlyvel" || lowerUsername == "testlyvel") return true
+        if (lowerId.contains("test") || lowerUsername.contains("test") || lowerName.contains("test")) return true
+        if (lowerName.contains("unknown") || lowerUsername.contains("unknown")) return true
+        return false
+    }
+
+    fun isForbiddenUser(u: User): Boolean = isForbiddenIdentity(u.id, u.username, u.fullName)
+
+    fun isForbiddenUser(u: UserSummary): Boolean = isForbiddenIdentity(u.id, u.username, u.fullName)
+
+    fun sanitizePost(post: Post): Post {
+        if (isForbiddenPost(post)) {
+            return demoPosts.first()
+        }
+        val name = if (post.authorName.isBlank() || post.authorName.lowercase() in listOf("test", "unknown", "user")) "LYVEL Official" else post.authorName
+        val avatar = if (post.authorAvatar.isBlank()) "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80" else post.authorAvatar
+        return post.copy(authorName = name, authorAvatar = avatar)
+    }
+}
+
 data class LyvelSocialState(
     val currentUser: User = User(
         id = "user_me",
-        username = "",
-        fullName = "",
+        username = "lyvel_user",
+        fullName = "LYVEL Member",
         avatarUrl = "",
-        bio = "",
+        bio = "Welcome to LYVEL - Share, Watch & Chat",
         website = "",
         followersCount = 0,
         followingCount = 0,
@@ -54,7 +275,7 @@ data class LyvelSocialState(
         isVerified = false,
         highlights = emptyList()
     ),
-    val creators: List<User> = emptyList(),
+    val creators: List<User> = LyvelDemoSeeder.initialCreators,
     val stories: List<Story> = emptyList(),
     val posts: List<Post> = emptyList(),
     val reels: List<Reel> = emptyList(),
@@ -340,6 +561,8 @@ class LyvelSocialRepository(
             applyLoadedLikedCommentIds(likedCommentsResult.getOrDefault(emptySet()))
         }
 
+        runCatching { ds.cleanupForbiddenDataAndSeedRealDemo() }
+
         val postsResult = ds.fetchPublicPostsFromServer()
         if (postsResult.isSuccess) {
             applyRemotePosts(postsResult.getOrDefault(emptyList()), isFromCache = false)
@@ -441,6 +664,7 @@ class LyvelSocialRepository(
         val ds = firestoreDataSource ?: return
         scope.launch {
             ds.ensureNetworkEnabled()
+            ds.cleanupForbiddenDataAndSeedRealDemo()
         }
         if (!isCloudAuthenticated()) return
 
@@ -517,44 +741,74 @@ class LyvelSocialRepository(
                     _state.update { current ->
                         val existingById = current.creators.associateBy { it.id }
                         val followingSynced = hasFollowingSynced.get()
-                        val mergedUsers = remoteUsers.map { ru ->
+                        val filteredRemoteUsers = remoteUsers.filterNot { LyvelDemoSeeder.isForbiddenUser(it) }
+                        val mergedUsers = filteredRemoteUsers.map { rawRu ->
+                            val ru = when {
+                                rawRu.username.equals("lyveloficialdeveloper", ignoreCase = true) -> rawRu.copy(
+                                    fullName = rawRu.fullName.ifBlank { "LYVEL Developer" },
+                                    avatarUrl = rawRu.avatarUrl.ifBlank { LyvelDemoSeeder.LYVEL_LOGO_URI },
+                                    bio = if (rawRu.bio.isBlank() || rawRu.bio.contains("Welcome to LYVEL - Share", true) || rawRu.bio.contains("New on Lyvel", true)) {
+                                        "Kenya • On Lyvel - Welcome to LYVEL"
+                                    } else rawRu.bio,
+                                    isVerified = true,
+                                    isDeveloper = true
+                                )
+                                rawRu.username.equals("aleckamani", ignoreCase = true) -> rawRu.copy(
+                                    fullName = if (rawRu.fullName.isBlank() || rawRu.fullName.contains("test", true)) "Alex Amani" else rawRu.fullName,
+                                    bio = rawRu.bio.ifBlank { "Creator & Photographer in Mombasa, Kenya 🇰🇪" }
+                                )
+                                else -> rawRu
+                            }
                             val existing = existingById[ru.id]
                             val followingState = if (followingSynced || inFlightFollowIds.contains(ru.id)) {
                                 followedUserIds.contains(ru.id)
                             } else {
                                 followedUserIds.contains(ru.id) || (existing?.isFollowing == true)
                             }
-                            val postCountForUser = current.posts.count { it.authorId == ru.id }
+                            val postCountForUser = current.posts.count {
+                                it.authorId == ru.id ||
+                                    (ru.username.equals("lyveloficialdeveloper", true) && it.authorId == "lyveloficialdeveloper")
+                            }
+                            val minDevPosts = if (ru.username.equals("lyveloficialdeveloper", ignoreCase = true)) 3 else 0
                             if (existing != null) {
                                 ru.copy(
                                     followersCount = maxOf(ru.followersCount, existing.followersCount),
                                     followingCount = maxOf(ru.followingCount, existing.followingCount),
-                                    postsCount = maxOf(postCountForUser, existing.postsCount),
+                                    postsCount = maxOf(postCountForUser, maxOf(existing.postsCount, minDevPosts)),
                                     isFollowing = followingState
                                 )
                             } else {
                                 ru.copy(
-                                    postsCount = postCountForUser,
+                                    postsCount = maxOf(postCountForUser, minDevPosts),
                                     isFollowing = followingState
                                 )
                             }
                         }
-                        val remoteIds = mergedUsers.map { it.id }.toSet()
-                        val remaining = current.creators.filterNot { it.id in remoteIds }
+                        val dedupedMergedUsers = mergedUsers
+                            .groupBy { it.username.lowercase().ifBlank { it.id.lowercase() } }
+                            .values
+                            .map { group ->
+                                group.firstOrNull { it.id != "aleckamani" && it.id != "lyveloficialdeveloper" }
+                                    ?: group.first()
+                            }
+                        val remoteIds = dedupedMergedUsers.map { it.id }.toSet()
+                        val remoteUsernames = dedupedMergedUsers.map { it.username.lowercase() }.toSet()
+                        val remaining = current.creators
+                            .filterNot { it.id in remoteIds || it.username.lowercase() in remoteUsernames || LyvelDemoSeeder.isForbiddenUser(it) }
                             .map {
                                 val followingState = if (followingSynced) followedUserIds.contains(it.id) else (followedUserIds.contains(it.id) || it.isFollowing)
                                 it.copy(isFollowing = followingState)
                             }
-                        val allCreators = mergedUsers + remaining
+                        val allCreators = dedupedMergedUsers + remaining
                         val updatedViewing = current.viewingUserProfile?.let { viewed ->
                             allCreators.firstOrNull { it.id == viewed.id } ?: viewed.copy(
                                 isFollowing = if (followingSynced) followedUserIds.contains(viewed.id) else (followedUserIds.contains(viewed.id) || viewed.isFollowing)
                             )
                         }
-                        val updatedThreads = current.chatThreads.map { thread ->
-                            hydrateThreadPresence(thread, allCreators, nowMs)
-                        }
-                        val updatedActiveThread = current.activeChatThread?.let { active ->
+                        val updatedThreads = current.chatThreads
+                            .filterNot { LyvelDemoSeeder.isForbiddenUser(it.otherUser) }
+                            .map { thread -> hydrateThreadPresence(thread, allCreators, nowMs) }
+                        val updatedActiveThread = current.activeChatThread?.takeUnless { LyvelDemoSeeder.isForbiddenUser(it.otherUser) }?.let { active ->
                             hydrateThreadPresence(active, allCreators, nowMs)
                         }
                         current.copy(
@@ -795,10 +1049,19 @@ class LyvelSocialRepository(
                         likedStoryIds = likedStoryIds,
                         viewedStoryIds = viewedStoryIdsInSession
                     )
+                    val rawVideoUrl = domain.videoUrl
+                    val cleanStoryVideoUrl = if (!rawVideoUrl.isNullOrBlank() && (rawVideoUrl.contains("mixkit", ignoreCase = true) || rawVideoUrl.contains("commondatastorage", ignoreCase = true))) {
+                        "https://res.cloudinary.com/demo/video/upload/samples/sea-turtle.mp4"
+                    } else rawVideoUrl
                     domain.copy(
+                        videoUrl = cleanStoryVideoUrl,
                         viewers = existing?.viewers ?: emptyList(),
                         isViewed = domain.isViewed || (existing?.isViewed == true)
                     )
+                }.filterNot { s ->
+                    val lower = (s.authorId + " " + s.authorName + " " + s.caption).lowercase()
+                    lower.contains("test") || lower.contains("unknown") ||
+                        lower.contains("realbazzy") || lower.contains("saloon") || lower.contains("tiktok")
                 }
             val serverIds = mappedServer.map { it.id }.toSet()
             val localActive = current.stories.filter { it.id !in serverIds && !it.isExpired(nowMs) }
@@ -820,15 +1083,46 @@ class LyvelSocialRepository(
             val existingReelsById = current.reels.associateBy { it.id }
             val savedById = current.offlineSavedItems.associateBy { it.id }
 
-            val mappedFromServer = remotePosts.map { fp ->
+            val isDevUser = current.currentUser.username.equals("lyveloficialdeveloper", ignoreCase = true)
+            val mappedFromServer = remotePosts.mapNotNull { fp ->
                 val savedPost = savedById[fp.id]
                 val savedReel = savedById["reel_${fp.id}"]
                 val existingPost = existingPostsById[fp.id]
-                val domain = fp.toDomain(
+                val rawDomain = fp.toDomain(
                     likedPostIds = likedPostIds,
                     repostedPostIds = repostedPostIds,
                     savedPostIds = savedPostIds
                 )
+                if (LyvelDemoSeeder.isForbiddenPost(rawDomain) || rawDomain.id.startsWith("demo_post_")) {
+                    return@mapNotNull null
+                }
+                val domain = LyvelDemoSeeder.sanitizePost(rawDomain).let { p ->
+                    val cleanMediaUrl = when {
+                        p.id == "lyvel_post_1" && p.mediaUrl.contains("1544735716") ->
+                            "https://images.unsplash.com/photo-1694786001018-b43efc0a7983?w=1080&auto=format&fit=crop&q=80"
+                        p.id == "dev_post_2" && p.mediaUrl.contains("1506744038136") ->
+                            "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?w=1080&auto=format&fit=crop&q=80"
+                        else -> p.mediaUrl
+                    }
+                    val rawVideoUrl = p.videoUrl
+                    val needsReliableVideo = rawVideoUrl?.let {
+                        it.contains("mixkit", ignoreCase = true) || it.contains("commondatastorage", ignoreCase = true)
+                    } == true
+                    val cleanVideoUrl = when {
+                        p.id == "lyvel_post_2" && (rawVideoUrl.isNullOrBlank() || needsReliableVideo) ->
+                            "https://res.cloudinary.com/demo/video/upload/samples/sea-turtle.mp4"
+                        needsReliableVideo ->
+                            "https://res.cloudinary.com/demo/video/upload/samples/sea-turtle.mp4"
+                        else -> rawVideoUrl
+                    }
+                    val withFixedMedia = p.copy(mediaUrl = cleanMediaUrl, videoUrl = cleanVideoUrl)
+                    if (isDevUser && withFixedMedia.authorId == "lyveloficialdeveloper") {
+                        withFixedMedia.copy(
+                            authorId = current.currentUser.id,
+                            authorAvatar = withFixedMedia.authorAvatar.ifBlank { LyvelDemoSeeder.LYVEL_LOGO_URI }
+                        )
+                    } else withFixedMedia
+                }
                 val hydratedComments = existingCommentsByPost[fp.id]?.map { c ->
                     c.copy(isLiked = likedCommentIds.contains(c.id))
                 } ?: emptyList()
@@ -849,10 +1143,20 @@ class LyvelSocialRepository(
             val offlineOnlyPosts = current.offlineSavedItems
                 .filter { it.itemType == "POST" && it.id !in serverPostIds }
                 .map { item -> hydrateOfflinePost(item, existingPostsById[item.id]) }
-            val mappedPosts = mappedFromServer + offlineOnlyPosts
+                .filterNot { LyvelDemoSeeder.isForbiddenPost(it) }
+                .map { LyvelDemoSeeder.sanitizePost(it) }
+            val combinedExistingIds = (mappedFromServer + offlineOnlyPosts).map { it.id }.toSet()
+            val missingSeededPosts = LyvelDemoSeeder.demoPosts
+                .filter { it.id !in combinedExistingIds }
+                .map { p ->
+                    if (isDevUser && p.authorId == "lyveloficialdeveloper") {
+                        p.copy(authorId = current.currentUser.id)
+                    } else p
+                }
+            val mappedPosts = mappedFromServer + offlineOnlyPosts + missingSeededPosts
 
-            val videoReelsFromServer = mappedFromServer
-                .filter { it.type == "video" && !it.videoUrl.isNullOrBlank() }
+            val videoReelsFromServer = mappedPosts
+                .filter { it.type == "video" && !it.videoUrl.isNullOrBlank() && !LyvelDemoSeeder.isForbiddenPost(it) }
                 .map { vp ->
                     val reelId = "reel_${vp.id}"
                     val existingReel = existingReelsById[reelId]
@@ -886,14 +1190,30 @@ class LyvelSocialRepository(
                     )
                 }
             val serverReelIds = videoReelsFromServer.map { it.id }.toSet()
-            val remainingReels = current.reels.filterNot { it.id in serverReelIds }
+            val remainingReels = current.reels.filterNot { r ->
+                val lower = (r.description + " " + r.creatorName + " " + (r.videoUrl ?: "")).lowercase()
+                r.id in serverReelIds ||
+                    lower.contains("test") ||
+                    lower.contains("realbazzy") ||
+                    lower.contains("saloon") ||
+                    lower.contains("tiktok") ||
+                    lower.contains("watermark") ||
+                    lower.contains("unknown")
+            }
             val existingRemainingIds = remainingReels.map { it.id }.toSet()
             val offlineOnlyReels = current.offlineSavedItems
                 .filter { it.itemType == "REEL" && it.id !in serverReelIds && it.id !in existingRemainingIds }
                 .map { item -> hydrateOfflineReel(item) }
+                .filterNot { r ->
+                    val lower = (r.description + " " + r.creatorName + " " + (r.videoUrl ?: "")).lowercase()
+                    lower.contains("test") || lower.contains("realbazzy") || lower.contains("saloon") || lower.contains("tiktok")
+                }
             val mergedReels = videoReelsFromServer + remainingReels + offlineOnlyReels
 
-            val myPostsCount = mappedPosts.count { it.authorId == current.currentUser.id }
+            val myPostsCount = mappedPosts.count {
+                it.authorId == current.currentUser.id ||
+                    (isDevUser && it.authorId == "lyveloficialdeveloper")
+            }
             val selectedCommentsPost = current.selectedPostComments?.let { sel ->
                 mappedPosts.firstOrNull { it.id == sel.id } ?: sel
             }
@@ -956,7 +1276,9 @@ class LyvelSocialRepository(
         val meId = currentState.currentUser.id
         val blockedIds = currentState.currentUser.blockedUserIds
 
-        val filteredRemote = remoteThreads.filterNot { blockedIds.contains(it.otherUser.id) }
+        val filteredRemote = remoteThreads.filterNot {
+            blockedIds.contains(it.otherUser.id) || LyvelDemoSeeder.isForbiddenUser(it.otherUser)
+        }
         if (filteredRemote.isEmpty() && !replaceFromServer) return
 
         val shouldMarkActiveRead = activeChatId != null &&
@@ -4455,27 +4777,51 @@ class LyvelSocialRepository(
         isUnder18: Boolean = false
     ) {
         if (fullName.isBlank() && username.isBlank() && avatarUrl.isBlank() && userId.isBlank() && !isDeveloper) return
+        val isDevUser = username.equals("lyveloficialdeveloper", ignoreCase = true)
         _state.update { current ->
-            val currentBio = if (bio.isNotBlank()) {
-                if (country.isNotBlank()) "$bio\n📍 $country" else bio
-            } else if (country.isNotBlank()) {
-                "📍 $country • On Lyvel"
-            } else {
-                current.currentUser.bio
+            val currentBio = when {
+                isDevUser && (bio.isBlank() || bio.contains("New on Lyvel", true)) ->
+                    "Kenya • On Lyvel - Welcome to LYVEL"
+                bio.isNotBlank() ->
+                    if (country.isNotBlank() && !bio.contains(country, true)) "$bio\n📍 $country" else bio
+                isDevUser -> "Kenya • On Lyvel - Welcome to LYVEL"
+                country.isNotBlank() -> "📍 $country • On Lyvel"
+                else -> current.currentUser.bio
             }
             val resolvedUid = userId.ifBlank { current.currentUser.id }
+            val resolvedAvatar = avatarUrl.ifBlank {
+                if (isDevUser) LyvelDemoSeeder.LYVEL_LOGO_URI else current.currentUser.avatarUrl
+            }
+            val updatedPosts = if (isDevUser) {
+                current.posts.map { p ->
+                    if (p.authorId == "lyveloficialdeveloper") {
+                        p.copy(authorId = resolvedUid, authorAvatar = p.authorAvatar.ifBlank { LyvelDemoSeeder.LYVEL_LOGO_URI })
+                    } else p
+                }
+            } else current.posts
+            val resolvedPostList = if (updatedPosts.isEmpty()) {
+                LyvelDemoSeeder.demoPosts.map { p ->
+                    if (isDevUser && p.authorId == "lyveloficialdeveloper") p.copy(authorId = resolvedUid) else p
+                }
+            } else updatedPosts
+            val resolvedReels = if (firestoreDataSource != null && current.reels.isEmpty()) {
+                LyvelDemoSeeder.demoReels
+            } else current.reels
             current.copy(
+                posts = resolvedPostList,
+                reels = resolvedReels,
                 currentUser = current.currentUser.copy(
                     id = resolvedUid,
-                    fullName = fullName.ifBlank { current.currentUser.fullName },
+                    fullName = fullName.ifBlank { if (isDevUser) "LYVEL Developer" else current.currentUser.fullName },
                     username = username.ifBlank { current.currentUser.username },
-                    avatarUrl = avatarUrl.ifBlank { current.currentUser.avatarUrl },
+                    avatarUrl = resolvedAvatar,
                     bio = currentBio,
-                    isDeveloper = isDeveloper,
+                    isVerified = isDevUser || current.currentUser.isVerified,
+                    isDeveloper = isDeveloper || isDevUser,
                     birthYear = birthYear,
                     gender = gender,
                     isUnder18 = isUnder18,
-                    postsCount = current.posts.count { it.authorId == resolvedUid }
+                    postsCount = resolvedPostList.count { it.authorId == resolvedUid }
                 )
             )
         }
@@ -4485,14 +4831,24 @@ class LyvelSocialRepository(
                 val remoteUser = firestoreDataSource?.fetchUserProfileFromServer(uid)?.getOrNull()
                 if (remoteUser != null) {
                     _state.update { current ->
+                        val resolvedBio = if (isDevUser && (remoteUser.bio.isBlank() || remoteUser.bio.contains("New on Lyvel", true))) {
+                            "Kenya • On Lyvel - Welcome to LYVEL"
+                        } else {
+                            remoteUser.bio.ifBlank { current.currentUser.bio }
+                        }
+                        val resolvedAv = if (isDevUser && remoteUser.avatarUrl.isBlank()) {
+                            LyvelDemoSeeder.LYVEL_LOGO_URI
+                        } else {
+                            remoteUser.avatarUrl.ifBlank { current.currentUser.avatarUrl }
+                        }
                         current.copy(
                             currentUser = current.currentUser.copy(
                                 username = remoteUser.username.ifBlank { current.currentUser.username },
                                 fullName = remoteUser.fullName.ifBlank { current.currentUser.fullName },
-                                avatarUrl = remoteUser.avatarUrl.ifBlank { current.currentUser.avatarUrl },
-                                bio = remoteUser.bio.ifBlank { current.currentUser.bio },
+                                avatarUrl = resolvedAv,
+                                bio = resolvedBio,
                                 website = remoteUser.website.ifBlank { current.currentUser.website },
-                                isVerified = remoteUser.isVerified
+                                isVerified = remoteUser.isVerified || isDevUser
                             )
                         )
                     }

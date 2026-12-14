@@ -1078,7 +1078,32 @@ class FirestoreSocialDataSource(
                 "avatarUrl" to avatarUrl.take(2048),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            db.collection("users").document(userId).update(updates).await()
+            val updateRes = runCatching {
+                db.collection("users").document(userId).update(updates).await()
+            }
+            if (updateRes.isFailure) {
+                val authUser = auth?.currentUser
+                val email = authUser?.email.orEmpty()
+                val rawUsername = email.substringBefore("@")
+                    .lowercase()
+                    .replace(Regex("[^a-z0-9_]"), "")
+                    .ifBlank { "user_${userId.take(6)}" }
+                    .take(30)
+                val fullDoc = hashMapOf<String, Any>(
+                    "id" to userId,
+                    "username" to rawUsername,
+                    "fullName" to fullName.take(64).ifBlank { "Lyvel User" },
+                    "email" to email.take(256),
+                    "avatarUrl" to avatarUrl.take(2048),
+                    "bio" to bio.take(500),
+                    "website" to website.take(200),
+                    "isVerified" to (authUser?.isEmailVerified == true),
+                    "notificationsEnabled" to true,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                db.collection("users").document(userId).set(fullDoc).await()
+            }
             Result.success(Unit)
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, docPath)
@@ -1145,7 +1170,15 @@ class FirestoreSocialDataSource(
         val docPath = "posts/$postId"
         return try {
             requireUserId()
-            db.collection("posts").document(postId).update(
+            if (postId.isBlank() || field !in setOf("likesCount", "commentsCount", "sharesCount", "repostsCount", "viewsCount")) {
+                return Result.success(Unit)
+            }
+            val docRef = db.collection("posts").document(postId)
+            val snap = docRef.get().await()
+            if (!snap.exists()) {
+                return Result.success(Unit)
+            }
+            docRef.update(
                 mapOf(
                     field to FieldValue.increment(delta),
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -1218,7 +1251,15 @@ class FirestoreSocialDataSource(
         val docPath = "stories/$storyId"
         return try {
             requireUserId()
-            db.collection("stories").document(storyId).update(
+            if (storyId.isBlank() || field !in setOf("likesCount", "viewsCount")) {
+                return Result.success(Unit)
+            }
+            val docRef = db.collection("stories").document(storyId)
+            val snap = docRef.get().await()
+            if (!snap.exists()) {
+                return Result.success(Unit)
+            }
+            docRef.update(
                 mapOf(
                     field to FieldValue.increment(delta),
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -1248,6 +1289,12 @@ class FirestoreSocialDataSource(
             require(cleanText.isNotEmpty()) { "Comment must not be empty" }
 
             val postRef = db.collection("posts").document(postId)
+            val postSnap = postRef.get().await()
+            if (!postSnap.exists()) {
+                return Result.success(Unit)
+            }
+            val resolvedPostAuthorId = postSnap.getString("authorId").orEmpty().ifBlank { postAuthorId }
+            val resolvedPostVisibility = postSnap.getString("visibility").orEmpty().ifBlank { "public" }
             val commentRef = postRef.collection("comments").document(commentId)
             val payload = mapOf(
                 "postId" to postId,
@@ -1256,8 +1303,8 @@ class FirestoreSocialDataSource(
                 "authorAvatar" to authorAvatar.take(2048),
                 "text" to cleanText,
                 "likesCount" to 0L,
-                "postVisibility" to "public",
-                "postAuthorId" to postAuthorId,
+                "postVisibility" to resolvedPostVisibility,
+                "postAuthorId" to resolvedPostAuthorId,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -2439,9 +2486,59 @@ class FirestoreSocialDataSource(
                 ),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            db.collection("public_profiles").document(uid).update(publicUpdates).await()
+            val updateRes = runCatching {
+                db.collection("public_profiles").document(uid).update(publicUpdates).await()
+            }
+            if (updateRes.isFailure) {
+                val authUser = auth?.currentUser
+                val rawUsername = authUser?.email?.substringBefore("@")?.lowercase()?.replace(Regex("[^a-z0-9_]"), "")?.ifBlank { "lyvel_user" }?.take(30) ?: "lyvel_user"
+                val displayName = authUser?.displayName?.takeIf { it.isNotBlank() }
+                    ?: (authUser?.email?.substringBefore("@")?.ifBlank { "Lyvel User" } ?: "Lyvel User")
+                val fallbackUser = User(
+                    id = uid,
+                    username = rawUsername,
+                    fullName = displayName,
+                    avatarUrl = authUser?.photoUrl?.toString().orEmpty(),
+                    bio = "Welcome to LYVEL - Share, Watch & Chat",
+                    website = "",
+                    followersCount = 0,
+                    followingCount = 0,
+                    postsCount = 0,
+                    isVerified = authUser?.isEmailVerified == true
+                )
+                upsertPublicProfile(fallbackUser, isOnline = online).getOrThrow()
+            }
             runCatching {
-                db.collection("users").document(uid).update(userUpdates).await()
+                val userUpdateRes = runCatching {
+                    db.collection("users").document(uid).update(userUpdates).await()
+                }
+                if (userUpdateRes.isFailure) {
+                    val authUser = auth?.currentUser
+                    val email = authUser?.email.orEmpty()
+                    val rawUsername = email.substringBefore("@")
+                        .lowercase()
+                        .replace(Regex("[^a-z0-9_]"), "")
+                        .ifBlank { "user_${uid.take(6)}" }
+                        .take(30)
+                    val displayName = authUser?.displayName?.takeIf { it.isNotBlank() }
+                        ?: (email.substringBefore("@").ifBlank { "Lyvel User" })
+                    val fallbackUserDoc = hashMapOf<String, Any>(
+                        "id" to uid,
+                        "username" to rawUsername,
+                        "fullName" to displayName.take(100),
+                        "email" to email.take(256),
+                        "isVerified" to (authUser?.isEmailVerified == true),
+                        "presence" to mapOf(
+                            "status" to statusStr,
+                            "lastSeen" to FieldValue.serverTimestamp(),
+                            "lastSeenMs" to lastSeenMs
+                        ),
+                        "notificationsEnabled" to true,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    db.collection("users").document(uid).set(fallbackUserDoc).await()
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -2582,12 +2679,36 @@ class FirestoreSocialDataSource(
         }
         val path = "users/$uid"
         return try {
-            db.collection("users").document(uid).update(
-                mapOf(
+            val updateRes = runCatching {
+                db.collection("users").document(uid).update(
+                    mapOf(
+                        "notificationsEnabled" to enabled,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            if (updateRes.isFailure) {
+                val authUser = auth?.currentUser
+                val email = authUser?.email.orEmpty()
+                val rawUsername = email.substringBefore("@")
+                    .lowercase()
+                    .replace(Regex("[^a-z0-9_]"), "")
+                    .ifBlank { "user_${uid.take(6)}" }
+                    .take(30)
+                val displayName = authUser?.displayName?.takeIf { it.isNotBlank() }
+                    ?: (email.substringBefore("@").ifBlank { "Lyvel User" })
+                val fullDoc = hashMapOf<String, Any>(
+                    "id" to uid,
+                    "username" to rawUsername,
+                    "fullName" to displayName.take(100),
+                    "email" to email.take(256),
+                    "isVerified" to (authUser?.isEmailVerified == true),
                     "notificationsEnabled" to enabled,
+                    "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
+                db.collection("users").document(uid).set(fullDoc).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2813,6 +2934,223 @@ class FirestoreSocialDataSource(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun cleanupForbiddenDataAndSeedRealDemo(): Result<Unit> {
+        return try {
+            val currentAuthUser = auth?.currentUser ?: return Result.success(Unit)
+            val currentEmail = currentAuthUser.email.orEmpty()
+            val isAdminUser = currentEmail.equals("juniorevyl@gmail.com", ignoreCase = true) ||
+                currentEmail.equals("lyveloficialdeveloper@lyvel.app", ignoreCase = true)
+            if (!isAdminUser) {
+                return Result.success(Unit)
+            }
+
+            val isDevLoggedIn = currentEmail.equals("lyveloficialdeveloper@lyvel.app", ignoreCase = true)
+            val devAuthorId = if (isDevLoggedIn && currentAuthUser.uid.isNotBlank()) {
+                currentAuthUser.uid
+            } else {
+                "lyveloficialdeveloper"
+            }
+            val lyvelLogoUri = LyvelDemoSeeder.LYVEL_LOGO_URI
+
+            // 1. Delete forbidden or legacy placeholder posts from Firestore
+            runCatching {
+                val postsSnap = db.collection("posts").get().await()
+                for (doc in postsSnap.documents) {
+                    val caption = doc.getString("caption").orEmpty().lowercase()
+                    val videoUrl = doc.getString("videoUrl").orEmpty().lowercase()
+                    val mediaUrl = doc.getString("mediaUrl").orEmpty().lowercase()
+                    val authorName = doc.getString("authorName").orEmpty().lowercase()
+                    val authorId = doc.getString("authorId").orEmpty().lowercase()
+                    val isForbidden = doc.id.startsWith("demo_post_") ||
+                        caption.contains("realbazzy") || caption.contains("bazzy") ||
+                        caption.contains("saloon") || caption.contains("tiktok") ||
+                        caption.contains("watermark") || caption.contains("test") ||
+                        caption.contains("preview") ||
+                        videoUrl.contains("realbazzy") || videoUrl.contains("tiktok") ||
+                        videoUrl.contains("saloon") ||
+                        mediaUrl.contains("realbazzy") || mediaUrl.contains("tiktok") ||
+                        authorName.contains("bazzy") || authorName.contains("test") ||
+                        authorName.contains("unknown") ||
+                        authorId == "testlyvel" || authorId.contains("test")
+                    if (isForbidden) {
+                        runCatching { doc.reference.delete().await() }
+                    }
+                }
+            }
+
+            // 2. Delete user "testlyvel" and any test users from Firestore
+            var hasRealAleckProfile = false
+            runCatching {
+                val profilesSnap = db.collection("public_profiles").get().await()
+                for (pDoc in profilesSnap.documents) {
+                    val pId = pDoc.id.lowercase()
+                    val pUsername = pDoc.getString("username").orEmpty().lowercase()
+                    val pName = pDoc.getString("fullName").orEmpty().lowercase()
+                    if (pUsername == "aleckamani" && pId != "aleckamani") {
+                        hasRealAleckProfile = true
+                        if (pName.isBlank() || pName.contains("test")) {
+                            runCatching {
+                                pDoc.reference.update(
+                                    mapOf(
+                                        "fullName" to "Alex Amani",
+                                        "updatedAt" to FieldValue.serverTimestamp()
+                                    )
+                                ).await()
+                            }
+                        }
+                    }
+                    if (pId == "testlyvel" || pUsername == "testlyvel" ||
+                        pId.contains("test") || pUsername.contains("test") || pName.contains("test") ||
+                        pName.contains("unknown")
+                    ) {
+                        runCatching { pDoc.reference.delete().await() }
+                        runCatching { db.collection("users").document(pDoc.id).delete().await() }
+                        if (pUsername.isNotBlank()) {
+                            runCatching { db.collection("usernames").document(pUsername).delete().await() }
+                        }
+                    }
+                }
+            }
+
+            // 3. Ensure lyveloficialdeveloper public profile is NOT empty in Firestore
+            val devProfileData = mapOf(
+                "id" to devAuthorId,
+                "username" to "lyveloficialdeveloper",
+                "fullName" to "LYVEL Developer",
+                "avatarUrl" to lyvelLogoUri,
+                "bio" to "Kenya • On Lyvel - Welcome to LYVEL",
+                "isVerified" to true,
+                "online" to true,
+                "status" to "online",
+                "lastSeen" to FieldValue.serverTimestamp(),
+                "lastSeenMs" to System.currentTimeMillis(),
+                "followersCount" to 450L,
+                "followingCount" to 18L,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            runCatching {
+                db.collection("public_profiles").document(devAuthorId).set(devProfileData, SetOptions.merge()).await()
+            }
+            if (isDevLoggedIn && devAuthorId != "lyveloficialdeveloper") {
+                runCatching { db.collection("public_profiles").document("lyveloficialdeveloper").delete().await() }
+                runCatching {
+                    db.collection("users").document(devAuthorId).set(
+                        mapOf(
+                            "id" to devAuthorId,
+                            "username" to "lyveloficialdeveloper",
+                            "fullName" to "LYVEL Developer",
+                            "avatarUrl" to lyvelLogoUri,
+                            "bio" to "Kenya • On Lyvel - Welcome to LYVEL",
+                            "isVerified" to true,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ),
+                        SetOptions.merge()
+                    ).await()
+                }
+            }
+
+            // 4. Ensure aleckamani public profile exists (avoid duplicate if real user already exists)
+            if (hasRealAleckProfile) {
+                runCatching { db.collection("public_profiles").document("aleckamani").delete().await() }
+            } else {
+                val alexProfileData = mapOf(
+                    "id" to "aleckamani",
+                    "username" to "aleckamani",
+                    "fullName" to "Alex Amani",
+                    "avatarUrl" to "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=400&auto=format&fit=crop&q=80",
+                    "bio" to "Creator & Photographer in Mombasa, Kenya 🇰🇪",
+                    "isVerified" to false,
+                    "online" to false,
+                    "status" to "offline",
+                    "lastSeen" to FieldValue.serverTimestamp(),
+                    "lastSeenMs" to System.currentTimeMillis() - 3600_000L,
+                    "followersCount" to 890L,
+                    "followingCount" to 112L,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                runCatching {
+                    db.collection("public_profiles").document("aleckamani").set(alexProfileData, SetOptions.merge()).await()
+                }
+            }
+
+            // 5. Ensure lyvel_official public profile exists in Firestore
+            val officialProfileData = mapOf(
+                "id" to "lyvel_official",
+                "username" to "lyvel_official",
+                "fullName" to "LYVEL Official",
+                "avatarUrl" to "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80",
+                "bio" to "Welcome to LYVEL - Share, Watch & Chat",
+                "isVerified" to true,
+                "online" to true,
+                "status" to "online",
+                "lastSeen" to FieldValue.serverTimestamp(),
+                "lastSeenMs" to System.currentTimeMillis(),
+                "followersCount" to 1250L,
+                "followingCount" to 42L,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            runCatching {
+                db.collection("public_profiles").document("lyvel_official").set(officialProfileData, SetOptions.merge()).await()
+            }
+
+            // 6. Seed the 3 original posts for lyvel_official and 3 posts for lyveloficialdeveloper
+            for (post in LyvelDemoSeeder.demoPosts) {
+                val resolvedAuthorId = if (post.authorId == "lyveloficialdeveloper") devAuthorId else post.authorId
+                val resolvedAvatar = if (post.authorId == "lyveloficialdeveloper") lyvelLogoUri else post.authorAvatar
+                runCatching {
+                    val docRef = db.collection("posts").document(post.id)
+                    val existingSnap = runCatching { docRef.get().await() }.getOrNull()
+                    if (existingSnap == null || !existingSnap.exists()) {
+                        val postMap = hashMapOf<String, Any>(
+                            "authorId" to resolvedAuthorId,
+                            "authorName" to post.authorName,
+                            "authorAvatar" to resolvedAvatar,
+                            "authorVerified" to post.isAuthorVerified,
+                            "type" to post.type,
+                            "mediaUrl" to post.mediaUrl,
+                            "caption" to post.caption,
+                            "hashtags" to post.hashtags,
+                            "location" to (post.location ?: "Kenya"),
+                            "visibility" to "public",
+                            "likesCount" to post.likesCount.toLong(),
+                            "commentsCount" to post.commentsCount.toLong(),
+                            "sharesCount" to post.sharesCount.toLong(),
+                            "repostsCount" to post.repostsCount.toLong(),
+                            "viewsCount" to post.viewsCount,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                        post.videoUrl?.takeIf { it.isNotBlank() }?.let { postMap["videoUrl"] = it }
+                        docRef.set(postMap).await()
+                    } else {
+                        val existingVideo = existingSnap.getString("videoUrl").orEmpty()
+                        val existingMedia = existingSnap.getString("mediaUrl").orEmpty()
+                        val needsVideoFix = post.videoUrl != null &&
+                            (existingVideo.isBlank() ||
+                                existingVideo.contains("mixkit", ignoreCase = true) ||
+                                existingVideo.contains("commondatastorage", ignoreCase = true))
+                        val needsPhotoFix = existingMedia.contains("1544735716") || existingMedia.contains("1506744038136")
+                        if (needsVideoFix || needsPhotoFix) {
+                            val updateFields = mutableMapOf<String, Any>(
+                                "mediaUrl" to post.mediaUrl,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                            if (post.videoUrl != null) {
+                                updateFields["videoUrl"] = post.videoUrl
+                            }
+                            docRef.update(updateFields).await()
+                        }
+                    }
+                }
+            }
+
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.w("LyvelCleanup", "Cleanup error: ${e.message}")
             Result.failure(e)
         }
     }

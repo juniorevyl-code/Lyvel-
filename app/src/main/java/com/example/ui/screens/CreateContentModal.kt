@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -87,16 +88,126 @@ fun CreateContentModal(
     var trimEndMs by remember { mutableLongStateOf(0L) }
     var showCameraModal by remember { mutableStateOf(false) }
 
-    LaunchedEffect(selectedMediaUrl, isSelectedVideo, hasPickedMedia) {
-        if (hasPickedMedia && isSelectedVideo) {
-            val dur = MediaUploadHelper.getVideoDurationMs(context, selectedMediaUrl)
+    // Create Post (selectedType == 0) redesigned editor state
+    var postStep by remember { mutableStateOf(CreatePostStep.PICKER) }
+    var postClips by remember { mutableStateOf<List<PostClipItem>>(emptyList()) }
+    var activeClipIndex by remember { mutableIntStateOf(0) }
+    var postOverlayText by remember { mutableStateOf("") }
+    var postSticker by remember { mutableStateOf("") }
+    var postFilter by remember { mutableStateOf(PostFilterPreset.NORMAL) }
+    var postAudioTrack by remember { mutableStateOf("") }
+    var postOriginalMuted by remember { mutableStateOf(false) }
+    var postPortraitAspect by remember { mutableStateOf(true) }
+    var undoStack by remember { mutableStateOf<List<PostEditorSnapshot>>(emptyList()) }
+    var redoStack by remember { mutableStateOf<List<PostEditorSnapshot>>(emptyList()) }
+    var appendClipOnNextPick by remember { mutableStateOf(false) }
+
+    fun currentEditorSnapshot(): PostEditorSnapshot = PostEditorSnapshot(
+        clips = postClips,
+        activeClipIndex = activeClipIndex,
+        overlayText = postOverlayText,
+        fontPreset = selectedFontPreset,
+        textBgPreset = selectedTextBgPreset,
+        selectedSticker = postSticker,
+        selectedFilter = postFilter,
+        audioTrackName = postAudioTrack,
+        isOriginalAudioMuted = postOriginalMuted,
+        isPortraitAspect = postPortraitAspect
+    )
+
+    fun pushUndoSnapshot(snapshot: PostEditorSnapshot = currentEditorSnapshot()) {
+        undoStack = (undoStack + snapshot).takeLast(25)
+        redoStack = emptyList()
+    }
+
+    fun restoreSnapshot(snapshot: PostEditorSnapshot) {
+        postClips = snapshot.clips
+        activeClipIndex = snapshot.activeClipIndex.coerceIn(0, (snapshot.clips.size - 1).coerceAtLeast(0))
+        postOverlayText = snapshot.overlayText
+        selectedFontPreset = snapshot.fontPreset
+        selectedTextBgPreset = snapshot.textBgPreset
+        postSticker = snapshot.selectedSticker
+        postFilter = snapshot.selectedFilter
+        postAudioTrack = snapshot.audioTrackName
+        postOriginalMuted = snapshot.isOriginalAudioMuted
+        postPortraitAspect = snapshot.isPortraitAspect
+        val active = postClips.getOrNull(activeClipIndex) ?: postClips.firstOrNull()
+        if (active != null) {
+            selectedMediaUrl = active.uri
+            isSelectedVideo = active.isVideo
+            videoDurationMs = active.durationMs
+            trimStartMs = active.trimStartMs
+            trimEndMs = active.trimEndMs
+            photoRotationDegrees = active.rotationDegrees
+        }
+    }
+
+    fun performUndo() {
+        if (undoStack.isEmpty()) return
+        val prev = undoStack.last()
+        redoStack = redoStack + currentEditorSnapshot()
+        undoStack = undoStack.dropLast(1)
+        restoreSnapshot(prev)
+    }
+
+    fun performRedo() {
+        if (redoStack.isEmpty()) return
+        val next = redoStack.last()
+        undoStack = undoStack + currentEditorSnapshot()
+        redoStack = redoStack.dropLast(1)
+        restoreSnapshot(next)
+    }
+
+    fun onPostMediaReady(uriString: String, isVideo: Boolean) {
+        scope.launch {
+            val dur = if (isVideo) {
+                MediaUploadHelper.getVideoDurationMs(context, uriString).coerceAtLeast(1_000L)
+            } else {
+                5_000L
+            }
+            val newClip = PostClipItem(
+                uri = uriString,
+                isVideo = isVideo,
+                durationMs = dur,
+                trimStartMs = 0L,
+                trimEndMs = dur,
+                rotationDegrees = 0
+            )
+            if (appendClipOnNextPick && postClips.isNotEmpty()) {
+                pushUndoSnapshot()
+                postClips = postClips + newClip
+                activeClipIndex = postClips.lastIndex
+            } else {
+                postClips = listOf(newClip)
+                activeClipIndex = 0
+                undoStack = emptyList()
+                redoStack = emptyList()
+            }
+            appendClipOnNextPick = false
+            selectedMediaUrl = newClip.uri
+            hasPickedMedia = true
+            isSelectedVideo = newClip.isVideo
+            photoRotationDegrees = 0
+            selectedCropAspect = PhotoCropAspect.ORIGINAL
             videoDurationMs = dur
             trimStartMs = 0L
             trimEndMs = dur
-        } else {
-            videoDurationMs = 0L
-            trimStartMs = 0L
-            trimEndMs = 0L
+            postStep = CreatePostStep.EDITOR
+        }
+    }
+
+    LaunchedEffect(selectedMediaUrl, isSelectedVideo, hasPickedMedia, selectedType) {
+        if (selectedType != 0) {
+            if (hasPickedMedia && isSelectedVideo) {
+                val dur = MediaUploadHelper.getVideoDurationMs(context, selectedMediaUrl)
+                videoDurationMs = dur
+                trimStartMs = 0L
+                trimEndMs = dur
+            } else {
+                videoDurationMs = 0L
+                trimStartMs = 0L
+                trimEndMs = 0L
+            }
         }
     }
 
@@ -113,28 +224,310 @@ fun CreateContentModal(
         if (uri != null) {
             val uriString = uri.toString()
             val detectedVideo = MediaUploadHelper.isVideoUri(context, uriString)
-            selectedMediaUrl = uriString
-            hasPickedMedia = true
-            isSelectedVideo = detectedVideo
-            photoRotationDegrees = 0
-            selectedCropAspect = PhotoCropAspect.ORIGINAL
-            trimStartMs = 0L
-            trimEndMs = 0L
             viewModel.clearUploadError()
-            Toast.makeText(
-                context,
-                if (detectedVideo) "Video selected and ready to preview!" else "Photo selected from gallery!",
-                Toast.LENGTH_SHORT
-            ).show()
+            if (selectedType == 0) {
+                onPostMediaReady(uriString, detectedVideo)
+            } else {
+                selectedMediaUrl = uriString
+                hasPickedMedia = true
+                isSelectedVideo = detectedVideo
+                photoRotationDegrees = 0
+                selectedCropAspect = PhotoCropAspect.ORIGINAL
+                trimStartMs = 0L
+                trimEndMs = 0L
+                Toast.makeText(
+                    context,
+                    if (detectedVideo) "Video selected and ready to preview!" else "Photo selected from gallery!",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        } else {
+            appendClipOnNextPick = false
+        }
+    }
+
+    val isFullPostEditorOrDetails = selectedType == 0 && postStep != CreatePostStep.PICKER
+
+    BackHandler(enabled = isFullPostEditorOrDetails && !isUploading) {
+        when (postStep) {
+            CreatePostStep.DETAILS -> {
+                postStep = if (postClips.isEmpty()) CreatePostStep.PICKER else CreatePostStep.EDITOR
+            }
+            CreatePostStep.EDITOR -> {
+                postStep = CreatePostStep.PICKER
+            }
+            CreatePostStep.PICKER -> onDismiss()
         }
     }
 
     ModalBottomSheet(
         onDismissRequest = { if (!isUploading) onDismiss() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
+        dragHandle = if (isFullPostEditorOrDetails) null else {
+            { BottomSheetDefaults.DragHandle() }
+        },
+        containerColor = if (isFullPostEditorOrDetails) Color(0xFF0A0B10) else MaterialTheme.colorScheme.surface,
         modifier = modifier.testTag("create_content_modal")
     ) {
+        val publishPostAction: () -> Unit = {
+            val activeClip = postClips.getOrNull(activeClipIndex) ?: postClips.firstOrNull()
+            val mediaUri = activeClip?.uri ?: selectedMediaUrl
+            val isVid = activeClip?.isVideo ?: isSelectedVideo
+            val hasMedia = (hasPickedMedia || activeClip != null) && mediaUri.isNotBlank()
+            val finalCaption = captionText.ifBlank { postOverlayText }
+            val startMs = activeClip?.trimStartMs ?: trimStartMs
+            val durMs = activeClip?.durationMs ?: videoDurationMs
+            val rawEndMs = activeClip?.trimEndMs ?: trimEndMs
+            val trimmedDuration = (rawEndMs - startMs).coerceAtLeast(0L)
+
+            if (!hasMedia && finalCaption.isBlank()) {
+                Toast.makeText(context, "Write text or select a photo/video first.", Toast.LENGTH_SHORT).show()
+            } else if (hasMedia && isVid && trimmedDuration > 60_000L) {
+                Toast.makeText(context, "Video too long, please trim to 60s", Toast.LENGTH_SHORT).show()
+            } else {
+                val effectiveEndMs = rawEndMs.takeIf {
+                    it > startMs && (startMs > 0L || it < durMs)
+                }
+                val tags = hashtagsText.split(" ").filter { it.isNotBlank() }
+                scope.launch {
+                    val result = viewModel.publishMediaPost(
+                        context = context,
+                        mediaUriString = if (hasMedia) mediaUri else "",
+                        isVideo = hasMedia && isVid,
+                        caption = finalCaption,
+                        hashtags = tags,
+                        location = locationText.ifBlank { null },
+                        alsoAddReel = hasMedia && isVid,
+                        learnCategory = selectedLearnCategory,
+                        isAgeRestricted = if (state.currentUser.isUnder18) false else isAgeRestricted,
+                        photoRotationDegrees = activeClip?.rotationDegrees ?: photoRotationDegrees,
+                        photoCropRatio = selectedCropAspect.ratio,
+                        videoTrimStartMs = startMs,
+                        videoTrimEndMs = effectiveEndMs,
+                        fontPreset = selectedFontPreset.name,
+                        textBackgroundPreset = selectedTextBgPreset.name
+                    )
+                    if (result.isSuccess) {
+                        Toast.makeText(
+                            context,
+                            when {
+                                hasMedia && isVid -> "Video published to feed!"
+                                hasMedia -> "Photo published to feed!"
+                                else -> "Text post published to feed!"
+                            },
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        onDismiss()
+                    }
+                }
+            }
+        }
+
+        if (selectedType == 0 && postStep == CreatePostStep.EDITOR) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.95f)
+            ) {
+                CreatePostTimelineEditor(
+                    clips = postClips,
+                    activeClipIndex = activeClipIndex,
+                    onSelectClip = { idx ->
+                        val target = postClips.getOrNull(idx)
+                        if (target != null) {
+                            activeClipIndex = idx
+                            selectedMediaUrl = target.uri
+                            isSelectedVideo = target.isVideo
+                            videoDurationMs = target.durationMs
+                            trimStartMs = target.trimStartMs
+                            trimEndMs = target.trimEndMs
+                            photoRotationDegrees = target.rotationDegrees
+                        }
+                    },
+                    onUpdateActiveClipTrim = { newStart, newEnd, commitSnapshot ->
+                        if (commitSnapshot) pushUndoSnapshot()
+                        val idx = activeClipIndex.coerceIn(0, (postClips.size - 1).coerceAtLeast(0))
+                        postClips = postClips.mapIndexed { i, item ->
+                            if (i == idx) item.copy(trimStartMs = newStart, trimEndMs = newEnd) else item
+                        }
+                        trimStartMs = newStart
+                        trimEndMs = newEnd
+                    },
+                    onRotateActivePhoto = {
+                        pushUndoSnapshot()
+                        val idx = activeClipIndex.coerceIn(0, (postClips.size - 1).coerceAtLeast(0))
+                        val newRot = ((postClips.getOrNull(idx)?.rotationDegrees ?: 0) + 90) % 360
+                        postClips = postClips.mapIndexed { i, item ->
+                            if (i == idx) item.copy(rotationDegrees = newRot) else item
+                        }
+                        photoRotationDegrees = newRot
+                    },
+                    onAddClipPickPhoto = {
+                        appendClipOnNextPick = true
+                        mediaPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    onAddClipPickVideo = {
+                        appendClipOnNextPick = true
+                        mediaPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                        )
+                    },
+                    onAddClipCamera = {
+                        appendClipOnNextPick = true
+                        showCameraModal = true
+                    },
+                    overlayText = postOverlayText,
+                    onOverlayTextChange = { postOverlayText = it },
+                    fontPreset = selectedFontPreset,
+                    onFontPresetChange = {
+                        pushUndoSnapshot()
+                        selectedFontPreset = it
+                    },
+                    textBgPreset = selectedTextBgPreset,
+                    onTextBgPresetChange = {
+                        pushUndoSnapshot()
+                        selectedTextBgPreset = it
+                    },
+                    selectedSticker = postSticker,
+                    onStickerChange = {
+                        pushUndoSnapshot()
+                        postSticker = it
+                    },
+                    selectedFilter = postFilter,
+                    onFilterChange = {
+                        pushUndoSnapshot()
+                        postFilter = it
+                    },
+                    audioTrackName = postAudioTrack,
+                    onAudioTrackChange = {
+                        pushUndoSnapshot()
+                        postAudioTrack = it
+                    },
+                    isOriginalAudioMuted = postOriginalMuted,
+                    onMuteOriginalAudioChange = {
+                        pushUndoSnapshot()
+                        postOriginalMuted = it
+                    },
+                    captionText = captionText,
+                    onCaptionTextChange = { captionText = it },
+                    isPortraitAspect = postPortraitAspect,
+                    onToggleAspectRatio = {
+                        pushUndoSnapshot()
+                        postPortraitAspect = !postPortraitAspect
+                    },
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty(),
+                    onUndo = { performUndo() },
+                    onRedo = { performRedo() },
+                    onCloseEditor = { if (!isUploading) onDismiss() },
+                    onNextStep = { postStep = CreatePostStep.DETAILS }
+                )
+            }
+        } else if (selectedType == 0 && postStep == CreatePostStep.DETAILS) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.95f)
+            ) {
+                CreatePostDetailsView(
+                    clips = postClips,
+                    activeClipIndex = activeClipIndex,
+                    selectedFilter = postFilter,
+                    overlayText = postOverlayText,
+                    audioTrackName = postAudioTrack,
+                    fontPreset = selectedFontPreset,
+                    textBgPreset = selectedTextBgPreset,
+                    captionText = captionText,
+                    onCaptionChange = { captionText = it },
+                    locationText = locationText,
+                    onLocationChange = { locationText = it },
+                    hashtagsText = hashtagsText,
+                    onHashtagsChange = { hashtagsText = it },
+                    selectedLearnCategory = selectedLearnCategory,
+                    onLearnCategoryChange = { selectedLearnCategory = it },
+                    isUnder18 = state.currentUser.isUnder18,
+                    isAgeRestricted = isAgeRestricted,
+                    onAgeRestrictedChange = { isAgeRestricted = it },
+                    isUploading = isUploading,
+                    uploadBanner = {
+                        if (isUploading) {
+                            val (statusLabel, fraction) = when (uploadState) {
+                                is UploadProgressState.Compressing ->
+                                    "Compressing video (${(uploadState.progress * 100).toInt()}%)..." to uploadState.progress
+                                is UploadProgressState.Uploading ->
+                                    "Uploading media (${(uploadState.progress * 100).toInt()}%)..." to uploadState.progress
+                                UploadProgressState.SavingPost ->
+                                    "Publishing post..." to 1f
+                                UploadProgressState.Idle -> "" to 0f
+                            }
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("upload_progress_card")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = statusLabel,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    LinearProgressIndicator(
+                                        progress = { fraction.coerceIn(0.05f, 1f) },
+                                        color = LyvelSunsetCoral,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                    )
+                                }
+                            }
+                        }
+                        if (uploadError != null) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("upload_error_card")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = uploadError,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                    FilledTonalButton(
+                                        onClick = publishPostAction,
+                                        enabled = !isUploading,
+                                        modifier = Modifier.align(Alignment.End)
+                                    ) {
+                                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Retry")
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    onBack = {
+                        postStep = if (postClips.isEmpty()) CreatePostStep.PICKER else CreatePostStep.EDITOR
+                    },
+                    onPublish = publishPostAction
+                )
+            }
+        } else {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -218,7 +611,7 @@ fun CreateContentModal(
                 Spacer(modifier = Modifier.height(8.dp))
 
             // Media Pickers (Photos & Videos via zero-permission Android Photo Picker)
-            if (selectedType != 3) {
+            if (selectedType != 3 && selectedType != 0) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -288,8 +681,8 @@ fun CreateContentModal(
                 }
             }
 
-            // Font & Text Background Style Selector for Posts
-            if (selectedType == 0) {
+            // Font & Text Background Style Selector only for non-Post or skipped here
+            if (false) {
                 val appearance = LocalLyvelAppearance.current
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -543,135 +936,31 @@ fun CreateContentModal(
 
             when (selectedType) {
                 0 -> {
-                    // New Post View (Photo, Video, or Styled Text Post)
-                    MediaPreviewBox(
-                        mediaUrl = selectedMediaUrl,
-                        isVideo = isSelectedVideo,
-                        photoRotationDegrees = photoRotationDegrees,
-                        cropAspect = selectedCropAspect,
-                        captionPreviewText = captionText,
-                        fontPreset = selectedFontPreset,
-                        textBgPreset = selectedTextBgPreset,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(220.dp)
-                    )
-                    if (hasPickedMedia) {
-                        MediaTransformControls(
-                            isVideo = isSelectedVideo,
-                            isEnabled = !isUploading,
-                            rotationDegrees = photoRotationDegrees,
-                            onRotateClick = { photoRotationDegrees = (photoRotationDegrees + 90) % 360 },
-                            selectedCropAspect = selectedCropAspect,
-                            onSelectCropAspect = { selectedCropAspect = it },
-                            videoDurationMs = videoDurationMs,
-                            trimStartMs = trimStartMs,
-                            trimEndMs = trimEndMs,
-                            onTrimChange = { start, end ->
-                                trimStartMs = start
-                                trimEndMs = end
-                            }
-                        )
-                    }
-
-                    OutlinedTextField(
-                        value = captionText,
-                        onValueChange = { captionText = it },
-                        enabled = !isUploading,
-                        label = { Text("Write a post or caption...") },
-                        textStyle = LocalTextStyle.current.copy(fontFamily = selectedFontPreset.fontFamily),
-                        maxLines = 4,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("create_caption_input")
-                    )
-
-                    OutlinedTextField(
-                        value = locationText,
-                        onValueChange = { locationText = it },
-                        enabled = !isUploading,
-                        label = { Text("Add Location (Optional)") },
-                        leadingIcon = { Icon(Icons.Default.LocationOn, contentDescription = null) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("create_location_input")
-                    )
-
-                    OutlinedTextField(
-                        value = hashtagsText,
-                        onValueChange = { hashtagsText = it },
-                        enabled = !isUploading,
-                        label = { Text("Hashtags") },
-                        placeholder = { Text("e.g. #lyvel #moment #vibes") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("create_hashtags_input")
-                    )
-
-                    // Optional LYVEL School Topic
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "LYVEL School Topic (Optional)",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        val learnOptions = listOf(
-                            null to "Regular Post",
-                            "school" to "School",
-                            "business" to "Business",
-                            "farming" to "Farming",
-                            "tech" to "Tech"
-                        )
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(learnOptions) { (key, label) ->
-                                FilterChip(
-                                    selected = selectedLearnCategory == key,
-                                    onClick = { selectedLearnCategory = key },
-                                    label = { Text(label, fontSize = 11.sp) }
-                                )
-                            }
-                        }
-                    }
-
-                    if (!state.currentUser.isUnder18) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(end = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = "18+ Age Restricted",
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "Hide from Under-18 Youth Safe accounts",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = isAgeRestricted,
-                                onCheckedChange = { isAgeRestricted = it },
-                                modifier = Modifier.testTag("age_restricted_switch")
+                    CreatePostPickerView(
+                        isUploading = isUploading,
+                        onPickPhoto = {
+                            appendClipOnNextPick = false
+                            mediaPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
+                        },
+                        onPickVideo = {
+                            appendClipOnNextPick = false
+                            mediaPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                            )
+                        },
+                        onOpenCamera = {
+                            appendClipOnNextPick = false
+                            showCameraModal = true
+                        },
+                        onWriteTextPost = {
+                            postClips = emptyList()
+                            hasPickedMedia = false
+                            selectedMediaUrl = ""
+                            postStep = CreatePostStep.DETAILS
                         }
-                    }
+                    )
                 }
                 1 -> {
                     // New Story View (Photo or Video, disappears in 24 hours)
@@ -873,189 +1162,138 @@ fun CreateContentModal(
             }
             }
 
-            // Pinned Bottom Action Button
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 4.dp,
-                shadowElevation = 8.dp,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 12.dp)
+            // Pinned Bottom Action Button (only for Story, Video, Live — Post Picker has its 3 buttons)
+            if (selectedType != 0) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 4.dp,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    when (selectedType) {
-                        0 -> Button(
-                            onClick = {
-                                val hasMedia = hasPickedMedia && selectedMediaUrl.isNotBlank()
-                                if (!hasMedia && captionText.isBlank()) {
-                                    Toast.makeText(context, "Write text or select a photo/video first.", Toast.LENGTH_SHORT).show()
-                                    return@Button
-                                }
-                                val tags = hashtagsText.split(" ").filter { it.isNotBlank() }
-                                scope.launch {
-                                    val result = viewModel.publishMediaPost(
-                                        context = context,
-                                        mediaUriString = if (hasMedia) selectedMediaUrl else "",
-                                        isVideo = hasMedia && isSelectedVideo,
-                                        caption = captionText,
-                                        hashtags = tags,
-                                        location = locationText.ifBlank { null },
-                                        alsoAddReel = hasMedia && isSelectedVideo,
-                                        learnCategory = selectedLearnCategory,
-                                        isAgeRestricted = if (state.currentUser.isUnder18) false else isAgeRestricted,
-                                        photoRotationDegrees = photoRotationDegrees,
-                                        photoCropRatio = selectedCropAspect.ratio,
-                                        videoTrimStartMs = trimStartMs,
-                                        videoTrimEndMs = trimEndMs.takeIf { it > trimStartMs && it < videoDurationMs },
-                                        fontPreset = selectedFontPreset.name,
-                                        textBackgroundPreset = selectedTextBgPreset.name
-                                    )
-                                    if (result.isSuccess) {
-                                        Toast.makeText(
-                                            context,
-                                            when {
-                                                hasMedia && isSelectedVideo -> "Video published to feed!"
-                                                hasMedia -> "Photo published to feed!"
-                                                else -> "Text post published to feed!"
-                                            },
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                        onDismiss()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 12.dp)
+                    ) {
+                        when (selectedType) {
+                            1 -> Button(
+                                onClick = {
+                                    if (!hasPickedMedia || selectedMediaUrl.isBlank()) {
+                                        Toast.makeText(context, "Please select a photo or video for your story.", Toast.LENGTH_SHORT).show()
+                                        return@Button
                                     }
-                                }
-                            },
-                            enabled = !isUploading,
-                            colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
-                            shape = RoundedCornerShape(28.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("publish_post_button")
-                        ) {
-                            Text(
-                                text = if (isUploading) "Publishing..." else "Publish",
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
-                        }
-                        1 -> Button(
-                            onClick = {
-                                if (!hasPickedMedia || selectedMediaUrl.isBlank()) {
-                                    Toast.makeText(context, "Please select a photo or video for your story.", Toast.LENGTH_SHORT).show()
-                                    return@Button
-                                }
-                                scope.launch {
-                                    val result = viewModel.publishStory(
-                                        context = context,
-                                        mediaUriString = selectedMediaUrl,
-                                        isVideo = isSelectedVideo,
-                                        caption = captionText.ifBlank { "Daily vibes on Lyvel ✨" },
-                                        stickers = listOf("✨ 24h Story", "🔥 Lyvel Vibe"),
-                                        musicTrack = "Golden Hour Sound",
-                                        photoRotationDegrees = photoRotationDegrees,
-                                        photoCropRatio = selectedCropAspect.ratio,
-                                        videoTrimStartMs = trimStartMs,
-                                        videoTrimEndMs = trimEndMs.takeIf { it > trimStartMs && it < videoDurationMs }
-                                    )
-                                    if (result.isSuccess) {
-                                        Toast.makeText(
-                                            context,
-                                            "Story published! Disappears in 24 hours.",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                        onDismiss()
+                                    scope.launch {
+                                        val result = viewModel.publishStory(
+                                            context = context,
+                                            mediaUriString = selectedMediaUrl,
+                                            isVideo = isSelectedVideo,
+                                            caption = captionText.ifBlank { "Daily vibes on Lyvel ✨" },
+                                            stickers = listOf("✨ 24h Story", "🔥 Lyvel Vibe"),
+                                            musicTrack = "Golden Hour Sound",
+                                            photoRotationDegrees = photoRotationDegrees,
+                                            photoCropRatio = selectedCropAspect.ratio,
+                                            videoTrimStartMs = trimStartMs,
+                                            videoTrimEndMs = trimEndMs.takeIf { it > trimStartMs && it < videoDurationMs }
+                                        )
+                                        if (result.isSuccess) {
+                                            Toast.makeText(
+                                                context,
+                                                "Story published! Disappears in 24 hours.",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                            onDismiss()
+                                        }
                                     }
-                                }
-                            },
-                            enabled = !isUploading,
-                            colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
-                            shape = RoundedCornerShape(28.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("publish_story_button")
-                        ) {
-                            Text(
-                                text = if (isUploading) "Publishing Story..." else "Publish Story (24h)",
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
-                        }
-                        2 -> Button(
-                            onClick = {
-                                if (!hasPickedMedia || !isSelectedVideo || selectedMediaUrl.isBlank()) {
-                                    Toast.makeText(context, "Please tap 'Pick Video' first to select a video.", Toast.LENGTH_SHORT).show()
-                                    return@Button
-                                }
-                                scope.launch {
-                                    val result = viewModel.publishMediaPost(
-                                        context = context,
-                                        mediaUriString = selectedMediaUrl,
-                                        isVideo = true,
-                                        caption = captionText.ifBlank { "Fresh short video clip! Feel the energy ⚡" },
-                                        hashtags = listOf("#lyvelshorts", "#trending", "#explore"),
-                                        location = null,
-                                        alsoAddReel = true,
-                                        learnCategory = selectedLearnCategory,
-                                        isAgeRestricted = if (state.currentUser.isUnder18) false else isAgeRestricted,
-                                        videoTrimStartMs = trimStartMs,
-                                        videoTrimEndMs = trimEndMs.takeIf { it > trimStartMs && it < videoDurationMs }
-                                    )
-                                    if (result.isSuccess) {
-                                        Toast.makeText(context, "Short video published!", Toast.LENGTH_SHORT).show()
-                                        onDismiss()
-                                    }
-                                }
-                            },
-                            enabled = !isUploading,
-                            colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
-                            shape = RoundedCornerShape(28.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("publish_short_video_button")
-                        ) {
-                            Text(
-                                text = if (isUploading) "Publishing Video..." else "Publish Short Video",
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
-                        }
-                        else -> Button(
-                            onClick = {
-                                if (liveDescription.isBlank()) {
-                                    Toast.makeText(
-                                        context,
-                                        "Please describe what you are live streaming.",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                    return@Button
-                                }
-                                viewModel.startBroadcast(
-                                    title = liveTitle,
-                                    description = liveDescription.trim(),
-                                    overlayText = liveOverlayText.trim(),
-                                    fontPreset = liveFontPreset.name
+                                },
+                                enabled = !isUploading,
+                                colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
+                                shape = RoundedCornerShape(28.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("publish_story_button")
+                            ) {
+                                Text(
+                                    text = if (isUploading) "Publishing Story..." else "Publish Story (24h)",
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
                                 )
-                                onDismiss()
-                                onStartLive()
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color.Red),
-                            shape = RoundedCornerShape(28.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("go_live_now_button")
-                        ) {
-                            Icon(Icons.Default.Videocam, contentDescription = null, tint = Color.White)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Go Live Now", fontWeight = FontWeight.Bold, color = Color.White)
+                            }
+                            2 -> Button(
+                                onClick = {
+                                    if (!hasPickedMedia || !isSelectedVideo || selectedMediaUrl.isBlank()) {
+                                        Toast.makeText(context, "Please tap 'Pick Video' first to select a video.", Toast.LENGTH_SHORT).show()
+                                        return@Button
+                                    }
+                                    scope.launch {
+                                        val result = viewModel.publishMediaPost(
+                                            context = context,
+                                            mediaUriString = selectedMediaUrl,
+                                            isVideo = true,
+                                            caption = captionText.ifBlank { "Fresh short video clip! Feel the energy ⚡" },
+                                            hashtags = listOf("#lyvelshorts", "#trending", "#explore"),
+                                            location = null,
+                                            alsoAddReel = true,
+                                            learnCategory = selectedLearnCategory,
+                                            isAgeRestricted = if (state.currentUser.isUnder18) false else isAgeRestricted,
+                                            videoTrimStartMs = trimStartMs,
+                                            videoTrimEndMs = trimEndMs.takeIf { it > trimStartMs && it < videoDurationMs }
+                                        )
+                                        if (result.isSuccess) {
+                                            Toast.makeText(context, "Short video published!", Toast.LENGTH_SHORT).show()
+                                            onDismiss()
+                                        }
+                                    }
+                                },
+                                enabled = !isUploading,
+                                colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral),
+                                shape = RoundedCornerShape(28.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("publish_short_video_button")
+                            ) {
+                                Text(
+                                    text = if (isUploading) "Publishing Video..." else "Publish Short Video",
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+                            else -> Button(
+                                onClick = {
+                                    if (liveDescription.isBlank()) {
+                                        Toast.makeText(
+                                            context,
+                                            "Please describe what you are live streaming.",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                        return@Button
+                                    }
+                                    viewModel.startBroadcast(
+                                        title = liveTitle,
+                                        description = liveDescription.trim(),
+                                        overlayText = liveOverlayText.trim(),
+                                        fontPreset = liveFontPreset.name
+                                    )
+                                    onDismiss()
+                                    onStartLive()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color.Red),
+                                shape = RoundedCornerShape(28.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("go_live_now_button")
+                            ) {
+                                Icon(Icons.Default.Videocam, contentDescription = null, tint = Color.White)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Go Live Now", fontWeight = FontWeight.Bold, color = Color.White)
+                            }
                         }
                     }
                 }
             }
+        }
         }
     }
 
@@ -1070,22 +1308,29 @@ fun CreateContentModal(
             allowPhoto = selectedType != 2,
             allowVideo = true,
             onMediaCaptured = { uriString, capturedVideo ->
-                selectedMediaUrl = uriString
-                hasPickedMedia = true
-                isSelectedVideo = capturedVideo
-                photoRotationDegrees = 0
-                selectedCropAspect = PhotoCropAspect.ORIGINAL
-                trimStartMs = 0L
-                trimEndMs = 0L
                 viewModel.clearUploadError()
                 showCameraModal = false
-                Toast.makeText(
-                    context,
-                    if (capturedVideo) "Video recorded and ready!" else "Photo captured and ready!",
-                    Toast.LENGTH_SHORT
-                ).show()
+                if (selectedType == 0) {
+                    onPostMediaReady(uriString, capturedVideo)
+                } else {
+                    selectedMediaUrl = uriString
+                    hasPickedMedia = true
+                    isSelectedVideo = capturedVideo
+                    photoRotationDegrees = 0
+                    selectedCropAspect = PhotoCropAspect.ORIGINAL
+                    trimStartMs = 0L
+                    trimEndMs = 0L
+                    Toast.makeText(
+                        context,
+                        if (capturedVideo) "Video recorded and ready!" else "Photo captured and ready!",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             },
-            onClose = { showCameraModal = false }
+            onClose = {
+                appendClipOnNextPick = false
+                showCameraModal = false
+            }
         )
     }
 }

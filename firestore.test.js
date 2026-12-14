@@ -174,6 +174,53 @@ test("Posts: filtered public query succeeds; unfiltered query and private cross-
     })
   );
 
+  // Reading a missing post doc returns null cleanly instead of PERMISSION_DENIED
+  await assertSucceeds(bobDb.collection("posts").doc("missing_demo_post").get());
+
+  // Legacy seeded public post with nullable fields or missing createdAt still allows counter increment
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("posts").doc("lyvel_post_1").set({
+      authorId: "lyvel_official",
+      authorName: "LYVEL Official",
+      type: "image",
+      mediaUrl: "https://images.unsplash.com/photo-1694786001018-b43efc0a7983?w=1080",
+      caption: "Welcome to LYVEL!",
+      location: null,
+      visibility: "public",
+      likesCount: 342,
+      commentsCount: 28,
+      sharesCount: 0,
+      viewsCount: 1520,
+    });
+  });
+  await assertSucceeds(
+    bobDb.collection("posts").doc("lyvel_post_1").update({
+      viewsCount: 1521,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Text post with fontPreset & textBackgroundPreset succeeds
+  await assertSucceeds(
+    aliceDb.collection("posts").doc("post_text_1").set({
+      authorId: ALICE_UID,
+      authorName: "alice",
+      type: "text",
+      mediaUrl: "",
+      caption: "Hello Kenya!",
+      visibility: "public",
+      fontPreset: "BOLD",
+      textBackgroundPreset: "SUNSET",
+      likesCount: 0,
+      commentsCount: 0,
+      sharesCount: 0,
+      repostsCount: 0,
+      viewsCount: 0,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
   // Owner can delete their own post
   await assertSucceeds(aliceDb.collection("posts").doc("pub_1").delete());
 });

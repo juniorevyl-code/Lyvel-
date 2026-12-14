@@ -34,9 +34,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.R
@@ -68,13 +72,22 @@ fun LyvelVideoPlayer(
     var reportedView by remember(optimizedUrl) { mutableStateOf(false) }
 
     val exoPlayer = remember(optimizedUrl) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(Uri.parse(optimizedUrl)))
-            repeatMode = Player.REPEAT_MODE_ONE
-            volume = if (initiallyMuted) 0f else 1f
-            playWhenReady = autoPlay
-            prepare()
-        }
+        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(15_000)
+        val dataSourceFactory = DefaultDataSource.Factory(context, httpDataSourceFactory)
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .build()
+            .apply {
+                setMediaItem(MediaItem.fromUri(Uri.parse(optimizedUrl)))
+                repeatMode = Player.REPEAT_MODE_ONE
+                volume = if (initiallyMuted) 0f else 1f
+                playWhenReady = autoPlay
+                prepare()
+            }
     }
 
     LaunchedEffect(exoPlayer, autoPlay) {
@@ -101,6 +114,11 @@ fun LyvelVideoPlayer(
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                isBuffering = false
+                isPlaying = false
             }
         }
         exoPlayer.addListener(listener)

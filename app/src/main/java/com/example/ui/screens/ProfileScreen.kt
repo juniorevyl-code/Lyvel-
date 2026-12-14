@@ -92,16 +92,20 @@ fun ProfileScreen(
         }
     }
 
-    val userPosts = remember(state.posts, targetUser.id, isViewingOther, state.currentUser.isUnder18) {
+    val userPosts = remember(state.posts, targetUser.id, targetUser.username, isViewingOther, state.currentUser.isUnder18) {
         state.posts
             .filter {
-                it.authorId == targetUser.id && (!isViewingOther || viewModel.isSafeForCurrentUser(it))
+                (it.authorId == targetUser.id ||
+                    (targetUser.username.equals("lyveloficialdeveloper", ignoreCase = true) && it.authorId == "lyveloficialdeveloper")) &&
+                    (!isViewingOther || viewModel.isSafeForCurrentUser(it))
             }
             .sortedByDescending { it.createdAt }
     }
-    val userReels = remember(state.reels, targetUser.id, isViewingOther, state.currentUser.isUnder18) {
+    val userReels = remember(state.reels, targetUser.id, targetUser.username, isViewingOther, state.currentUser.isUnder18) {
         state.reels.filter {
-            it.creatorId == targetUser.id && (!isViewingOther || viewModel.isSafeForCurrentUser(it))
+            (it.creatorId == targetUser.id ||
+                (targetUser.username.equals("lyveloficialdeveloper", ignoreCase = true) && it.creatorId == "lyveloficialdeveloper")) &&
+                (!isViewingOther || viewModel.isSafeForCurrentUser(it))
         }
     }
 

@@ -6,6 +6,7 @@ import com.example.data.LyvelFirestoreProvider
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FieldValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -143,6 +144,9 @@ class AuthRepository(
             val currentAuth = auth ?: return@withContext LoginOutcome.Error("Authentication service is temporarily unavailable.")
             val authResult = currentAuth.signInWithEmailAndPassword(emailToUse, pass).await()
             val user = authResult.user
+            if (user != null) {
+                ensureUserDocumentsExist(user, cleanId)
+            }
             clearFailedAttempts(cleanId)
 
             _authState.update { AuthScreenState.Authenticated }
@@ -411,6 +415,64 @@ class AuthRepository(
             LoginOutcome.Success
         } catch (e: Exception) {
             LoginOutcome.Error(e.localizedMessage ?: "Failed to send password reset email. Please try again.")
+        }
+    }
+
+    private suspend fun ensureUserDocumentsExist(user: FirebaseUser, identifier: String) {
+        val ctx = context ?: return
+        val db = LyvelFirestoreProvider.getOnlineDatabase(ctx)
+        val uid = user.uid
+        val email = user.email.orEmpty().ifBlank { if (identifier.contains("@")) identifier else "${identifier}@lyvel.app" }
+        val rawUsername = if (identifier.contains("@")) {
+            identifier.substringBefore("@").lowercase().replace(Regex("[^a-z0-9_]"), "").ifBlank { "user_${uid.take(6)}" }.take(30)
+        } else {
+            identifier.lowercase().replace(Regex("[^a-z0-9_]"), "").ifBlank { "user_${uid.take(6)}" }.take(30)
+        }
+        val defaultAvatar = "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80"
+        val defaultBio = "Welcome to LYVEL - Share, Watch & Chat"
+        val displayName = user.displayName?.takeIf { it.isNotBlank() } ?: (if (identifier.contains("@")) identifier.substringBefore("@") else identifier).ifBlank { "Lyvel User" }
+
+        // 1. Ensure users/{uid} exists
+        runCatching {
+            val userDoc = db.collection("users").document(uid).get().await()
+            if (!userDoc.exists()) {
+                val profileData = mapOf(
+                    "id" to uid,
+                    "username" to rawUsername,
+                    "fullName" to displayName,
+                    "email" to email,
+                    "avatarUrl" to defaultAvatar,
+                    "bio" to defaultBio,
+                    "isVerified" to (user.isEmailVerified),
+                    "notificationsEnabled" to true,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                db.collection("users").document(uid).set(profileData).await()
+            }
+        }
+
+        // 2. Ensure public_profiles/{uid} exists
+        runCatching {
+            val publicDoc = db.collection("public_profiles").document(uid).get().await()
+            if (!publicDoc.exists()) {
+                val publicProfileData = mapOf(
+                    "id" to uid,
+                    "username" to rawUsername,
+                    "fullName" to displayName,
+                    "avatarUrl" to defaultAvatar,
+                    "bio" to defaultBio,
+                    "isVerified" to (user.isEmailVerified),
+                    "online" to true,
+                    "status" to "online",
+                    "lastSeen" to FieldValue.serverTimestamp(),
+                    "lastSeenMs" to System.currentTimeMillis(),
+                    "followersCount" to 0L,
+                    "followingCount" to 0L,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                db.collection("public_profiles").document(uid).set(publicProfileData).await()
+            }
         }
     }
 

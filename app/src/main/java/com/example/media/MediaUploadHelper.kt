@@ -611,7 +611,11 @@ object MediaUploadHelper {
      */
     fun optimizeCloudinaryVideoUrl(url: String?, maxResolution: Int = 720): String {
         if (url.isNullOrBlank()) return ""
-        if (!url.contains("cloudinary.com") || url.contains("/q_auto,vc_auto") || url.contains("/vc_auto/")) {
+        if (!url.contains("cloudinary.com") ||
+            url.contains("res.cloudinary.com/demo/") ||
+            url.contains("/q_auto,vc_auto") ||
+            url.contains("/vc_auto/")
+        ) {
             return url
         }
         val uploadMarker = "/upload/"
