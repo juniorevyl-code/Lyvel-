@@ -29,10 +29,8 @@ class LyvelApplication : Application() {
                 }
                 Log.i("LyvelApp", "Firebase successfully initialized in LyvelApplication")
             }
-
-            AppCheckInitializer.install()
         }.onFailure { e ->
-            Log.w("LyvelApp", "Firebase or App Check initialization warning: ${e.message}")
+            Log.w("LyvelApp", "Firebase initialization warning: ${e.message}")
         }
     }
 }

@@ -33,7 +33,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -41,6 +44,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.ai.AiStudyViewModel
+import com.example.ai.AiStudyViewModelFactory
 import com.example.data.FirestoreSocialDataSource
 import com.example.data.LyvelFirestoreProvider
 import com.example.data.LyvelSocialRepository
@@ -65,6 +70,7 @@ enum class MainTab(val title: String, val selectedIcon: ImageVector, val unselec
     EXPLORE("Explore", Icons.Filled.Search, Icons.Outlined.Search),
     SHORT_VIDEOS("Short Videos", Icons.Filled.PlayCircle, Icons.Outlined.PlayCircle),
     MESSAGES("Messages", Icons.Filled.Chat, Icons.Outlined.Chat),
+    AI_STUDY("AI Study", Icons.Filled.SmartToy, Icons.Outlined.SmartToy),
     PROFILE("Profile", Icons.Filled.Person, Icons.Outlined.Person)
 }
 
@@ -120,6 +126,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         // Defensive Firebase initialization
         runCatching {
@@ -322,6 +329,11 @@ fun LyvelAppRoot(
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val aiStudyViewModel: AiStudyViewModel = viewModel(
+        factory = remember(context.applicationContext) {
+            AiStudyViewModelFactory(context.applicationContext)
+        }
+    )
     var currentTab by remember { mutableStateOf(MainTab.HOME) }
     var openReelsOffline by remember { mutableStateOf(false) }
 
@@ -422,8 +434,8 @@ fun LyvelAppRoot(
                         modifier = Modifier
                             .fillMaxWidth()
                             .navigationBarsPadding()
-                            .height(64.dp)
-                            .padding(horizontal = 4.dp),
+                            .height(66.dp)
+                            .padding(horizontal = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val navItems: List<@Composable RowScope.() -> Unit> = listOf(
@@ -457,7 +469,7 @@ fun LyvelAppRoot(
                                     modifier = Modifier
                                         .weight(1f)
                                         .fillMaxHeight()
-                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        .defaultMinSize(minWidth = 44.dp, minHeight = 48.dp)
                                         .testTag("nav_item_create")
                                 ) {
                                     IconButton(
@@ -466,7 +478,7 @@ fun LyvelAppRoot(
                                             showCreateModal = true
                                         },
                                         modifier = Modifier
-                                            .size(44.dp)
+                                            .size(40.dp)
                                             .clip(CircleShape)
                                             .background(LyvelSunsetCoral)
                                     ) {
@@ -474,7 +486,7 @@ fun LyvelAppRoot(
                                             imageVector = Icons.Default.Add,
                                             contentDescription = "Create Post",
                                             tint = androidx.compose.ui.graphics.Color.White,
-                                            modifier = Modifier.size(26.dp)
+                                            modifier = Modifier.size(24.dp)
                                         )
                                     }
                                 }
@@ -518,6 +530,19 @@ fun LyvelAppRoot(
                                     modifier = Modifier
                                         .weight(1f)
                                         .testTag("nav_item_messages")
+                                )
+                            },
+                            {
+                                BottomNavIconItem(
+                                    selected = currentTab == MainTab.AI_STUDY,
+                                    selectedIcon = Icons.Filled.SmartToy,
+                                    unselectedIcon = Icons.Outlined.SmartToy,
+                                    contentDescription = "AI Study",
+                                    label = "AI Study",
+                                    onClick = { currentTab = MainTab.AI_STUDY },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("nav_item_ai_study")
                                 )
                             },
                             {
@@ -663,6 +688,12 @@ fun LyvelAppRoot(
                 }
                 MainTab.MESSAGES -> {
                     MessagesScreen(viewModel = viewModel)
+                }
+                MainTab.AI_STUDY -> {
+                    AiStudyScreen(
+                        viewModel = aiStudyViewModel,
+                        isOnline = state.connectionStatus.isDeviceOnline
+                    )
                 }
                 MainTab.PROFILE -> {
                     ProfileScreen(
@@ -954,21 +985,23 @@ private fun BottomNavIconItem(
     contentDescription: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    label: String? = null,
     showLiveDot: Boolean = false,
     showUnreadDot: Boolean = false
 ) {
-    Box(
-        contentAlignment = Alignment.Center,
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
         modifier = modifier
             .fillMaxHeight()
-            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .defaultMinSize(minWidth = 44.dp, minHeight = 48.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
     ) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(width = 42.dp, height = 34.dp)
+                .size(width = 38.dp, height = if (label != null) 28.dp else 34.dp)
                 .clip(CircleShape)
                 .background(if (selected) LyvelSunsetCoral.copy(alpha = 0.16f) else Color.Transparent)
         ) {
@@ -977,7 +1010,7 @@ private fun BottomNavIconItem(
                     imageVector = if (selected) selectedIcon else unselectedIcon,
                     contentDescription = contentDescription,
                     tint = if (selected) LyvelSunsetCoral else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(if (label != null) 21.dp else 23.dp)
                 )
                 if (showLiveDot) {
                     Box(
@@ -1000,6 +1033,18 @@ private fun BottomNavIconItem(
                     )
                 }
             }
+        }
+        if (!label.isNullOrBlank()) {
+            Text(
+                text = label,
+                fontSize = 8.5.sp,
+                lineHeight = 10.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) LyvelSunsetCoral else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip
+            )
         }
     }
 }
