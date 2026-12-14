@@ -220,10 +220,13 @@ data class Post(
 
     fun resolvedLearnCategory(): String? {
         val explicit = learnCategory?.trim()?.lowercase()
-        if (explicit in setOf("school", "business", "farming", "tech")) return explicit
+        if (explicit in setOf("kcse", "kiswahili", "maths", "school", "business", "farming", "tech")) return explicit
         val tokens = hashtags.map { it.trim().removePrefix("#").lowercase() }
         return when {
-            tokens.any { it in setOf("school", "study", "math", "science", "education", "exam") } -> "school"
+            tokens.any { it in setOf("kcse", "knec", "pastpapers", "revision") } -> "kcse"
+            tokens.any { it in setOf("kiswahili", "insha", "fasihi", "lugha", "ngeli") } -> "kiswahili"
+            tokens.any { it in setOf("maths", "math", "algebra", "trigonometry", "geometry", "calculus") } -> "maths"
+            tokens.any { it in setOf("school", "study", "science", "education", "exam", "biology", "chemistry", "physics") } -> "school"
             tokens.any { it in setOf("business", "entrepreneur", "finance", "marketing", "startup") } -> "business"
             tokens.any { it in setOf("farming", "agriculture", "agri", "crops", "harvest") } -> "farming"
             tokens.any { it in setOf("tech", "coding", "cyber", "ai", "programming", "software") } -> "tech"
@@ -238,13 +241,83 @@ enum class HomeFeedMode {
     LEARN
 }
 
+enum class LearnSubTab(val label: String) {
+    LESSONS("Lessons"),
+    QUIZZES("Quizzes"),
+    STUDY_GROUPS("Study Groups"),
+    POSTS("Feed")
+}
+
 enum class LearnTopic(val label: String, val key: String?) {
     ALL("All", null),
+    KCSE("KCSE", "kcse"),
+    KISWAHILI("Kiswahili", "kiswahili"),
+    MATHS("Maths", "maths"),
     SCHOOL("School", "school"),
     BUSINESS("Business", "business"),
     FARMING("Farming", "farming"),
     TECH("Tech", "tech")
 }
+
+data class SchoolLessonSection(
+    val heading: String,
+    val body: String,
+    val examTip: String? = null
+)
+
+data class SchoolLesson(
+    val id: String,
+    val subjectKey: String,
+    val subjectLabel: String,
+    val title: String,
+    val level: String,
+    val durationMinutes: Int,
+    val summary: String,
+    val sections: List<SchoolLessonSection>,
+    val relatedQuizId: String? = null
+)
+
+data class QuizQuestion(
+    val id: String,
+    val prompt: String,
+    val options: List<String>,
+    val correctIndex: Int,
+    val explanation: String
+)
+
+data class SchoolQuiz(
+    val id: String,
+    val subjectKey: String,
+    val subjectLabel: String,
+    val title: String,
+    val level: String,
+    val questions: List<QuizQuestion>
+)
+
+data class StudyGroup(
+    val id: String,
+    val name: String,
+    val schoolName: String,
+    val subjectKey: String,
+    val subjectLabel: String,
+    val level: String = "KCSE / High School",
+    val description: String = "",
+    val memberIds: List<String> = emptyList(),
+    val membersCount: Int = 1,
+    val lastMessage: String = "",
+    val lastTimestamp: Long = System.currentTimeMillis(),
+    val isJoined: Boolean = false
+)
+
+data class StudyGroupMessage(
+    val id: String,
+    val groupId: String,
+    val senderId: String,
+    val senderName: String,
+    val senderAvatar: String = "",
+    val text: String,
+    val timestamp: Long = System.currentTimeMillis()
+)
 
 data class Comment(
     val id: String,

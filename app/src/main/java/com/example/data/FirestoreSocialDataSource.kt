@@ -359,6 +359,64 @@ data class FirestoreLiveComment(
 
 @Keep
 @IgnoreExtraProperties
+data class FirestoreStudyGroup(
+    @DocumentId val id: String = "",
+    val name: String = "",
+    val schoolName: String = "",
+    val subjectKey: String = "kcse",
+    val subjectLabel: String = "KCSE",
+    val level: String = "KCSE / High School",
+    val description: String = "",
+    val creatorId: String = "",
+    val memberIds: List<String> = emptyList(),
+    val membersCount: Long = 1L,
+    val lastMessage: String = "",
+    val lastTimestampMs: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toDomain(currentUserId: String) = StudyGroup(
+        id = id,
+        name = name.ifBlank { "Study Group" },
+        schoolName = schoolName.ifBlank { "Kenyan Schools" },
+        subjectKey = subjectKey.ifBlank { "kcse" },
+        subjectLabel = subjectLabel.ifBlank { LyvelSchoolData.subjectLabelForKey(subjectKey) },
+        level = level.ifBlank { "KCSE / High School" },
+        description = description,
+        memberIds = memberIds,
+        membersCount = maxOf(membersCount.toInt(), memberIds.size),
+        lastMessage = lastMessage,
+        lastTimestamp = lastTimestampMs.takeIf { it > 0L } ?: (updatedAt?.toDate()?.time ?: System.currentTimeMillis()),
+        isJoined = currentUserId.isNotBlank() && memberIds.contains(currentUserId)
+    )
+}
+
+@Keep
+@IgnoreExtraProperties
+data class FirestoreStudyGroupMessage(
+    @DocumentId val id: String = "",
+    val groupId: String = "",
+    val senderId: String = "",
+    val senderName: String = "",
+    val senderAvatar: String = "",
+    val text: String = "",
+    val timestampMs: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toDomain() = StudyGroupMessage(
+        id = id,
+        groupId = groupId,
+        senderId = senderId,
+        senderName = senderName.ifBlank { "lyvel_student" },
+        senderAvatar = senderAvatar,
+        text = text,
+        timestamp = timestampMs.takeIf { it > 0L } ?: (createdAt?.toDate()?.time ?: System.currentTimeMillis())
+    )
+}
+
+@Keep
+@IgnoreExtraProperties
 data class FirestoreChatThread(
     @DocumentId val id: String = "",
     val userId: String = "",
@@ -1016,7 +1074,7 @@ class FirestoreSocialDataSource(
                 else -> "image"
             }
             val validLearnCategory = learnCategory?.trim()?.lowercase()
-                ?.takeIf { it in setOf("school", "business", "farming", "tech") }
+                ?.takeIf { it in setOf("kcse", "kiswahili", "maths", "school", "business", "farming", "tech") }
             val docRef = db.collection("posts").document(postId)
             docPath = docRef.path
             val payload = mapOf(
@@ -1117,7 +1175,9 @@ class FirestoreSocialDataSource(
         hashtags: List<String>,
         location: String?,
         fontPreset: String? = null,
-        textBackgroundPreset: String? = null
+        textBackgroundPreset: String? = null,
+        learnCategory: String? = null,
+        updateLearnCategory: Boolean = false
     ): Result<Unit> {
         val docPath = "posts/$postId"
         return try {
@@ -1139,6 +1199,15 @@ class FirestoreSocialDataSource(
             }
             if (!textBackgroundPreset.isNullOrBlank()) {
                 updates["textBackgroundPreset"] = textBackgroundPreset.trim().take(32)
+            }
+            if (updateLearnCategory) {
+                val validCategory = learnCategory?.trim()?.lowercase()
+                    ?.takeIf { it in setOf("kcse", "kiswahili", "maths", "school", "business", "farming", "tech") }
+                if (validCategory != null) {
+                    updates["learnCategory"] = validCategory
+                } else {
+                    updates["learnCategory"] = FieldValue.delete()
+                }
             }
             db.collection("posts").document(postId).update(updates).await()
             Result.success(Unit)
@@ -3151,6 +3220,199 @@ class FirestoreSocialDataSource(
             Result.success(Unit)
         } catch (e: Exception) {
             Log.w("LyvelCleanup", "Cleanup error: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    // --- LYVEL School Study Groups ---
+
+    fun observeStudyGroups(): Flow<List<StudyGroup>> = flow {
+        val uid = requireUserId()
+        val path = "study_groups"
+        emitAll(
+            db.collection("study_groups")
+                .limit(60)
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snap ->
+                    snap.toObjects(FirestoreStudyGroup::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .map { it.toDomain(uid) }
+                        .sortedByDescending { it.lastTimestamp }
+                }
+                .catch { error ->
+                    val unwrapped = unwrapSnapshotError(error, OperationType.LIST, path, uid)
+                    if (unwrapped is CancellationException) throw unwrapped
+                    throw unwrapped
+                }
+        )
+    }
+
+    suspend fun createStudyGroup(group: StudyGroup): Result<Unit> {
+        val docPath = "study_groups/${group.id}"
+        return try {
+            val uid = requireUserId()
+            require(group.id.matches(Regex("^[a-zA-Z0-9_\\-]+$"))) { "Invalid study group ID" }
+            val validSubject = group.subjectKey.trim().lowercase()
+                .takeIf { it in setOf("kcse", "kiswahili", "maths", "school", "business", "farming", "tech") }
+                ?: "kcse"
+            db.enableNetwork().await()
+            val payload = mapOf(
+                "name" to group.name.trim().take(100).ifBlank { "Study Group" },
+                "schoolName" to group.schoolName.trim().take(100).ifBlank { "Kenyan Schools" },
+                "subjectKey" to validSubject,
+                "subjectLabel" to LyvelSchoolData.subjectLabelForKey(validSubject).take(32),
+                "level" to group.level.trim().take(64).ifBlank { "KCSE / High School" },
+                "description" to group.description.trim().take(400),
+                "creatorId" to uid,
+                "memberIds" to (group.memberIds + uid).distinct().take(500),
+                "membersCount" to maxOf(group.membersCount.toLong(), 1L),
+                "lastMessage" to group.lastMessage.take(500),
+                "lastTimestampMs" to group.lastTimestamp.coerceAtLeast(0L),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("study_groups").document(group.id).set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleJoinStudyGroup(group: StudyGroup, join: Boolean): Result<Unit> {
+        val docPath = "study_groups/${group.id}"
+        return try {
+            val uid = requireUserId()
+            db.enableNetwork().await()
+            val ref = db.collection("study_groups").document(group.id)
+            val snap = ref.get().await()
+            if (!snap.exists()) {
+                if (!join) return Result.success(Unit)
+                val validSubject = group.subjectKey.trim().lowercase()
+                    .takeIf { it in setOf("kcse", "kiswahili", "maths", "school", "business", "farming", "tech") }
+                    ?: "kcse"
+                val seededMembers = (group.memberIds + uid).distinct().take(500)
+                val payload = mapOf(
+                    "name" to group.name.trim().take(100).ifBlank { "Study Group" },
+                    "schoolName" to group.schoolName.trim().take(100).ifBlank { "Kenyan Schools" },
+                    "subjectKey" to validSubject,
+                    "subjectLabel" to LyvelSchoolData.subjectLabelForKey(validSubject).take(32),
+                    "level" to group.level.trim().take(64).ifBlank { "KCSE / High School" },
+                    "description" to group.description.trim().take(400),
+                    "creatorId" to uid,
+                    "memberIds" to seededMembers,
+                    "membersCount" to maxOf(group.membersCount.toLong() + 1L, seededMembers.size.toLong()),
+                    "lastMessage" to group.lastMessage.take(500),
+                    "lastTimestampMs" to group.lastTimestamp.coerceAtLeast(0L),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                ref.set(payload).await()
+            } else {
+                db.runTransaction { tx ->
+                    val currentSnap = tx.get(ref)
+                    if (!currentSnap.exists()) return@runTransaction Unit
+                    val currentMembers = (currentSnap.get("memberIds") as? List<*>)
+                        ?.filterIsInstance<String>()
+                        .orEmpty()
+                    val currentCount = (currentSnap.getLong("membersCount") ?: currentMembers.size.toLong()).coerceAtLeast(0L)
+                    val updatedMembers = if (join) {
+                        (currentMembers + uid).distinct().take(500)
+                    } else {
+                        currentMembers.filterNot { it == uid }
+                    }
+                    val nextCount = when {
+                        join && !currentMembers.contains(uid) -> currentCount + 1L
+                        !join && currentMembers.contains(uid) -> (currentCount - 1L).coerceAtLeast(0L)
+                        else -> currentCount
+                    }
+                    tx.update(
+                        ref,
+                        mapOf(
+                            "memberIds" to updatedMembers,
+                            "membersCount" to nextCount,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    Unit
+                }.await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    fun observeStudyGroupMessages(groupId: String): Flow<List<StudyGroupMessage>> = flow {
+        val uid = requireUserId()
+        val path = "study_groups/$groupId/messages"
+        emitAll(
+            db.collection("study_groups").document(groupId).collection("messages")
+                .limit(150)
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snap ->
+                    snap.toObjects(FirestoreStudyGroupMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .map { it.toDomain() }
+                        .sortedBy { it.timestamp }
+                }
+                .catch { error ->
+                    val unwrapped = unwrapSnapshotError(error, OperationType.LIST, path, uid)
+                    if (unwrapped is CancellationException) throw unwrapped
+                    throw unwrapped
+                }
+        )
+    }
+
+    suspend fun sendStudyGroupMessage(
+        group: StudyGroup,
+        messageId: String,
+        senderName: String,
+        senderAvatar: String,
+        text: String
+    ): Result<Unit> {
+        val docPath = "study_groups/${group.id}/messages/$messageId"
+        return try {
+            val uid = requireUserId()
+            val cleanText = text.trim().take(1000)
+            require(cleanText.isNotEmpty()) { "Message must not be empty" }
+            db.enableNetwork().await()
+            val groupRef = db.collection("study_groups").document(group.id)
+            val snap = groupRef.get().await()
+            val nowMs = System.currentTimeMillis()
+            if (!snap.exists()) {
+                toggleJoinStudyGroup(group, join = true).getOrThrow()
+            }
+            val msgRef = groupRef.collection("messages").document(messageId)
+            val msgPayload = mapOf(
+                "groupId" to group.id,
+                "senderId" to uid,
+                "senderName" to senderName.take(64).ifBlank { "lyvel_student" },
+                "senderAvatar" to senderAvatar.take(2048),
+                "text" to cleanText,
+                "timestampMs" to nowMs,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.runBatch { batch ->
+                batch.set(msgRef, msgPayload)
+                batch.update(
+                    groupRef,
+                    mapOf(
+                        "lastMessage" to cleanText.take(500),
+                        "lastTimestampMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
             Result.failure(e)
         }
     }

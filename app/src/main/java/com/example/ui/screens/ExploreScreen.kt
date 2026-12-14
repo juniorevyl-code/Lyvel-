@@ -78,7 +78,8 @@ fun ExploreScreen(
                     post.caption.contains(searchText, ignoreCase = true) ||
                     post.authorName.contains(searchText, ignoreCase = true) ||
                     post.hashtags.any { it.contains(searchText.removePrefix("#"), ignoreCase = true) } ||
-                    (post.location?.contains(searchText, ignoreCase = true) == true)
+                    (post.location?.contains(searchText, ignoreCase = true) == true) ||
+                    (post.resolvedLearnCategory()?.contains(searchText, ignoreCase = true) == true)
 
             val matchesCategory = state.searchCategory == "All" || when (state.searchCategory) {
                 "For You ✨" -> true

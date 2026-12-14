@@ -74,7 +74,7 @@ fun PostCard(
     onUserClick: (String) -> Unit,
     onReportClick: (String, String) -> Unit,
     onDeleteClick: (String) -> Unit,
-    onEditClick: (postId: String, caption: String, hashtags: List<String>, location: String?, fontPreset: String?, textBackgroundPreset: String?) -> Unit = { _, _, _, _, _, _ -> },
+    onEditClick: (postId: String, caption: String, hashtags: List<String>, location: String?, fontPreset: String?, textBackgroundPreset: String?, learnCategory: String?) -> Unit = { _, _, _, _, _, _, _ -> },
     onShareClick: () -> Unit = {},
     onPostViewed: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -155,6 +155,9 @@ fun PostCard(
                     }
                     val learnBadge = remember(post.learnCategory, post.hashtags) {
                         when (post.resolvedLearnCategory()) {
+                            "kcse" -> "KCSE"
+                            "kiswahili" -> "Kiswahili"
+                            "maths" -> "Maths"
                             "school" -> "School"
                             "business" -> "Business"
                             "farming" -> "Farming"
@@ -173,7 +176,7 @@ fun PostCard(
                                     shape = CircleShape
                                 ) {
                                     Text(
-                                        text = "Learn • $learnBadge",
+                                        text = "School • $learnBadge",
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = LyvelCyan,
@@ -598,6 +601,7 @@ fun PostCard(
                         ?: TextBackgroundPreset.NONE
                 )
             }
+            var editLearnCategory by remember(post.id) { mutableStateOf(post.learnCategory) }
 
             AlertDialog(
                 onDismissRequest = { showEditPostDialog = false },
@@ -674,6 +678,22 @@ fun PostCard(
                                 .fillMaxWidth()
                                 .testTag("edit_post_location_input")
                         )
+                        Text(
+                            text = "School Topic Tag (Optional)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(com.example.data.LyvelSchoolData.subjectTagOptions) { (key, label) ->
+                                FilterChip(
+                                    selected = editLearnCategory == key,
+                                    onClick = { editLearnCategory = key },
+                                    label = { Text(label, fontSize = 11.sp) },
+                                    modifier = Modifier.testTag("edit_post_topic_${key ?: "none"}")
+                                )
+                            }
+                        }
                     }
                 },
                 confirmButton = {
@@ -688,7 +708,8 @@ fun PostCard(
                                 parsedTags,
                                 editLocation.ifBlank { null },
                                 editFontPreset.name,
-                                editTextBgPreset.name
+                                editTextBgPreset.name,
+                                editLearnCategory
                             )
                             showEditPostDialog = false
                         },

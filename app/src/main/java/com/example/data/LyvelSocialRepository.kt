@@ -295,6 +295,14 @@ data class LyvelSocialState(
     val searchCategory: String = "All",
     val homeFeedMode: HomeFeedMode = HomeFeedMode.FEED,
     val selectedLearnTopic: LearnTopic = LearnTopic.ALL,
+    val learnSubTab: LearnSubTab = LearnSubTab.LESSONS,
+    val schoolLessons: List<SchoolLesson> = LyvelSchoolData.lessons,
+    val schoolQuizzes: List<SchoolQuiz> = LyvelSchoolData.quizzes,
+    val completedLessonIds: Set<String> = emptySet(),
+    val quizBestScores: Map<String, Pair<Int, Int>> = emptyMap(),
+    val studyGroups: List<StudyGroup> = LyvelSchoolData.initialStudyGroups,
+    val activeStudyGroup: StudyGroup? = null,
+    val studyGroupMessagesByGroupId: Map<String, List<StudyGroupMessage>> = LyvelSchoolData.initialMessagesByGroup,
     val offlineSavedItems: List<OfflineSavedItem> = emptyList(),
     val offlineSavingIds: Set<String> = emptySet(),
     val ghostModeEnabled: Boolean = false,
@@ -365,12 +373,15 @@ class LyvelSocialRepository(
     private var reportsSyncJob: Job? = null
     private var notificationsSyncJob: Job? = null
     private var followListJob: Job? = null
+    private var studyGroupsSyncJob: Job? = null
+    private var studyGroupMessagesJob: Job? = null
     private var pendingQueueJob: Job? = null
     private var pendingCompletedJob: Job? = null
     private var appContextRef: Context? = null
     private var joinedLiveSessionId: String? = null
     private var activeLiveObservedId: String? = null
     private val hasFollowingSynced = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val allowedLearnCategories = setOf("kcse", "kiswahili", "maths", "school", "business", "farming", "tech")
     @Volatile
     private var isForegroundActive: Boolean = false
 
@@ -916,6 +927,39 @@ class LyvelSocialRepository(
                     }
                 }
         }
+
+        studyGroupsSyncJob?.cancel()
+        studyGroupsSyncJob = scope.launch {
+            ds.observeStudyGroups()
+                .catch { e -> Log.w("LyvelRepo", "Study groups sync error: ${e.message}") }
+                .collect { remoteGroups ->
+                    _state.update { current ->
+                        val remoteById = remoteGroups.associateBy { it.id }
+                        val mergedDefaults = LyvelSchoolData.initialStudyGroups.map { local ->
+                            remoteById[local.id] ?: local
+                        }
+                        val defaultIds = LyvelSchoolData.initialStudyGroups.map { it.id }.toSet()
+                        val customRemote = remoteGroups.filterNot { it.id in defaultIds }
+                        val localCustom = current.studyGroups.filterNot { g ->
+                            g.id in defaultIds || remoteById.containsKey(g.id)
+                        }
+                        val combined = (customRemote + mergedDefaults + localCustom)
+                            .distinctBy { it.id }
+                            .map { g ->
+                                val joined = g.memberIds.contains(current.currentUser.id) || g.isJoined
+                                g.copy(isJoined = joined)
+                            }
+                            .sortedByDescending { it.lastTimestamp }
+                        val updatedActive = current.activeStudyGroup?.let { active ->
+                            combined.firstOrNull { it.id == active.id } ?: active
+                        }
+                        current.copy(
+                            studyGroups = combined,
+                            activeStudyGroup = updatedActive
+                        )
+                    }
+                }
+        }
     }
 
     private fun sendNotificationSafe(
@@ -1146,7 +1190,7 @@ class LyvelSocialRepository(
                 .filterNot { LyvelDemoSeeder.isForbiddenPost(it) }
                 .map { LyvelDemoSeeder.sanitizePost(it) }
             val combinedExistingIds = (mappedFromServer + offlineOnlyPosts).map { it.id }.toSet()
-            val missingSeededPosts = LyvelDemoSeeder.demoPosts
+            val missingSeededPosts = (LyvelDemoSeeder.demoPosts + LyvelSchoolData.schoolPosts)
                 .filter { it.id !in combinedExistingIds }
                 .map { p ->
                     if (isDevUser && p.authorId == "lyveloficialdeveloper") {
@@ -1524,7 +1568,7 @@ class LyvelSocialRepository(
             if (isVideo) "New video on Lyvel 🎬" else "Sharing a moment with the Lyvel community! ✨"
         }
         val validLearnCategory = learnCategory?.trim()?.lowercase()
-            ?.takeIf { it in setOf("school", "business", "farming", "tech") }
+            ?.takeIf { it in allowedLearnCategories }
         val cleanPostId = "post_${UUID.randomUUID().toString().replace("-", "").take(16)}"
 
         appContextRef = context.applicationContext
@@ -2279,7 +2323,7 @@ class LyvelSocialRepository(
             else -> "image"
         }
         val validLearnCategory = learnCategory?.trim()?.lowercase()
-            ?.takeIf { it in setOf("school", "business", "farming", "tech") }
+            ?.takeIf { it in allowedLearnCategories }
         val postId = "post_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val newPost = Post(
             id = postId,
@@ -2335,7 +2379,9 @@ class LyvelSocialRepository(
         hashtags: List<String>,
         location: String?,
         fontPreset: String? = null,
-        textBackgroundPreset: String? = null
+        textBackgroundPreset: String? = null,
+        learnCategory: String? = null,
+        updateLearnCategory: Boolean = false
     ) {
         val cleanCaption = caption.trim()
         val cleanLocation = location?.trim()?.takeIf { it.isNotBlank() }
@@ -2343,6 +2389,7 @@ class LyvelSocialRepository(
             .map { it.trim() }
             .filter { it.isNotBlank() }
             .map { if (it.startsWith("#")) it else "#$it" }
+        val resolvedLearnCategory = learnCategory?.trim()?.lowercase()?.takeIf { it in allowedLearnCategories }
         _state.update { current ->
             val updatedPosts = current.posts.map { post ->
                 if (post.id == postId) {
@@ -2351,13 +2398,18 @@ class LyvelSocialRepository(
                         hashtags = cleanTags,
                         location = cleanLocation,
                         fontPreset = fontPreset ?: post.fontPreset,
-                        textBackgroundPreset = textBackgroundPreset ?: post.textBackgroundPreset
+                        textBackgroundPreset = textBackgroundPreset ?: post.textBackgroundPreset,
+                        learnCategory = if (updateLearnCategory) resolvedLearnCategory else post.learnCategory
                     )
                 } else post
             }
             val updatedReels = current.reels.map { reel ->
                 if (reel.id == "reel_$postId") {
-                    reel.copy(description = cleanCaption, hashtags = cleanTags)
+                    reel.copy(
+                        description = cleanCaption,
+                        hashtags = cleanTags,
+                        learnCategory = if (updateLearnCategory) resolvedLearnCategory else reel.learnCategory
+                    )
                 } else reel
             }
             current.copy(
@@ -2379,7 +2431,9 @@ class LyvelSocialRepository(
                     hashtags = cleanTags,
                     location = cleanLocation,
                     fontPreset = fontPreset,
-                    textBackgroundPreset = textBackgroundPreset
+                    textBackgroundPreset = textBackgroundPreset,
+                    learnCategory = resolvedLearnCategory,
+                    updateLearnCategory = updateLearnCategory
                 )
             }
         }
@@ -4800,7 +4854,7 @@ class LyvelSocialRepository(
                 }
             } else current.posts
             val resolvedPostList = if (updatedPosts.isEmpty()) {
-                LyvelDemoSeeder.demoPosts.map { p ->
+                (LyvelDemoSeeder.demoPosts + LyvelSchoolData.schoolPosts).map { p ->
                     if (isDevUser && p.authorId == "lyveloficialdeveloper") p.copy(authorId = resolvedUid) else p
                 }
             } else updatedPosts
@@ -5055,6 +5109,204 @@ class LyvelSocialRepository(
 
     fun setLearnTopic(topic: LearnTopic) {
         _state.update { it.copy(selectedLearnTopic = topic) }
+    }
+
+    fun setLearnSubTab(subTab: LearnSubTab) {
+        _state.update { it.copy(learnSubTab = subTab) }
+    }
+
+    fun toggleLessonCompleted(lessonId: String) {
+        _state.update { current ->
+            val updated = if (current.completedLessonIds.contains(lessonId)) {
+                current.completedLessonIds - lessonId
+            } else {
+                current.completedLessonIds + lessonId
+            }
+            current.copy(completedLessonIds = updated)
+        }
+    }
+
+    fun recordQuizScore(quizId: String, score: Int, total: Int) {
+        _state.update { current ->
+            val prev = current.quizBestScores[quizId]
+            val best = if (prev == null || score >= prev.first) score to total else prev
+            current.copy(quizBestScores = current.quizBestScores + (quizId to best))
+        }
+    }
+
+    fun toggleJoinStudyGroup(groupId: String) {
+        val currentSnapshot = _state.value
+        val targetGroup = currentSnapshot.studyGroups.firstOrNull { it.id == groupId } ?: return
+        val uid = currentSnapshot.currentUser.id.ifBlank { "user_me" }
+        val join = !(targetGroup.isJoined || targetGroup.memberIds.contains(uid))
+        _state.update { current ->
+            val updatedGroups = current.studyGroups.map { group ->
+                if (group.id == groupId) {
+                    val updatedMembers = if (join) (group.memberIds + uid).distinct() else group.memberIds.filterNot { it == uid }
+                    val updatedCount = if (join) {
+                        maxOf(group.membersCount + 1, updatedMembers.size)
+                    } else {
+                        (group.membersCount - 1).coerceAtLeast(updatedMembers.size).coerceAtLeast(0)
+                    }
+                    group.copy(
+                        memberIds = updatedMembers,
+                        membersCount = updatedCount,
+                        isJoined = join
+                    )
+                } else group
+            }
+            current.copy(
+                studyGroups = updatedGroups,
+                activeStudyGroup = current.activeStudyGroup?.let { active ->
+                    if (active.id == groupId) updatedGroups.firstOrNull { it.id == groupId } ?: active else active
+                }
+            )
+        }
+        if (isCloudAuthenticated()) {
+            repoScope.launch {
+                firestoreDataSource?.toggleJoinStudyGroup(targetGroup, join)
+            }
+        }
+    }
+
+    fun createStudyGroup(
+        name: String,
+        schoolName: String,
+        subjectKey: String,
+        level: String,
+        description: String
+    ): StudyGroup? {
+        val cleanName = name.trim()
+        val cleanSchool = schoolName.trim().ifBlank { "Kenyan High Schools" }
+        if (cleanName.isBlank()) return null
+        val validSubject = subjectKey.trim().lowercase().takeIf { it in allowedLearnCategories } ?: "kcse"
+        val me = _state.value.currentUser
+        val uid = me.id.ifBlank { "user_me" }
+        val groupId = "sg_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        val nowMs = System.currentTimeMillis()
+        val welcomeText = "Welcome to $cleanName ($cleanSchool)! Share notes, past paper questions, and study tips here."
+        val newGroup = StudyGroup(
+            id = groupId,
+            name = cleanName,
+            schoolName = cleanSchool,
+            subjectKey = validSubject,
+            subjectLabel = LyvelSchoolData.subjectLabelForKey(validSubject),
+            level = level.trim().ifBlank { "KCSE / High School" },
+            description = description.trim().ifBlank { "Study group for $cleanSchool • ${LyvelSchoolData.subjectLabelForKey(validSubject)}" },
+            memberIds = listOf(uid),
+            membersCount = 1,
+            lastMessage = welcomeText,
+            lastTimestamp = nowMs,
+            isJoined = true
+        )
+        val welcomeMsg = StudyGroupMessage(
+            id = "sgm_${UUID.randomUUID().toString().replace("-", "").take(10)}",
+            groupId = groupId,
+            senderId = uid,
+            senderName = me.username.ifBlank { "lyvel_student" },
+            senderAvatar = me.avatarUrl,
+            text = welcomeText,
+            timestamp = nowMs
+        )
+        _state.update { current ->
+            current.copy(
+                studyGroups = listOf(newGroup) + current.studyGroups,
+                studyGroupMessagesByGroupId = current.studyGroupMessagesByGroupId + (groupId to listOf(welcomeMsg))
+            )
+        }
+        if (isCloudAuthenticated()) {
+            repoScope.launch {
+                firestoreDataSource?.createStudyGroup(newGroup)
+                firestoreDataSource?.sendStudyGroupMessage(
+                    group = newGroup,
+                    messageId = welcomeMsg.id,
+                    senderName = welcomeMsg.senderName,
+                    senderAvatar = welcomeMsg.senderAvatar,
+                    text = welcomeMsg.text
+                )
+            }
+        }
+        return newGroup
+    }
+
+    fun openStudyGroup(group: StudyGroup?) {
+        studyGroupMessagesJob?.cancel()
+        _state.update { it.copy(activeStudyGroup = group) }
+        val ds = firestoreDataSource
+        if (group != null && ds != null && isCloudAuthenticated()) {
+            studyGroupMessagesJob = repoScope.launch {
+                ds.observeStudyGroupMessages(group.id)
+                    .catch { e -> Log.w("LyvelRepo", "Study group messages sync error: ${e.message}") }
+                    .collect { remoteMsgs ->
+                        _state.update { current ->
+                            val seeded = LyvelSchoolData.initialMessagesByGroup[group.id].orEmpty()
+                            val existing = current.studyGroupMessagesByGroupId[group.id].orEmpty()
+                            val remoteIds = remoteMsgs.map { it.id }.toSet()
+                            val merged = (seeded.filter { it.id !in remoteIds } +
+                                existing.filter { it.id !in remoteIds && it !in seeded } +
+                                remoteMsgs)
+                                .distinctBy { it.id }
+                                .sortedBy { it.timestamp }
+                            current.copy(
+                                studyGroupMessagesByGroupId = current.studyGroupMessagesByGroupId + (group.id to merged)
+                            )
+                        }
+                    }
+            }
+        }
+    }
+
+    fun sendStudyGroupMessage(groupId: String, text: String) {
+        val cleanText = text.trim()
+        if (cleanText.isBlank()) return
+        val currentSnapshot = _state.value
+        val group = currentSnapshot.studyGroups.firstOrNull { it.id == groupId } ?: return
+        val me = currentSnapshot.currentUser
+        val uid = me.id.ifBlank { "user_me" }
+        val nowMs = System.currentTimeMillis()
+        val msg = StudyGroupMessage(
+            id = "sgm_${UUID.randomUUID().toString().replace("-", "").take(12)}",
+            groupId = groupId,
+            senderId = uid,
+            senderName = me.username.ifBlank { me.fullName.ifBlank { "lyvel_student" } },
+            senderAvatar = me.avatarUrl,
+            text = cleanText,
+            timestamp = nowMs
+        )
+        _state.update { current ->
+            val existingMsgs = current.studyGroupMessagesByGroupId[groupId].orEmpty()
+            val updatedGroups = current.studyGroups.map { g ->
+                if (g.id == groupId) {
+                    val alreadyJoined = g.isJoined || g.memberIds.contains(uid)
+                    val updatedMembers = if (alreadyJoined) g.memberIds else (g.memberIds + uid).distinct()
+                    g.copy(
+                        isJoined = true,
+                        memberIds = updatedMembers,
+                        membersCount = if (alreadyJoined) g.membersCount else maxOf(g.membersCount + 1, updatedMembers.size),
+                        lastMessage = cleanText,
+                        lastTimestamp = nowMs
+                    )
+                } else g
+            }.sortedByDescending { it.lastTimestamp }
+            current.copy(
+                studyGroups = updatedGroups,
+                activeStudyGroup = current.activeStudyGroup?.let { active ->
+                    if (active.id == groupId) updatedGroups.firstOrNull { it.id == groupId } ?: active else active
+                },
+                studyGroupMessagesByGroupId = current.studyGroupMessagesByGroupId + (groupId to (existingMsgs + msg))
+            )
+        }
+        if (isCloudAuthenticated()) {
+            repoScope.launch {
+                firestoreDataSource?.sendStudyGroupMessage(
+                    group = group,
+                    messageId = msg.id,
+                    senderName = msg.senderName,
+                    senderAvatar = msg.senderAvatar,
+                    text = cleanText
+                )
+            }
+        }
     }
 
     fun isSafeForCurrentUser(post: Post): Boolean {

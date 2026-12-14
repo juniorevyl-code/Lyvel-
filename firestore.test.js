@@ -1139,6 +1139,90 @@ test("Username lookup: public get allowed for login, create requires auth and ma
   );
 });
 
+test("Kenyan school post tags and study_groups rules allow join, message, and block spoofing", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const past = new Date(Date.now() - 2000);
+
+  // KCSE, Kiswahili, Maths tags are valid on posts
+  await assertSucceeds(
+    aliceDb.collection("posts").doc("post_kcse_1").set({
+      ...baseImagePost(ALICE_UID, "public", past),
+      learnCategory: "kcse",
+      hashtags: ["#kcse", "#kenya"],
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("posts").doc("post_kiswahili_1").set({
+      ...baseImagePost(ALICE_UID, "public", past),
+      learnCategory: "kiswahili",
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("posts").doc("post_maths_1").set({
+      ...baseImagePost(ALICE_UID, "public", past),
+      learnCategory: "maths",
+    })
+  );
+
+  // Unauthenticated access to study_groups denied
+  await assertFails(unauthDb.collection("study_groups").get());
+
+  // Alice creates a Kenyan study group
+  await assertSucceeds(
+    aliceDb.collection("study_groups").doc("sg_test_maths").set({
+      name: "Alliance High • KCSE Maths",
+      schoolName: "Alliance High School",
+      subjectKey: "maths",
+      subjectLabel: "Maths",
+      level: "Form 4 • KCSE",
+      description: "Daily quadratic & trigonometry practice",
+      creatorId: ALICE_UID,
+      memberIds: [ALICE_UID],
+      membersCount: 1,
+      lastMessage: "Welcome!",
+      lastTimestampMs: Date.now() - 1000,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Bob joins the study group and posts a study message
+  await assertSucceeds(
+    bobDb.collection("study_groups").doc("sg_test_maths").update({
+      memberIds: [ALICE_UID, BOB_UID],
+      membersCount: 2,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("study_groups").doc("sg_test_maths").collection("messages").doc("m_1").set({
+      groupId: "sg_test_maths",
+      senderId: BOB_UID,
+      senderName: "bob",
+      senderAvatar: "",
+      text: "Check Paper 2 question 4!",
+      timestampMs: Date.now() - 400,
+      createdAt: new Date(Date.now() - 400),
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Bob cannot spoof Alice's senderId or delete Alice's group
+  await assertFails(
+    bobDb.collection("study_groups").doc("sg_test_maths").collection("messages").doc("m_spoof").set({
+      groupId: "sg_test_maths",
+      senderId: ALICE_UID,
+      senderName: "alice",
+      text: "Spoofed!",
+      createdAt: new Date(Date.now() - 300),
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  await assertFails(bobDb.collection("study_groups").doc("sg_test_maths").delete());
+});
+
 
 
 

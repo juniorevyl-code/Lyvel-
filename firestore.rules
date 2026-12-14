@@ -64,7 +64,7 @@ service cloud.firestore {
              (!('hashtags' in data) || data.hashtags == null || (data.hashtags is list && data.hashtags.size() <= 30 && (data.hashtags.size() == 0 || data.hashtags[0] is string))) &&
              (!('location' in data) || data.location == null || (data.location is string && data.location.size() <= 120)) &&
              data.visibility is string && data.visibility in ['public', 'private'] &&
-             (!('learnCategory' in data) || data.learnCategory == null || (data.learnCategory is string && data.learnCategory in ['school', 'business', 'farming', 'tech'])) &&
+             (!('learnCategory' in data) || data.learnCategory == null || (data.learnCategory is string && data.learnCategory in ['kcse', 'kiswahili', 'maths', 'school', 'business', 'farming', 'tech'])) &&
              (!('ageRestricted' in data) || data.ageRestricted == null || data.ageRestricted is bool) &&
              (!('fontPreset' in data) || data.fontPreset == null || (data.fontPreset is string && data.fontPreset.size() <= 32)) &&
              (!('textBackgroundPreset' in data) || data.textBackgroundPreset == null || (data.textBackgroundPreset is string && data.textBackgroundPreset.size() <= 32)) &&
@@ -916,6 +916,89 @@ service cloud.firestore {
                          incoming().diff(existing()).affectedKeys().hasOnly(['read', 'reactionEmoji', 'updatedAt']);
 
         allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(chatId) && isValidId(messageId);
+      }
+    }
+
+    function isValidStudyGroup(data) {
+      return data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+             data.schoolName is string && data.schoolName.size() >= 1 && data.schoolName.size() <= 100 &&
+             data.subjectKey is string && data.subjectKey in ['kcse', 'kiswahili', 'maths', 'school', 'business', 'farming', 'tech'] &&
+             data.subjectLabel is string && data.subjectLabel.size() >= 1 && data.subjectLabel.size() <= 32 &&
+             (!('level' in data) || data.level == null || (data.level is string && data.level.size() <= 64)) &&
+             (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 400)) &&
+             data.creatorId is string && data.creatorId.size() >= 1 && data.creatorId.size() <= 128 &&
+             data.memberIds is list && data.memberIds.size() <= 500 &&
+             data.membersCount is int && data.membersCount >= 0 &&
+             (!('lastMessage' in data) || data.lastMessage == null || (data.lastMessage is string && data.lastMessage.size() <= 500)) &&
+             (!('lastTimestampMs' in data) || (data.lastTimestampMs is int && data.lastTimestampMs >= 0));
+    }
+
+    function isValidStudyGroupMessage(data) {
+      return data.groupId is string && isValidId(data.groupId) &&
+             data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 64 &&
+             (!('senderAvatar' in data) || data.senderAvatar == null || (data.senderAvatar is string && data.senderAvatar.size() <= 2048)) &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+             (!('timestampMs' in data) || (data.timestampMs is int && data.timestampMs >= 0));
+    }
+
+    match /study_groups/{groupId} {
+      allow get, list: if isSignedIn();
+
+      allow create: if isSignedIn() &&
+                       isValidId(groupId) &&
+                       isValidStudyGroup(incoming()) &&
+                       incoming().creatorId == request.auth.uid &&
+                       (request.auth.uid in incoming().memberIds) &&
+                       incoming().keys().hasAll([
+                         'name', 'schoolName', 'subjectKey', 'subjectLabel',
+                         'creatorId', 'memberIds', 'membersCount', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'name', 'schoolName', 'subjectKey', 'subjectLabel',
+                         'level', 'description', 'creatorId', 'memberIds', 'membersCount',
+                         'lastMessage', 'lastTimestampMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isSignedIn() &&
+                       isValidId(groupId) &&
+                       resource != null &&
+                       incoming().creatorId == existing().creatorId &&
+                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'memberIds', 'membersCount', 'lastMessage', 'lastTimestampMs', 'updatedAt'
+                       ]) &&
+                       (!('memberIds' in incoming()) || (incoming().memberIds is list && incoming().memberIds.size() <= 500)) &&
+                       (!('membersCount' in incoming()) || (incoming().membersCount is int && incoming().membersCount >= 0)) &&
+                       (!('lastMessage' in incoming()) || incoming().lastMessage == null || (incoming().lastMessage is string && incoming().lastMessage.size() <= 500)) &&
+                       (!('lastTimestampMs' in incoming()) || (incoming().lastTimestampMs is int && incoming().lastTimestampMs >= 0));
+
+      allow delete: if isSignedIn() && isValidId(groupId) && (isAdmin() || (resource != null && existing().creatorId == request.auth.uid));
+
+      match /messages/{messageId} {
+        allow get, list: if isSignedIn() && isValidId(groupId);
+
+        allow create: if isSignedIn() &&
+                         isValidId(groupId) &&
+                         isValidId(messageId) &&
+                         isValidStudyGroupMessage(incoming()) &&
+                         incoming().groupId == groupId &&
+                         incoming().senderId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'groupId', 'senderId', 'senderName', 'text', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'groupId', 'senderId', 'senderName', 'senderAvatar',
+                           'text', 'timestampMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+        allow delete: if isSignedIn() && isValidId(groupId) && isValidId(messageId) &&
+                         (isAdmin() || (resource != null && existing().senderId == request.auth.uid));
       }
     }
   }

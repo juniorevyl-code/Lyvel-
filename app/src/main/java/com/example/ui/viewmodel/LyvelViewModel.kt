@@ -109,8 +109,19 @@ class LyvelViewModel(
         hashtags: List<String>,
         location: String?,
         fontPreset: String? = null,
-        textBackgroundPreset: String? = null
-    ) = repository.editPost(postId, caption, hashtags, location, fontPreset, textBackgroundPreset)
+        textBackgroundPreset: String? = null,
+        learnCategory: String? = null,
+        updateLearnCategory: Boolean = false
+    ) = repository.editPost(
+        postId = postId,
+        caption = caption,
+        hashtags = hashtags,
+        location = location,
+        fontPreset = fontPreset,
+        textBackgroundPreset = textBackgroundPreset,
+        learnCategory = learnCategory,
+        updateLearnCategory = updateLearnCategory
+    )
     fun deletePost(postId: String) = repository.deletePost(postId)
     fun reportEntity(
         entityId: String,
@@ -298,6 +309,19 @@ class LyvelViewModel(
     fun setSearchCategory(category: String) = repository.setSearchCategory(category)
     fun setHomeFeedMode(mode: HomeFeedMode) = repository.setHomeFeedMode(mode)
     fun setLearnTopic(topic: LearnTopic) = repository.setLearnTopic(topic)
+    fun setLearnSubTab(subTab: LearnSubTab) = repository.setLearnSubTab(subTab)
+    fun toggleLessonCompleted(lessonId: String) = repository.toggleLessonCompleted(lessonId)
+    fun recordQuizScore(quizId: String, score: Int, total: Int) = repository.recordQuizScore(quizId, score, total)
+    fun toggleJoinStudyGroup(groupId: String) = repository.toggleJoinStudyGroup(groupId)
+    fun createStudyGroup(
+        name: String,
+        schoolName: String,
+        subjectKey: String,
+        level: String,
+        description: String
+    ): StudyGroup? = repository.createStudyGroup(name, schoolName, subjectKey, level, description)
+    fun openStudyGroup(group: StudyGroup?) = repository.openStudyGroup(group)
+    fun sendStudyGroupMessage(groupId: String, text: String) = repository.sendStudyGroupMessage(groupId, text)
     fun isSafeForCurrentUser(post: Post): Boolean = repository.isSafeForCurrentUser(post)
     fun isSafeForCurrentUser(reel: Reel): Boolean = repository.isSafeForCurrentUser(reel)
     fun markNotificationAsRead(id: String) = repository.markNotificationAsRead(id)

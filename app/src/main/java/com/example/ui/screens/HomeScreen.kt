@@ -33,7 +33,10 @@ import com.example.media.MediaUploadHelper
 import com.example.media.PendingUploadKind
 import com.example.media.PendingUploadStatus
 import com.example.model.HomeFeedMode
+import com.example.model.LearnSubTab
 import com.example.model.LearnTopic
+import com.example.model.SchoolLesson
+import com.example.model.SchoolQuiz
 import com.example.ui.components.LyvelTopAppBar
 import com.example.ui.components.OfflineConnectionBanner
 import com.example.ui.theme.LyvelCyan
@@ -56,6 +59,9 @@ fun HomeScreen(
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var activeLesson by remember { mutableStateOf<SchoolLesson?>(null) }
+    var activeQuiz by remember { mutableStateOf<SchoolQuiz?>(null) }
+    var showCreateStudyGroup by remember { mutableStateOf(false) }
     val unreadNotifs = remember(state.notifications) { state.notifications.count { !it.isRead } }
     val feedPendingUploads = remember(state.pendingUploads) {
         state.pendingUploads.filter { it.kind == PendingUploadKind.POST || it.kind == PendingUploadKind.STORY }
@@ -230,7 +236,7 @@ fun HomeScreen(
                         },
                         modifier = Modifier.testTag("home_mode_learn_tab")
                     ) {
-                        Text("LYVEL Learn", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Learn", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
 
@@ -291,6 +297,13 @@ fun HomeScreen(
                         )
                     }
                 }
+                LyvelSchoolSubTabBar(
+                    selectedSubTab = state.learnSubTab,
+                    onSelectSubTab = { viewModel.setLearnSubTab(it) },
+                    completedLessonsCount = state.completedLessonIds.size,
+                    totalLessonsCount = state.schoolLessons.size,
+                    joinedGroupsCount = state.studyGroups.count { it.isJoined }
+                )
             }
 
             // Pull-to-refresh Server-First Feed
@@ -326,7 +339,24 @@ fun HomeScreen(
                         }
                     }
 
-                    if (displayedPosts.isEmpty()) {
+                    if (state.homeFeedMode == HomeFeedMode.LEARN && state.learnSubTab != LearnSubTab.POSTS) {
+                        lyvelSchoolSectionItems(
+                            selectedTopic = state.selectedLearnTopic,
+                            selectedSubTab = state.learnSubTab,
+                            lessons = state.schoolLessons,
+                            quizzes = state.schoolQuizzes,
+                            completedLessonIds = state.completedLessonIds,
+                            quizBestScores = state.quizBestScores,
+                            studyGroups = state.studyGroups,
+                            onOpenLesson = { activeLesson = it },
+                            onOpenQuiz = { activeQuiz = it },
+                            onToggleJoinGroup = { groupId -> viewModel.toggleJoinStudyGroup(groupId) },
+                            onOpenGroupChat = { group -> viewModel.openStudyGroup(group) },
+                            onOpenCreateGroup = { showCreateStudyGroup = true },
+                            onCreateSchoolPost = onCreatePostClick,
+                            onResetTopicToAll = { viewModel.setLearnTopic(LearnTopic.ALL) }
+                        )
+                    } else if (displayedPosts.isEmpty()) {
                         item {
                             val isLearnMode = state.homeFeedMode == HomeFeedMode.LEARN
                             ElevatedCard(
@@ -437,8 +467,17 @@ fun HomeScreen(
                                     viewModel.deletePost(id)
                                     Toast.makeText(context, "Post removed", Toast.LENGTH_SHORT).show()
                                 },
-                                onEditClick = { id, caption, hashtags, location, fontPreset, textBackgroundPreset ->
-                                    viewModel.editPost(id, caption, hashtags, location, fontPreset, textBackgroundPreset)
+                                onEditClick = { id, caption, hashtags, location, fontPreset, textBackgroundPreset, learnCategory ->
+                                    viewModel.editPost(
+                                        postId = id,
+                                        caption = caption,
+                                        hashtags = hashtags,
+                                        location = location,
+                                        fontPreset = fontPreset,
+                                        textBackgroundPreset = textBackgroundPreset,
+                                        learnCategory = learnCategory,
+                                        updateLearnCategory = true
+                                    )
                                     Toast.makeText(context, "Post updated", Toast.LENGTH_SHORT).show()
                                 },
                                 onPostViewed = { viewModel.recordPostView(post.id) }
@@ -504,6 +543,65 @@ fun HomeScreen(
                         viewModel.setSelectedStory(prev)
                     }
                 }
+            )
+        }
+
+        activeLesson?.let { lesson ->
+            LessonReaderDialog(
+                lesson = lesson,
+                isCompleted = state.completedLessonIds.contains(lesson.id),
+                onToggleComplete = {
+                    val wasCompleted = state.completedLessonIds.contains(lesson.id)
+                    viewModel.toggleLessonCompleted(lesson.id)
+                    Toast.makeText(
+                        context,
+                        if (wasCompleted) "Lesson marked incomplete" else "Lesson completed!",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                },
+                onTakeQuiz = { quizId ->
+                    val quiz = state.schoolQuizzes.firstOrNull { it.id == quizId }
+                    activeLesson = null
+                    if (quiz != null) {
+                        activeQuiz = quiz
+                    }
+                },
+                onDismiss = { activeLesson = null }
+            )
+        }
+
+        activeQuiz?.let { quiz ->
+            SchoolQuizDialog(
+                quiz = quiz,
+                onQuizCompleted = { score, total ->
+                    viewModel.recordQuizScore(quiz.id, score, total)
+                },
+                onDismiss = { activeQuiz = null }
+            )
+        }
+
+        if (showCreateStudyGroup) {
+            CreateStudyGroupDialog(
+                onCreate = { name, schoolName, subjectKey, level, description ->
+                    val created = viewModel.createStudyGroup(name, schoolName, subjectKey, level, description)
+                    showCreateStudyGroup = false
+                    if (created != null) {
+                        Toast.makeText(context, "Study group created!", Toast.LENGTH_SHORT).show()
+                        viewModel.openStudyGroup(created)
+                    }
+                },
+                onDismiss = { showCreateStudyGroup = false }
+            )
+        }
+
+        state.activeStudyGroup?.let { group ->
+            StudyGroupChatDialog(
+                group = group,
+                messages = state.studyGroupMessagesByGroupId[group.id].orEmpty(),
+                currentUserId = state.currentUser.id,
+                onToggleJoin = { viewModel.toggleJoinStudyGroup(group.id) },
+                onSendMessage = { text -> viewModel.sendStudyGroupMessage(group.id, text) },
+                onDismiss = { viewModel.openStudyGroup(null) }
             )
         }
     }

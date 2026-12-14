@@ -1554,13 +1554,7 @@ fun CreatePostDetailsView(
     modifier: Modifier = Modifier
 ) {
     val activeClip = clips.getOrNull(activeClipIndex) ?: clips.firstOrNull()
-    val learnOptions = listOf(
-        null to "None (Regular Post)",
-        "school" to "School",
-        "business" to "Business",
-        "farming" to "Farming",
-        "tech" to "Tech"
-    )
+    val learnOptions = com.example.data.LyvelSchoolData.subjectTagOptions
     var topicExpanded by remember { mutableStateOf(false) }
     val selectedTopicLabel = learnOptions.firstOrNull { it.first == selectedLearnCategory }?.second ?: "None (Regular Post)"
 

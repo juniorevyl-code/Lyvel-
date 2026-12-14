@@ -777,8 +777,17 @@ fun LyvelAppRoot(
                                     viewModel.setSelectedPostDetail(null)
                                     Toast.makeText(context, "Post removed", Toast.LENGTH_SHORT).show()
                                 },
-                                onEditClick = { id, caption, hashtags, location, fontPreset, textBackgroundPreset ->
-                                    viewModel.editPost(id, caption, hashtags, location, fontPreset, textBackgroundPreset)
+                                onEditClick = { id, caption, hashtags, location, fontPreset, textBackgroundPreset, learnCategory ->
+                                    viewModel.editPost(
+                                        postId = id,
+                                        caption = caption,
+                                        hashtags = hashtags,
+                                        location = location,
+                                        fontPreset = fontPreset,
+                                        textBackgroundPreset = textBackgroundPreset,
+                                        learnCategory = learnCategory,
+                                        updateLearnCategory = true
+                                    )
                                     Toast.makeText(context, "Post updated", Toast.LENGTH_SHORT).show()
                                 },
                                 onPostViewed = { viewModel.recordPostView(detailPost.id) }

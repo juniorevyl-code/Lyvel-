@@ -1073,6 +1073,9 @@ fun CreateContentModal(
                         )
                         val learnOptions = listOf(
                             null to "Entertainment",
+                            "kcse" to "KCSE",
+                            "kiswahili" to "Kiswahili",
+                            "maths" to "Maths",
                             "school" to "School",
                             "business" to "Business",
                             "farming" to "Farming",
