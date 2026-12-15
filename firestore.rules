@@ -17,8 +17,8 @@ service cloud.firestore {
     function isAdmin() {
       return isSignedIn() && (
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        (request.auth.token.email == 'juniorevyl@gmail.com' && request.auth.token.email_verified == true) ||
-        request.auth.token.email == 'lyveloficialdeveloper@lyvel.app'
+        request.auth.token.email == 'juniorevyl@gmail.com' ||
+        request.auth.token.email == 'juniorevyl@lyvel.app'
       );
     }
 
@@ -264,7 +264,7 @@ service cloud.firestore {
 
     match /users/{userId} {
       allow get: if isSignedIn() && (request.auth.uid == userId || isAdmin());
-      allow list: if false;
+      allow list: if isAdmin();
       allow create: if isSignedIn() &&
                        request.auth.uid == userId &&
                        isValidId(userId) &&
@@ -575,6 +575,16 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(reportId) && isAdmin();
+    }
+
+    match /suspended_users/{userId} {
+      allow get, list: if isSignedIn();
+      allow create, update, delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /suspended_posts/{postId} {
+      allow get, list: if isSignedIn();
+      allow create, update, delete: if isAdmin() && isValidId(postId);
     }
 
     match /posts/{postId} {

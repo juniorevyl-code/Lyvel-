@@ -230,8 +230,8 @@ private fun LoginFormContent(
         OutlinedTextField(
             value = username,
             onValueChange = { username = it; errorMessage = null },
-            label = { Text("Username") },
-            placeholder = { Text("e.g. alex_dev", color = Color.Gray) },
+            label = { Text("Username or Email") },
+            placeholder = { Text("e.g. aleckamani or you@example.com", color = Color.Gray) },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
             colors = OutlinedTextFieldDefaults.colors(
@@ -282,7 +282,7 @@ private fun LoginFormContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 6.dp),
+                .padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.End
         ) {
@@ -292,17 +292,35 @@ private fun LoginFormContent(
         }
 
         errorMessage?.let { msg ->
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = msg,
                 color = MaterialTheme.colorScheme.error,
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.testTag("login_error_text")
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("login_error_text")
             )
+            if (msg.contains("Create Account", ignoreCase = true) || msg.contains("not found", ignoreCase = true)) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    TextButton(onClick = onSwitchToSignUp) {
+                        Text(
+                            text = "Tap here to Create Account",
+                            color = LyvelSunsetCoral,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
         Button(
             onClick = {

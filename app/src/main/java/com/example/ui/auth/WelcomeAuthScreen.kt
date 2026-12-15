@@ -1,6 +1,5 @@
 package com.example.ui.auth
 
-import android.widget.Toast
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -22,7 +21,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.LyvelSunsetCoral
 import com.example.ui.theme.LyvelViolet
-import kotlinx.coroutines.launch
 
 @Composable
 fun WelcomeAuthScreen(
@@ -151,7 +149,7 @@ fun WelcomeAuthScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }

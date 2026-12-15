@@ -48,6 +48,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -129,6 +130,7 @@ import java.util.Locale
 fun AiStudyScreen(
     viewModel: AiStudyViewModel,
     isOnline: Boolean = true,
+    onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -379,6 +381,24 @@ fun AiStudyScreen(
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (onBack != null) {
+                        IconButton(
+                            onClick = {
+                                stopSpeaking()
+                                onBack()
+                            },
+                            modifier = Modifier
+                                .size(44.dp)
+                                .testTag("ai_study_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back to Learn",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
@@ -388,7 +408,7 @@ fun AiStudyScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Filled.SmartToy,
-                            contentDescription = "AI Study Tutor",
+                            contentDescription = "lyvel AI Tutor",
                             tint = Color.White,
                             modifier = Modifier.size(22.dp)
                         )
@@ -397,10 +417,11 @@ fun AiStudyScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = "AI Study",
+                                text = "lyvel AI",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.testTag("ai_study_title")
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Surface(
@@ -915,7 +936,7 @@ private fun AiStudySetupModal(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Set Up Your AI Study",
+                    text = "Set Up lyvel AI",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
@@ -1198,7 +1219,7 @@ private fun AiStudyWelcomeEmptyState(
         ) {
             Icon(
                 imageVector = Icons.Filled.SmartToy,
-                contentDescription = "AI Study",
+                contentDescription = "lyvel AI",
                 tint = Color.White,
                 modifier = Modifier.size(34.dp)
             )
@@ -1372,7 +1393,7 @@ private fun AiStudyChatBubble(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "AI Study • ${message.subjectLabel}",
+                            text = "lyvel AI • ${message.subjectLabel}",
                             style = MaterialTheme.typography.labelSmall,
                             color = LyvelSunsetCoral,
                             fontWeight = FontWeight.Bold,
@@ -1584,7 +1605,7 @@ private fun AiStudyHistorySheetContent(
                     .padding(vertical = 32.dp)
             ) {
                 Text(
-                    text = "Your saved AI Study chats will appear here.",
+                    text = "Your saved lyvel AI chats will appear here.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

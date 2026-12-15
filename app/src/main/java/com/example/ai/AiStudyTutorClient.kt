@@ -52,7 +52,7 @@ class FirebaseAiStudyTutorClient : AiStudyTutorClient {
     private val sharedSystemInstruction: Content by lazy {
         content {
             text(
-                "You are LYVEL AI Study, a warm, patient, and encouraging personal tutor for students worldwide. " +
+                "You are lyvel AI, a warm, patient, and encouraging personal tutor for students worldwide. " +
                     "Answer in simple, easy-to-understand English (or in the language of the subject being studied, such as Kiswahili, when requested). " +
                     "Explain every concept step-by-step using clear numbered steps, relevant examples, and concise explanations matched to the student's curriculum and class level. " +
                     "Unless the student asked specifically for a quiz or summary, include a helpful worked example and conclude with 1 short practice question so they can check their understanding. " +

@@ -113,6 +113,15 @@ class Step10MessagingAndNotificationsTest {
         assertEquals("dm_me_spammer", report?.chatId)
         assertEquals(ReportStatus.PENDING, report?.status)
 
+        repo.syncAuthenticatedUser(
+            fullName = "Junior Evyl",
+            username = "juniorevyl",
+            avatarUrl = "",
+            bio = "",
+            country = "Kenya",
+            userId = "juniorevyl",
+            isAdmin = true
+        )
         repo.resolveReport(report!!.id)
         assertEquals(
             ReportStatus.RESOLVED,

@@ -141,6 +141,7 @@ class LyvelViewModel(
 
     // Story & Privacy Interactions
     fun loadPrivacyPreferences(context: Context) = repository.loadPrivacyPreferences(context)
+    fun loadProfilePreferences(context: Context) = repository.loadProfilePreferences(context)
     fun setGhostMode(context: Context? = null, enabled: Boolean) = repository.setGhostMode(context, enabled)
     fun setPrivateAccount(context: Context? = null, isPrivate: Boolean) = repository.setPrivateAccount(context, isPrivate)
     fun pruneExpiredStories() = repository.pruneExpiredStories()
@@ -274,7 +275,8 @@ class LyvelViewModel(
         isDeveloper: Boolean = false,
         birthYear: Int = 2000,
         gender: String = "Prefer not to say",
-        isUnder18: Boolean = false
+        isUnder18: Boolean = false,
+        isAdmin: Boolean = false
     ) = repository.syncAuthenticatedUser(
         fullName = fullName,
         username = username,
@@ -285,13 +287,17 @@ class LyvelViewModel(
         isDeveloper = isDeveloper,
         birthYear = birthYear,
         gender = gender,
-        isUnder18 = isUnder18
+        isUnder18 = isUnder18,
+        isAdmin = isAdmin
     )
 
     // Admin Dashboard
+    fun refreshAdminMetrics() = repository.refreshAdminMetrics()
     fun resolveReport(reportId: String) = repository.resolveReport(reportId)
     fun dismissReport(reportId: String) = repository.dismissReport(reportId)
     fun suspendUser(userId: String) = repository.suspendUser(userId)
+    fun unsuspendUser(userId: String) = repository.unsuspendUser(userId)
+    fun suspendPost(postId: String) = repository.suspendPost(postId)
 
     // Navigation & Modals State
     fun setSelectedPostComments(post: Post?) = repository.setSelectedPostComments(post)

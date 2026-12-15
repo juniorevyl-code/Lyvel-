@@ -668,14 +668,14 @@ test("Shared chats: participants only, senderId enforced, no editing/deleting ot
   );
 });
 
-test("User profiles (FCM token), moderation reports, and admin access rules work securely", async () => {
+test("User profiles (FCM token), moderation reports, and junior evyl sole-admin access rules work securely", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const adminDb = testEnv.authenticatedContext("admin_uid", { email: "juniorevyl@gmail.com", email_verified: true }).firestore();
-  const spoofAdminDb = testEnv.authenticatedContext("spoof_uid", { email: "juniorevyl@gmail.com", email_verified: false }).firestore();
+  const devDb = testEnv.authenticatedContext("dev_uid", { email: "lyveloficialdeveloper@lyvel.app", email_verified: false }).firestore();
+  const adminDb = testEnv.authenticatedContext("admin_uid", { email: "juniorevyl@gmail.com", email_verified: false }).firestore();
   const past = new Date(Date.now() - 5000);
 
-  // Owner creates profile with FCM token; Bob cannot read Alice's private user doc or list users
+  // Owner creates profile with FCM token; Bob and Developer cannot read Alice's private user doc or list users
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).set({
       id: ALICE_UID,
@@ -690,6 +690,7 @@ test("User profiles (FCM token), moderation reports, and admin access rules work
   );
   await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
   await assertFails(bobDb.collection("users").get());
+  await assertFails(devDb.collection("users").get());
 
   // Alice refreshes and clears FCM token
   await assertSucceeds(
@@ -716,22 +717,35 @@ test("User profiles (FCM token), moderation reports, and admin access rules work
     })
   );
 
-  // Bob cannot read Alice's report; unverified email admin spoof cannot resolve report
+  // Bob and Developer cannot read all reports, resolve reports, or suspend users/posts
   await assertFails(bobDb.collection("reports").doc("rep_1").get());
   await assertFails(
-    spoofAdminDb.collection("reports").doc("rep_1").update({
+    devDb.collection("reports").doc("rep_1").update({
       status: "RESOLVED",
       updatedAt: new Date(Date.now() - 200),
     })
   );
+  await assertFails(
+    bobDb.collection("suspended_users").doc(BOB_UID).set({ userId: BOB_UID })
+  );
+  await assertFails(
+    devDb.collection("suspended_posts").doc("post_1").set({ postId: "post_1" })
+  );
 
-  // Verified admin can read all reports and resolve them
+  // Admin junior evyl can list users, read all reports, resolve reports, and suspend users/posts
+  await assertSucceeds(adminDb.collection("users").get());
   await assertSucceeds(adminDb.collection("reports").get());
   await assertSucceeds(
     adminDb.collection("reports").doc("rep_1").update({
       status: "RESOLVED",
       updatedAt: new Date(Date.now() - 200),
     })
+  );
+  await assertSucceeds(
+    adminDb.collection("suspended_users").doc(BOB_UID).set({ userId: BOB_UID })
+  );
+  await assertSucceeds(
+    adminDb.collection("suspended_posts").doc("post_1").set({ postId: "post_1" })
   );
 });
 

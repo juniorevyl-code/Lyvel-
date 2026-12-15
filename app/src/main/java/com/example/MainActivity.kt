@@ -70,7 +70,6 @@ enum class MainTab(val title: String, val selectedIcon: ImageVector, val unselec
     EXPLORE("Explore", Icons.Filled.Search, Icons.Outlined.Search),
     SHORT_VIDEOS("Short Videos", Icons.Filled.PlayCircle, Icons.Outlined.PlayCircle),
     MESSAGES("Messages", Icons.Filled.Chat, Icons.Outlined.Chat),
-    AI_STUDY("AI Study", Icons.Filled.SmartToy, Icons.Outlined.SmartToy),
     PROFILE("Profile", Icons.Filled.Person, Icons.Outlined.Person)
 }
 
@@ -263,6 +262,7 @@ class MainActivity : ComponentActivity() {
                                     val resolvedUid = firebaseUid ?: profile.key.ifBlank { "user_me" }
                                     lyvelViewModel.startConnectivityMonitoring()
                                     lyvelViewModel.loadPrivacyPreferences(appContext)
+                                    lyvelViewModel.loadProfilePreferences(appContext)
                                     lyvelViewModel.pruneExpiredStories()
                                     lyvelViewModel.loadOfflineSaves(appContext)
                                     lyvelViewModel.loadPendingUploads(appContext)
@@ -276,7 +276,8 @@ class MainActivity : ComponentActivity() {
                                         isDeveloper = profile.isDeveloper,
                                         birthYear = profile.birthYear,
                                         gender = profile.gender,
-                                        isUnder18 = profile.isUnder18
+                                        isUnder18 = profile.isUnder18,
+                                        isAdmin = profile.isAdmin
                                     )
                                     LyvelNotificationHelper.createNotificationChannel(appContext)
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -338,6 +339,7 @@ fun LyvelAppRoot(
     var openReelsOffline by remember { mutableStateOf(false) }
 
     var showLiveScreen by remember { mutableStateOf(false) }
+    var showLyvelAiScreen by remember { mutableStateOf(false) }
     var showCreateModal by remember { mutableStateOf(false) }
     var initialCreateTab by remember { mutableIntStateOf(0) }
     var showNotificationsScreen by remember { mutableStateOf(false) }
@@ -348,6 +350,7 @@ fun LyvelAppRoot(
     LaunchedEffect(pendingNotificationTarget, state.posts, state.reels, state.creators) {
         val target = pendingNotificationTarget ?: return@LaunchedEffect
         showLiveScreen = false
+        showLyvelAiScreen = false
         showNotificationsScreen = false
         showAdminDashboard = false
         showSettings = false
@@ -418,7 +421,7 @@ fun LyvelAppRoot(
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
-            val hideBottomBar = showLiveScreen || showNotificationsScreen ||
+            val hideBottomBar = showLiveScreen || showLyvelAiScreen || showNotificationsScreen ||
                 showAdminDashboard || showSettings || state.activeChatThread != null
 
             if (!hideBottomBar) {
@@ -464,34 +467,6 @@ fun LyvelAppRoot(
                                 )
                             },
                             {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight()
-                                        .defaultMinSize(minWidth = 44.dp, minHeight = 48.dp)
-                                        .testTag("nav_item_create")
-                                ) {
-                                    IconButton(
-                                        onClick = {
-                                            initialCreateTab = 0
-                                            showCreateModal = true
-                                        },
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .clip(CircleShape)
-                                            .background(LyvelSunsetCoral)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Add,
-                                            contentDescription = "Create Post",
-                                            tint = androidx.compose.ui.graphics.Color.White,
-                                            modifier = Modifier.size(24.dp)
-                                        )
-                                    }
-                                }
-                            },
-                            {
                                 BottomNavIconItem(
                                     selected = currentTab == MainTab.SHORT_VIDEOS,
                                     selectedIcon = Icons.Filled.PlayCircle,
@@ -505,6 +480,34 @@ fun LyvelAppRoot(
                                         .weight(1f)
                                         .testTag("nav_item_short_videos")
                                 )
+                            },
+                            {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        .testTag("nav_item_create")
+                                ) {
+                                    IconButton(
+                                        onClick = {
+                                            initialCreateTab = 0
+                                            showCreateModal = true
+                                        },
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(CircleShape)
+                                            .background(LyvelSunsetCoral)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Add,
+                                            contentDescription = "Create Post",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                    }
+                                }
                             },
                             {
                                 BottomNavIconItem(
@@ -530,19 +533,6 @@ fun LyvelAppRoot(
                                     modifier = Modifier
                                         .weight(1f)
                                         .testTag("nav_item_messages")
-                                )
-                            },
-                            {
-                                BottomNavIconItem(
-                                    selected = currentTab == MainTab.AI_STUDY,
-                                    selectedIcon = Icons.Filled.SmartToy,
-                                    unselectedIcon = Icons.Outlined.SmartToy,
-                                    contentDescription = "AI Study",
-                                    label = "AI Study",
-                                    onClick = { currentTab = MainTab.AI_STUDY },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("nav_item_ai_study")
                                 )
                             },
                             {
@@ -591,6 +581,7 @@ fun LyvelAppRoot(
                             showNotificationsScreen = true
                         },
                         onAppearanceClick = { showAppearanceSheet = true },
+                        onOpenLyvelAi = { showLyvelAiScreen = true },
                         onUserClick = { userId ->
                             if (userId == state.currentUser.id) {
                                 viewModel.setViewingUserProfile(null)
@@ -689,16 +680,15 @@ fun LyvelAppRoot(
                 MainTab.MESSAGES -> {
                     MessagesScreen(viewModel = viewModel)
                 }
-                MainTab.AI_STUDY -> {
-                    AiStudyScreen(
-                        viewModel = aiStudyViewModel,
-                        isOnline = state.connectionStatus.isDeviceOnline
-                    )
-                }
                 MainTab.PROFILE -> {
                     ProfileScreen(
                         viewModel = viewModel,
-                        onAdminClick = { showAdminDashboard = true },
+                        onAdminClick = {
+                            if (state.currentUser.isAdmin) {
+                                viewModel.refreshAdminMetrics()
+                                showAdminDashboard = true
+                            }
+                        },
                         onSettingsClick = { showSettings = true },
                         onPostClick = { post ->
                             viewModel.setSelectedPostDetail(post)
@@ -853,6 +843,15 @@ fun LyvelAppRoot(
                 )
             }
 
+            if (showLyvelAiScreen) {
+                BackHandler { showLyvelAiScreen = false }
+                AiStudyScreen(
+                    viewModel = aiStudyViewModel,
+                    isOnline = state.connectionStatus.isDeviceOnline,
+                    onBack = { showLyvelAiScreen = false }
+                )
+            }
+
             if (showNotificationsScreen) {
                 BackHandler { showNotificationsScreen = false }
                 NotificationsScreen(
@@ -932,12 +931,59 @@ fun LyvelAppRoot(
                 )
             }
 
-            if (showAdminDashboard) {
+            if (showAdminDashboard && state.currentUser.isAdmin) {
                 BackHandler { showAdminDashboard = false }
                 AdminDashboardScreen(
                     viewModel = viewModel,
                     onBack = { showAdminDashboard = false }
                 )
+            }
+
+            if (state.suspendedUserIds.contains(state.currentUser.id) && !state.currentUser.isAdmin) {
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("account_suspended_overlay")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        ElevatedCard(
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Text(
+                                    text = "Account Suspended",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                                Text(
+                                    text = "Your account (@${state.currentUser.username}) has been suspended by the LYVEL administrator.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Button(
+                                    onClick = onLogout,
+                                    colors = ButtonDefaults.buttonColors(containerColor = LyvelSunsetCoral)
+                                ) {
+                                    Text("Sign Out", color = Color.White, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             if (showSettings) {

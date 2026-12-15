@@ -1,5 +1,19 @@
 package com.example.model
 
+fun isAdminIdentity(
+    username: String?,
+    email: String? = null,
+    userId: String? = null
+): Boolean {
+    val cleanUsername = username.orEmpty().trim().lowercase().replace(Regex("\\s+"), "")
+    val cleanEmail = email.orEmpty().trim().lowercase()
+    val cleanId = userId.orEmpty().trim().lowercase()
+    return cleanUsername == "juniorevyl" ||
+        cleanEmail == "juniorevyl@gmail.com" ||
+        cleanEmail == "juniorevyl@lyvel.app" ||
+        cleanId == "juniorevyl"
+}
+
 data class UserSummary(
     val id: String,
     val username: String,
@@ -22,6 +36,9 @@ data class User(
     val isFollowing: Boolean = false,
     val isPrivate: Boolean = false,
     val isDeveloper: Boolean = false,
+    val isAdmin: Boolean = false,
+    val isSuspended: Boolean = false,
+    val profileUpdatedAtMs: Long = 0L,
     val birthYear: Int = 2000,
     val gender: String = "Prefer not to say",
     val isUnder18: Boolean = false,

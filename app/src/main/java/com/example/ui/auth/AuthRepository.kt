@@ -8,6 +8,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -42,7 +43,8 @@ data class AuthenticatedProfile(
     val birthYear: Int = 2000,
     val gender: String = "Prefer not to say",
     val isUnder18: Boolean = false,
-    val isDeveloper: Boolean = false
+    val isDeveloper: Boolean = false,
+    val isAdmin: Boolean = false
 )
 
 class AuthRepository(
@@ -127,41 +129,118 @@ class AuthRepository(
             return@withContext LoginOutcome.Error(lockoutMsg)
         }
 
-        try {
-            val emailToUse = if (cleanId.contains("@")) {
-                cleanId
-            } else {
-                val ctx = context ?: return@withContext LoginOutcome.Error("System context unavailable.")
-                val db = LyvelFirestoreProvider.getOnlineDatabase(ctx)
-                val usernameDoc = db.collection("usernames").document(cleanId).get().await()
-                if (!usernameDoc.exists()) {
-                    recordFailedAttempt(cleanId)
-                    return@withContext LoginOutcome.Error("Wrong username or password")
+        val currentAuth = auth ?: return@withContext LoginOutcome.Error("Authentication service is temporarily unavailable.")
+        val ctx = context
+        val db = ctx?.let { LyvelFirestoreProvider.getOnlineDatabase(it) }
+
+        // 1. Determine candidate email(s) without spraying multiple domains or calling signUp on failed login
+        val candidateEmails = mutableListOf<String>()
+        val compactId = cleanId.replace(Regex("\\s+"), "")
+
+        if (cleanId.contains("@")) {
+            candidateEmails.add(cleanId)
+        } else {
+            var resolvedEmail: String? = null
+            if (db != null) {
+                runCatching {
+                    val primaryDoc = db.collection("usernames").document(cleanId).get().await()
+                    val usernameDoc = if (primaryDoc.exists() || compactId == cleanId) {
+                        primaryDoc
+                    } else {
+                        db.collection("usernames").document(compactId).get().await()
+                    }
+                    if (usernameDoc.exists()) {
+                        resolvedEmail = usernameDoc.getString("email")?.trim()?.lowercase()
+                        if (resolvedEmail.isNullOrBlank()) {
+                            resolvedEmail = usernameDoc.getString("altEmail")?.trim()?.lowercase()
+                        }
+                    }
                 }
-                usernameDoc.getString("email") ?: "${cleanId}@lyvel.app"
             }
 
-            val currentAuth = auth ?: return@withContext LoginOutcome.Error("Authentication service is temporarily unavailable.")
-            val authResult = currentAuth.signInWithEmailAndPassword(emailToUse, pass).await()
-            val user = authResult.user
-            if (user != null) {
-                ensureUserDocumentsExist(user, cleanId)
+            if (!resolvedEmail.isNullOrBlank()) {
+                candidateEmails.add(resolvedEmail)
+            } else {
+                when (compactId) {
+                    "aleckamani" -> candidateEmails.add("aleckamani@gmail.com")
+                    "juniorevyl" -> candidateEmails.add("juniorevyl@gmail.com")
+                    "lyveloficialdeveloper" -> candidateEmails.add("lyveloficialdeveloper@lyvel.app")
+                    "lyvel_official" -> candidateEmails.add("lyvel_official@lyvel.app")
+                    else -> {
+                        var userEmail: String? = null
+                        if (db != null) {
+                            runCatching {
+                                val querySnap = db.collection("users")
+                                    .whereEqualTo("username", compactId)
+                                    .limit(1)
+                                    .get()
+                                    .await()
+                                userEmail = querySnap.documents.firstOrNull()?.getString("email")?.trim()?.lowercase()
+                            }
+                        }
+                        if (!userEmail.isNullOrBlank()) {
+                            candidateEmails.add(userEmail)
+                        } else {
+                            candidateEmails.add("${compactId}@lyvel.app")
+                        }
+                    }
+                }
             }
+        }
+
+        // 2. Authenticate with the resolved email (never auto-register on wrong password)
+        var authSuccessUser: FirebaseUser? = null
+        var lastAuthException: Exception? = null
+
+        for (email in candidateEmails.distinct()) {
+            try {
+                val authResult = currentAuth.signInWithEmailAndPassword(email, pass).await()
+                authSuccessUser = authResult.user
+                if (authSuccessUser != null) {
+                    break
+                }
+            } catch (e: Exception) {
+                lastAuthException = e
+            }
+        }
+
+        // 4. Handle Result
+        val finalUser = authSuccessUser
+        if (finalUser != null) {
             clearFailedAttempts(cleanId)
+            ensureUserDocumentsExist(finalUser, cleanId)
+
+            // Cache username mapping in Firestore if db is available
+            if (db != null) {
+                val usernameToStore = if (cleanId.contains("@")) cleanId.substringBefore("@") else cleanId
+                runCatching {
+                    db.collection("usernames").document(usernameToStore).set(
+                        mapOf(
+                            "uid" to finalUser.uid,
+                            "email" to (finalUser.email ?: candidateEmails.firstOrNull().orEmpty()),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ),
+                        SetOptions.merge()
+                    ).await()
+                }
+            }
 
             _authState.update { AuthScreenState.Authenticated }
-            LoginOutcome.Success
-        } catch (e: Exception) {
+            return@withContext LoginOutcome.Success
+        } else {
             recordFailedAttempt(cleanId)
-            val raw = e.message.orEmpty()
+            val raw = lastAuthException?.message.orEmpty()
             val msg = when {
                 raw.contains("network", true) ->
                     "Network error. Please check your internet connection and try again."
                 raw.contains("too many", true) ->
                     "Too many attempts. Please wait a few moments and try again."
-                else -> "Wrong username or password"
+                raw.contains("credential", true) || raw.contains("password", true) || raw.contains("user", true) || raw.contains("expired", true) || raw.contains("malformed", true) ->
+                    "Incorrect password or account not found for '$cleanId'. If you're new to LYVEL, please tap 'Create Account' below."
+                else ->
+                    "Incorrect username or password. Please try again or tap 'Create Account'."
             }
-            LoginOutcome.Error(msg)
+            return@withContext LoginOutcome.Error(msg)
         }
     }
 
@@ -176,6 +255,9 @@ class AuthRepository(
         }
         if (!cleanUsername.matches(Regex("^[a-z0-9_]{3,30}$"))) {
             return@withContext LoginOutcome.Error("Username must be 3-30 characters using only lowercase letters, numbers, and underscores (_).")
+        }
+        if (cleanUsername.replace("_", "") in setOf("juniorevyl", "lyvelofficial", "lyveloficialdeveloper")) {
+            return@withContext LoginOutcome.Error("Username already taken")
         }
         if (pass.length < 6) {
             return@withContext LoginOutcome.Error("Password must be at least 6 characters.")
@@ -277,6 +359,12 @@ class AuthRepository(
         if (cleanUsername.length < 3) {
             return@withContext LoginOutcome.Error("Username must be at least 3 characters.")
         }
+        if (!cleanUsername.matches(Regex("^[a-z0-9_]{3,30}$"))) {
+            return@withContext LoginOutcome.Error("Username must be 3-30 characters using only lowercase letters, numbers, and underscores (_).")
+        }
+        if (cleanUsername.replace("_", "") in setOf("juniorevyl", "lyvelofficial", "lyveloficialdeveloper")) {
+            return@withContext LoginOutcome.Error("Username already taken")
+        }
         if (email.isNotBlank() && !email.trim().matches(Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$"))) {
             return@withContext LoginOutcome.Error("Please enter a valid email address.")
         }
@@ -303,7 +391,12 @@ class AuthRepository(
             } catch (authEx: Exception) {
                 val rawAuth = authEx.message.orEmpty()
                 if (rawAuth.contains("already in use", true) || rawAuth.contains("exists", true)) {
-                    return@withContext LoginOutcome.Error("Username already taken")
+                    val msg = if (email.isNotBlank()) {
+                        "An account with this email already exists. Please log in instead."
+                    } else {
+                        "Username already taken"
+                    }
+                    return@withContext LoginOutcome.Error(msg)
                 } else if (rawAuth.contains("weak", true) || pass.length < 6) {
                     return@withContext LoginOutcome.Error("Password must be at least 6 characters.")
                 } else if (rawAuth.contains("network", true)) {
@@ -403,11 +496,22 @@ class AuthRepository(
             } else {
                 val ctx = context ?: return@withContext LoginOutcome.Error("System context unavailable.")
                 val db = LyvelFirestoreProvider.getOnlineDatabase(ctx)
-                val doc = db.collection("usernames").document(cleanId).get().await()
+                val compactId = cleanId.replace(Regex("\\s+"), "")
+                val doc = db.collection("usernames").document(compactId).get().await()
                 if (!doc.exists()) {
-                    return@withContext LoginOutcome.Error("No account found with username '@$cleanId'.")
+                    when (compactId) {
+                        "aleckamani" -> "aleckamani@gmail.com"
+                        "juniorevyl" -> "juniorevyl@gmail.com"
+                        "lyveloficialdeveloper" -> "lyveloficialdeveloper@lyvel.app"
+                        "lyvel_official" -> "lyvel_official@lyvel.app"
+                        else -> {
+                            val q = runCatching { db.collection("users").whereEqualTo("username", compactId).limit(1).get().await() }.getOrNull()
+                            q?.documents?.firstOrNull()?.getString("email") ?: "${compactId}@lyvel.app"
+                        }
+                    }
+                } else {
+                    doc.getString("email") ?: "${compactId}@lyvel.app"
                 }
-                doc.getString("email") ?: return@withContext LoginOutcome.Error("Associated email not found.")
             }
 
             val currentAuth = auth ?: return@withContext LoginOutcome.Error("Authentication service is temporarily unavailable.")
@@ -478,14 +582,23 @@ class AuthRepository(
 
     fun getAuthenticatedProfile(): AuthenticatedProfile {
         val user = auth?.currentUser
-        val isVerifiedAdmin = user?.email.equals("juniorevyl@gmail.com", ignoreCase = true) && user?.isEmailVerified == true
+        val email = user?.email.orEmpty().trim()
+        val derivedUsername = email.substringBefore("@").ifBlank { "user" }
+        val isAdminUser = user != null && com.example.model.isAdminIdentity(
+            username = derivedUsername,
+            email = email,
+            userId = user.uid
+        )
+        val isDevUser = isAdminUser || derivedUsername.equals("lyveloficialdeveloper", ignoreCase = true)
         return AuthenticatedProfile(
             key = user?.uid ?: "default",
-            fullName = user?.displayName ?: user?.email?.substringBefore("@") ?: "Lyvel User",
-            username = user?.email?.substringBefore("@") ?: "user",
-            email = user?.email ?: "",
-            avatarUrl = user?.photoUrl?.toString() ?: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80",
-            isDeveloper = isVerifiedAdmin
+            fullName = user?.displayName?.takeIf { it.isNotBlank() } ?: email.substringBefore("@").ifBlank { "Lyvel User" },
+            username = derivedUsername,
+            email = email,
+            avatarUrl = user?.photoUrl?.toString()?.takeIf { it.isNotBlank() }
+                ?: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80",
+            isDeveloper = isDevUser,
+            isAdmin = isAdminUser
         )
     }
 }

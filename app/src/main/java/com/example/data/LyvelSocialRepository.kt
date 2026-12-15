@@ -17,6 +17,8 @@ import com.example.model.*
 import com.example.network.NetworkConnectivityObserver
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import com.google.firebase.auth.userProfileChangeRequest
+import org.json.JSONObject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -94,7 +96,8 @@ object LyvelDemoSeeder {
         followingCount = 65,
         postsCount = 1,
         isVerified = true,
-        isDeveloper = true
+        isDeveloper = true,
+        isAdmin = true
     )
 
     val initialCreators = listOf(officialUser, developerUser, alexAmaniUser, juniorEvylUser)
@@ -312,7 +315,11 @@ data class LyvelSocialState(
     val connectionStatus: ConnectionStatus = ConnectionStatus(),
     val myFollowerIds: Set<String> = emptySet(),
     val followListUsers: List<User> = emptyList(),
-    val isFollowListLoading: Boolean = false
+    val isFollowListLoading: Boolean = false,
+    val totalJoinedUsersCount: Int = 0,
+    val adminUsersDirectory: List<User> = emptyList(),
+    val suspendedUserIds: Set<String> = emptySet(),
+    val suspendedPostIds: Set<String> = emptySet()
 )
 
 class LyvelSocialRepository(
@@ -371,6 +378,8 @@ class LyvelSocialRepository(
     private var activeChatPresenceJob: Job? = null
     private var activeProfilePresenceJob: Job? = null
     private var reportsSyncJob: Job? = null
+    private var suspendedUsersSyncJob: Job? = null
+    private var suspendedPostsSyncJob: Job? = null
     private var notificationsSyncJob: Job? = null
     private var followListJob: Job? = null
     private var studyGroupsSyncJob: Job? = null
@@ -385,10 +394,25 @@ class LyvelSocialRepository(
     @Volatile
     private var isForegroundActive: Boolean = false
 
+    private data class LocalProfileOverride(
+        val fullName: String,
+        val bio: String,
+        val website: String,
+        val avatarUrl: String,
+        val updatedAtMs: Long,
+        val pendingCloudSync: Boolean
+    )
+
+    private val inMemoryProfileOverrides = java.util.Collections.synchronizedMap(mutableMapOf<String, LocalProfileOverride>())
+    private val localSuspendedUserIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val localSuspendedPostIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
     companion object {
         const val MAX_MESSAGE_LENGTH = 2000
         const val RATE_LIMIT_MAX_MESSAGES = 8
         const val RATE_LIMIT_WINDOW_MS = 10_000L
+        private const val PREFS_PROFILE_OVERRIDES = "lyvel_profile_overrides"
+        private const val PREFS_MODERATION = "lyvel_moderation_prefs"
     }
 
     private fun isCloudAuthenticated(): Boolean {
@@ -396,8 +420,14 @@ class LyvelSocialRepository(
     }
 
     private fun isCurrentUserAdmin(): Boolean {
-        val user = runCatching { Firebase.auth.currentUser }.getOrNull() ?: return false
-        return user.email.equals("juniorevyl@gmail.com", ignoreCase = true) && user.isEmailVerified
+        val current = _state.value.currentUser
+        if (current.isAdmin) return true
+        val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+        return isAdminIdentity(
+            username = current.username,
+            email = firebaseUser?.email,
+            userId = current.id.ifBlank { firebaseUser?.uid.orEmpty() }
+        )
     }
 
     fun startConnectivityMonitoring(scope: CoroutineScope = repoScope) {
@@ -418,6 +448,7 @@ class LyvelSocialRepository(
                 if (online) {
                     firestoreDataSource?.ensureNetworkEnabled()
                     retryPendingMessages()
+                    retryPendingProfileSync()
                     appContextRef?.let { ctx ->
                         PendingUploadCoordinator.processPendingQueueAsync(ctx)
                     }
@@ -573,6 +604,7 @@ class LyvelSocialRepository(
         }
 
         runCatching { ds.cleanupForbiddenDataAndSeedRealDemo() }
+        retryPendingProfileSync()
 
         val postsResult = ds.fetchPublicPostsFromServer()
         if (postsResult.isSuccess) {
@@ -616,6 +648,9 @@ class LyvelSocialRepository(
 
         val firstError = postsResult.exceptionOrNull() ?: liveResult.exceptionOrNull() ?: chatsResult.exceptionOrNull()
         refreshCreatorsFollowStatsAsync()
+        if (isCurrentUserAdmin()) {
+            refreshAdminMetrics()
+        }
         _state.update { current ->
             current.copy(
                 connectionStatus = current.connectionStatus.copy(
@@ -810,26 +845,44 @@ class LyvelSocialRepository(
                                 val followingState = if (followingSynced) followedUserIds.contains(it.id) else (followedUserIds.contains(it.id) || it.isFollowing)
                                 it.copy(isFollowing = followingState)
                             }
-                        val allCreators = dedupedMergedUsers + remaining
-                        val updatedViewing = current.viewingUserProfile?.let { viewed ->
-                            allCreators.firstOrNull { it.id == viewed.id } ?: viewed.copy(
-                                isFollowing = if (followingSynced) followedUserIds.contains(viewed.id) else (followedUserIds.contains(viewed.id) || viewed.isFollowing)
-                            )
-                        }
+                        val allCreatorsRaw = dedupedMergedUsers + remaining
+                        val activeSuspended = current.suspendedUserIds + synchronized(localSuspendedUserIds) { localSuspendedUserIds.toSet() }
+                        val allCreators = allCreatorsRaw
+                            .filterNot { it.id in activeSuspended }
+                            .map { it.copy(isSuspended = false) }
+                        val directoryMerged = (allCreatorsRaw + current.currentUser)
+                            .filterNot { it.id == "user_me" && it.username == "lyvel_user" }
+                            .filterNot { LyvelDemoSeeder.isForbiddenUser(it) }
+                            .distinctBy { it.id }
+                            .map { it.copy(isSuspended = it.id in activeSuspended) }
+                        val updatedViewing = current.viewingUserProfile
+                            ?.takeUnless { it.id in activeSuspended }
+                            ?.let { viewed ->
+                                allCreators.firstOrNull { it.id == viewed.id } ?: viewed.copy(
+                                    isFollowing = if (followingSynced) followedUserIds.contains(viewed.id) else (followedUserIds.contains(viewed.id) || viewed.isFollowing)
+                                )
+                            }
                         val updatedThreads = current.chatThreads
-                            .filterNot { LyvelDemoSeeder.isForbiddenUser(it.otherUser) }
+                            .filterNot { LyvelDemoSeeder.isForbiddenUser(it.otherUser) || it.otherUser.id in activeSuspended }
                             .map { thread -> hydrateThreadPresence(thread, allCreators, nowMs) }
-                        val updatedActiveThread = current.activeChatThread?.takeUnless { LyvelDemoSeeder.isForbiddenUser(it.otherUser) }?.let { active ->
-                            hydrateThreadPresence(active, allCreators, nowMs)
-                        }
+                        val updatedActiveThread = current.activeChatThread
+                            ?.takeUnless { LyvelDemoSeeder.isForbiddenUser(it.otherUser) || it.otherUser.id in activeSuspended }
+                            ?.let { active ->
+                                hydrateThreadPresence(active, allCreators, nowMs)
+                            }
                         current.copy(
                             creators = allCreators,
+                            adminUsersDirectory = if (isCurrentUserAdmin()) directoryMerged else emptyList(),
+                            totalJoinedUsersCount = maxOf(current.totalJoinedUsersCount, directoryMerged.size),
                             viewingUserProfile = updatedViewing,
                             chatThreads = updatedThreads,
                             activeChatThread = updatedActiveThread
                         )
                     }
                     refreshCreatorsFollowStatsAsync()
+                    if (isCurrentUserAdmin()) {
+                        refreshAdminMetrics()
+                    }
                 }
         }
 
@@ -924,6 +977,49 @@ class LyvelSocialRepository(
                         val remoteIds = remoteReports.map { it.id }.toSet()
                         val localUnsynced = current.reports.filterNot { it.id in remoteIds }
                         current.copy(reports = (remoteReports + localUnsynced).sortedByDescending { it.timestamp })
+                    }
+                }
+        }
+
+        suspendedUsersSyncJob?.cancel()
+        suspendedUsersSyncJob = scope.launch {
+            ds.observeSuspendedUserIds()
+                .catch { e -> Log.w("LyvelRepo", "Suspended users sync error: ${e.message}") }
+                .collect { remoteSuspendedUsers ->
+                    val mergedSuspendedUsers = remoteSuspendedUsers + synchronized(localSuspendedUserIds) { localSuspendedUserIds.toSet() }
+                    _state.update { current ->
+                        val updatedDirectory = current.adminUsersDirectory.map { u ->
+                            u.copy(isSuspended = u.id in mergedSuspendedUsers)
+                        }
+                        current.copy(
+                            suspendedUserIds = mergedSuspendedUsers,
+                            creators = current.creators.filterNot { it.id in mergedSuspendedUsers },
+                            posts = current.posts.filterNot { it.authorId in mergedSuspendedUsers },
+                            reels = current.reels.filterNot { it.creatorId in mergedSuspendedUsers },
+                            stories = current.stories.filterNot { it.authorId in mergedSuspendedUsers },
+                            chatThreads = current.chatThreads.filterNot { it.otherUser.id in mergedSuspendedUsers },
+                            activeChatThread = current.activeChatThread?.takeUnless { it.otherUser.id in mergedSuspendedUsers },
+                            viewingUserProfile = current.viewingUserProfile?.takeUnless { it.id in mergedSuspendedUsers },
+                            adminUsersDirectory = updatedDirectory
+                        )
+                    }
+                }
+        }
+
+        suspendedPostsSyncJob?.cancel()
+        suspendedPostsSyncJob = scope.launch {
+            ds.observeSuspendedPostIds()
+                .catch { e -> Log.w("LyvelRepo", "Suspended posts sync error: ${e.message}") }
+                .collect { remoteSuspendedPosts ->
+                    val mergedSuspendedPosts = remoteSuspendedPosts + synchronized(localSuspendedPostIds) { localSuspendedPostIds.toSet() }
+                    _state.update { current ->
+                        current.copy(
+                            suspendedPostIds = mergedSuspendedPosts,
+                            posts = current.posts.filterNot { it.id in mergedSuspendedPosts },
+                            reels = current.reels.filterNot { it.id.removePrefix("reel_") in mergedSuspendedPosts },
+                            selectedPostDetail = current.selectedPostDetail?.takeUnless { it.id in mergedSuspendedPosts },
+                            selectedPostComments = current.selectedPostComments?.takeUnless { it.id in mergedSuspendedPosts }
+                        )
                     }
                 }
         }
@@ -1107,9 +1203,12 @@ class LyvelSocialRepository(
                     lower.contains("test") || lower.contains("unknown") ||
                         lower.contains("realbazzy") || lower.contains("saloon") || lower.contains("tiktok")
                 }
+            val activeSuspendedUsers = current.suspendedUserIds + synchronized(localSuspendedUserIds) { localSuspendedUserIds.toSet() }
             val serverIds = mappedServer.map { it.id }.toSet()
             val localActive = current.stories.filter { it.id !in serverIds && !it.isExpired(nowMs) }
-            val merged = (mappedServer + localActive).sortedByDescending { it.timestamp }
+            val merged = (mappedServer + localActive)
+                .filterNot { it.authorId in activeSuspendedUsers }
+                .sortedByDescending { it.timestamp }
             val updatedSelected = current.selectedStory?.let { sel ->
                 merged.firstOrNull { it.id == sel.id }
             }
@@ -1189,6 +1288,8 @@ class LyvelSocialRepository(
                 .map { item -> hydrateOfflinePost(item, existingPostsById[item.id]) }
                 .filterNot { LyvelDemoSeeder.isForbiddenPost(it) }
                 .map { LyvelDemoSeeder.sanitizePost(it) }
+            val activeSuspendedUsers = current.suspendedUserIds + synchronized(localSuspendedUserIds) { localSuspendedUserIds.toSet() }
+            val activeSuspendedPosts = current.suspendedPostIds + synchronized(localSuspendedPostIds) { localSuspendedPostIds.toSet() }
             val combinedExistingIds = (mappedFromServer + offlineOnlyPosts).map { it.id }.toSet()
             val missingSeededPosts = (LyvelDemoSeeder.demoPosts + LyvelSchoolData.schoolPosts)
                 .filter { it.id !in combinedExistingIds }
@@ -1197,7 +1298,8 @@ class LyvelSocialRepository(
                         p.copy(authorId = current.currentUser.id)
                     } else p
                 }
-            val mappedPosts = mappedFromServer + offlineOnlyPosts + missingSeededPosts
+            val mappedPosts = (mappedFromServer + offlineOnlyPosts + missingSeededPosts)
+                .filterNot { it.id in activeSuspendedPosts || it.authorId in activeSuspendedUsers }
 
             val videoReelsFromServer = mappedPosts
                 .filter { it.type == "video" && !it.videoUrl.isNullOrBlank() && !LyvelDemoSeeder.isForbiddenPost(it) }
@@ -4788,33 +4890,253 @@ class LyvelSocialRepository(
 
     // --- Profile Operations ---
 
+    fun loadProfilePreferences(context: Context) {
+        val appCtx = context.applicationContext
+        appContextRef = appCtx
+
+        val modPrefs = appCtx.getSharedPreferences(PREFS_MODERATION, Context.MODE_PRIVATE)
+        val savedSuspUsers = modPrefs.getStringSet("suspended_user_ids", emptySet()).orEmpty()
+        val savedSuspPosts = modPrefs.getStringSet("suspended_post_ids", emptySet()).orEmpty()
+        synchronized(localSuspendedUserIds) {
+            localSuspendedUserIds.addAll(savedSuspUsers)
+        }
+        synchronized(localSuspendedPostIds) {
+            localSuspendedPostIds.addAll(savedSuspPosts)
+        }
+
+        _state.update { current ->
+            val mergedUsers = current.suspendedUserIds + synchronized(localSuspendedUserIds) { localSuspendedUserIds.toSet() }
+            val mergedPosts = current.suspendedPostIds + synchronized(localSuspendedPostIds) { localSuspendedPostIds.toSet() }
+            val override = loadLocalProfileOverride(current.currentUser.id, current.currentUser.username)
+            val updatedUser = if (override != null && override.updatedAtMs >= current.currentUser.profileUpdatedAtMs) {
+                current.currentUser.copy(
+                    fullName = override.fullName,
+                    bio = override.bio,
+                    website = override.website,
+                    avatarUrl = override.avatarUrl,
+                    profileUpdatedAtMs = override.updatedAtMs
+                )
+            } else current.currentUser
+
+            current.copy(
+                currentUser = updatedUser,
+                suspendedUserIds = mergedUsers,
+                suspendedPostIds = mergedPosts,
+                creators = current.creators.filterNot { it.id in mergedUsers },
+                posts = current.posts.filterNot { it.id in mergedPosts || it.authorId in mergedUsers },
+                reels = current.reels.filterNot { it.id.removePrefix("reel_") in mergedPosts || it.creatorId in mergedUsers },
+                stories = current.stories.filterNot { it.authorId in mergedUsers }
+            )
+        }
+    }
+
+    private fun saveModerationPreferences() {
+        val ctx = appContextRef ?: return
+        val suspUsers = synchronized(localSuspendedUserIds) { localSuspendedUserIds.toSet() }
+        val suspPosts = synchronized(localSuspendedPostIds) { localSuspendedPostIds.toSet() }
+        ctx.getSharedPreferences(PREFS_MODERATION, Context.MODE_PRIVATE)
+            .edit()
+            .putStringSet("suspended_user_ids", suspUsers)
+            .putStringSet("suspended_post_ids", suspPosts)
+            .commit()
+    }
+
+    private fun profileOverrideKeys(uid: String, username: String): List<String> {
+        val keys = mutableListOf<String>()
+        val cleanUid = uid.trim()
+        if (cleanUid.isNotBlank() && cleanUid != "user_me") {
+            keys.add("uid:$cleanUid")
+        } else if (cleanUid == "user_me") {
+            keys.add("uid:user_me")
+        }
+        val cleanUsername = username.trim().lowercase()
+        if (cleanUsername.isNotBlank() && cleanUsername != "lyvel_user") {
+            keys.add("uname:$cleanUsername")
+        }
+        return keys
+    }
+
+    private fun saveLocalProfileOverride(uid: String, username: String, override: LocalProfileOverride) {
+        val keys = profileOverrideKeys(uid, username)
+        if (keys.isEmpty()) return
+        keys.forEach { key ->
+            inMemoryProfileOverrides[key] = override
+        }
+        val ctx = appContextRef ?: return
+        val json = JSONObject().apply {
+            put("fullName", override.fullName)
+            put("bio", override.bio)
+            put("website", override.website)
+            put("avatarUrl", override.avatarUrl)
+            put("updatedAtMs", override.updatedAtMs)
+            put("pendingCloudSync", override.pendingCloudSync)
+        }.toString()
+        val editor = ctx.getSharedPreferences(PREFS_PROFILE_OVERRIDES, Context.MODE_PRIVATE).edit()
+        keys.forEach { key -> editor.putString(key, json) }
+        editor.commit()
+    }
+
+    private fun loadLocalProfileOverride(uid: String, username: String): LocalProfileOverride? {
+        val keys = profileOverrideKeys(uid, username)
+        for (key in keys) {
+            inMemoryProfileOverrides[key]?.let { return it }
+        }
+        val ctx = appContextRef ?: return null
+        val prefs = ctx.getSharedPreferences(PREFS_PROFILE_OVERRIDES, Context.MODE_PRIVATE)
+        for (key in keys) {
+            val raw = prefs.getString(key, null) ?: continue
+            val parsed = runCatching {
+                val obj = JSONObject(raw)
+                LocalProfileOverride(
+                    fullName = obj.optString("fullName", ""),
+                    bio = obj.optString("bio", ""),
+                    website = obj.optString("website", ""),
+                    avatarUrl = obj.optString("avatarUrl", ""),
+                    updatedAtMs = obj.optLong("updatedAtMs", 0L),
+                    pendingCloudSync = obj.optBoolean("pendingCloudSync", false)
+                )
+            }.getOrNull()
+            if (parsed != null) {
+                keys.forEach { k -> inMemoryProfileOverrides[k] = parsed }
+                return parsed
+            }
+        }
+        return null
+    }
+
+    private fun pushProfileOverrideToCloud(userId: String, updatedUser: User, override: LocalProfileOverride) {
+        if (!isCloudAuthenticated() || userId.isBlank()) return
+        val ds = firestoreDataSource ?: return
+        repoScope.launch(NonCancellable) {
+            runCatching {
+                val authUser = Firebase.auth.currentUser
+                if (authUser != null && authUser.uid == userId) {
+                    val req = userProfileChangeRequest {
+                        displayName = override.fullName
+                        if (override.avatarUrl.startsWith("http://") || override.avatarUrl.startsWith("https://")) {
+                            photoUri = Uri.parse(override.avatarUrl)
+                        }
+                    }
+                    authUser.updateProfile(req).await()
+                }
+            }
+            val userDocRes = ds.updateUserProfile(
+                userId = userId,
+                fullName = override.fullName,
+                bio = override.bio,
+                website = override.website,
+                avatarUrl = override.avatarUrl
+            )
+            val publicRes = ds.upsertPublicProfile(updatedUser)
+            if (userDocRes.isSuccess && publicRes.isSuccess) {
+                saveLocalProfileOverride(
+                    uid = userId,
+                    username = updatedUser.username,
+                    override = override.copy(pendingCloudSync = false)
+                )
+            }
+        }
+    }
+
+    private fun retryPendingProfileSync() {
+        val current = _state.value.currentUser
+        if (!isCloudAuthenticated() || current.id.isBlank()) return
+        val override = loadLocalProfileOverride(current.id, current.username) ?: return
+        if (!override.pendingCloudSync) return
+        val userToPush = current.copy(
+            fullName = override.fullName,
+            bio = override.bio,
+            website = override.website,
+            avatarUrl = override.avatarUrl,
+            profileUpdatedAtMs = override.updatedAtMs
+        )
+        pushProfileOverrideToCloud(current.id, userToPush, override)
+    }
+
     fun updateProfile(fullName: String, bio: String, website: String, avatarUrl: String) {
         val me = _state.value.currentUser
-        if (avatarUrl.startsWith("content://") || avatarUrl.startsWith("file://")) {
+        val cleanName = fullName.trim()
+        val cleanBio = bio.trim()
+        val cleanWebsite = website.trim()
+        val cleanAvatar = avatarUrl.trim()
+        if (cleanAvatar.startsWith("content://") || cleanAvatar.startsWith("file://")) {
             _state.update { it.copy(uploadError = "Temporary avatar URI cannot be saved. Upload to Cloudinary first.") }
             return
         }
+        val nowMs = System.currentTimeMillis()
+        val override = LocalProfileOverride(
+            fullName = cleanName,
+            bio = cleanBio,
+            website = cleanWebsite,
+            avatarUrl = cleanAvatar,
+            updatedAtMs = nowMs,
+            pendingCloudSync = true
+        )
+        saveLocalProfileOverride(me.id, me.username, override)
+
+        var updatedUserSnapshot: User? = null
         _state.update { current ->
+            val updatedMe = current.currentUser.copy(
+                fullName = cleanName,
+                bio = cleanBio,
+                website = cleanWebsite,
+                avatarUrl = cleanAvatar,
+                profileUpdatedAtMs = nowMs
+            )
+            updatedUserSnapshot = updatedMe
+            val updatedPosts = current.posts.map { p ->
+                if (p.authorId == updatedMe.id) {
+                    p.copy(
+                        authorName = cleanName.ifBlank { updatedMe.username },
+                        authorAvatar = cleanAvatar.ifBlank { p.authorAvatar }
+                    )
+                } else p
+            }
+            val updatedReels = current.reels.map { r ->
+                if (r.creatorId == updatedMe.id) {
+                    r.copy(
+                        creatorName = cleanName.ifBlank { updatedMe.username },
+                        creatorAvatar = cleanAvatar.ifBlank { r.creatorAvatar }
+                    )
+                } else r
+            }
             current.copy(
-                currentUser = current.currentUser.copy(
-                    fullName = fullName,
-                    bio = bio,
-                    website = website,
-                    avatarUrl = avatarUrl
-                )
+                currentUser = updatedMe,
+                posts = updatedPosts,
+                reels = updatedReels,
+                creators = current.creators.map { c ->
+                    if (c.id == updatedMe.id) {
+                        c.copy(
+                            fullName = cleanName,
+                            bio = cleanBio,
+                            website = cleanWebsite,
+                            avatarUrl = cleanAvatar,
+                            profileUpdatedAtMs = nowMs
+                        )
+                    } else c
+                },
+                adminUsersDirectory = current.adminUsersDirectory.map { c ->
+                    if (c.id == updatedMe.id) {
+                        c.copy(
+                            fullName = cleanName,
+                            bio = cleanBio,
+                            website = cleanWebsite,
+                            avatarUrl = cleanAvatar,
+                            profileUpdatedAtMs = nowMs
+                        )
+                    } else c
+                },
+                selectedPostDetail = current.selectedPostDetail?.let { sel ->
+                    updatedPosts.firstOrNull { it.id == sel.id } ?: sel
+                },
+                selectedPostComments = current.selectedPostComments?.let { sel ->
+                    updatedPosts.firstOrNull { it.id == sel.id } ?: sel
+                }
             )
         }
-        if (isCloudAuthenticated() && me.id.isNotBlank()) {
-            repoScope.launch {
-                firestoreDataSource?.updateUserProfile(
-                    userId = me.id,
-                    fullName = fullName,
-                    bio = bio,
-                    website = website,
-                    avatarUrl = avatarUrl
-                )
-                firestoreDataSource?.upsertPublicProfile(_state.value.currentUser)
-            }
+        val finalUser = updatedUserSnapshot ?: _state.value.currentUser
+        if (isCloudAuthenticated() && finalUser.id.isNotBlank()) {
+            pushProfileOverrideToCloud(finalUser.id, finalUser, override)
         }
     }
 
@@ -4828,12 +5150,23 @@ class LyvelSocialRepository(
         isDeveloper: Boolean = false,
         birthYear: Int = 2000,
         gender: String = "Prefer not to say",
-        isUnder18: Boolean = false
+        isUnder18: Boolean = false,
+        isAdmin: Boolean = false
     ) {
-        if (fullName.isBlank() && username.isBlank() && avatarUrl.isBlank() && userId.isBlank() && !isDeveloper) return
+        if (fullName.isBlank() && username.isBlank() && avatarUrl.isBlank() && userId.isBlank() && !isDeveloper && !isAdmin) return
         val isDevUser = username.equals("lyveloficialdeveloper", ignoreCase = true)
+        val firebaseEmail = runCatching { Firebase.auth.currentUser?.email }.getOrNull()
+
         _state.update { current ->
-            val currentBio = when {
+            val resolvedUid = userId.ifBlank { current.currentUser.id }
+            val resolvedUsername = username.ifBlank { current.currentUser.username }
+            val resolvedIsAdmin = isAdmin ||
+                (current.currentUser.id == resolvedUid && current.currentUser.isAdmin) ||
+                isAdminIdentity(resolvedUsername, firebaseEmail, resolvedUid)
+            val savedOverride = loadLocalProfileOverride(resolvedUid, resolvedUsername)
+            val sameActiveUserWithLocalEdit = current.currentUser.id == resolvedUid && current.currentUser.profileUpdatedAtMs > 0L
+
+            val defaultBio = when {
                 isDevUser && (bio.isBlank() || bio.contains("New on Lyvel", true)) ->
                     "Kenya • On Lyvel - Welcome to LYVEL"
                 bio.isNotBlank() ->
@@ -4842,10 +5175,37 @@ class LyvelSocialRepository(
                 country.isNotBlank() -> "📍 $country • On Lyvel"
                 else -> current.currentUser.bio
             }
-            val resolvedUid = userId.ifBlank { current.currentUser.id }
-            val resolvedAvatar = avatarUrl.ifBlank {
+            val defaultAvatar = avatarUrl.ifBlank {
                 if (isDevUser) LyvelDemoSeeder.LYVEL_LOGO_URI else current.currentUser.avatarUrl
             }
+            val defaultName = fullName.ifBlank { if (isDevUser) "LYVEL Developer" else current.currentUser.fullName }
+
+            val chosenFullName = when {
+                savedOverride != null && (!sameActiveUserWithLocalEdit || savedOverride.updatedAtMs >= current.currentUser.profileUpdatedAtMs) -> savedOverride.fullName
+                sameActiveUserWithLocalEdit -> current.currentUser.fullName
+                else -> defaultName
+            }
+            val chosenBio = when {
+                savedOverride != null && (!sameActiveUserWithLocalEdit || savedOverride.updatedAtMs >= current.currentUser.profileUpdatedAtMs) -> savedOverride.bio
+                sameActiveUserWithLocalEdit -> current.currentUser.bio
+                else -> defaultBio
+            }
+            val chosenWebsite = when {
+                savedOverride != null && (!sameActiveUserWithLocalEdit || savedOverride.updatedAtMs >= current.currentUser.profileUpdatedAtMs) -> savedOverride.website
+                sameActiveUserWithLocalEdit -> current.currentUser.website
+                else -> current.currentUser.website
+            }
+            val chosenAvatar = when {
+                savedOverride != null && (!sameActiveUserWithLocalEdit || savedOverride.updatedAtMs >= current.currentUser.profileUpdatedAtMs) -> savedOverride.avatarUrl
+                sameActiveUserWithLocalEdit -> current.currentUser.avatarUrl
+                else -> defaultAvatar
+            }
+            val chosenUpdatedAtMs = when {
+                savedOverride != null && (!sameActiveUserWithLocalEdit || savedOverride.updatedAtMs >= current.currentUser.profileUpdatedAtMs) -> savedOverride.updatedAtMs
+                sameActiveUserWithLocalEdit -> current.currentUser.profileUpdatedAtMs
+                else -> current.currentUser.profileUpdatedAtMs
+            }
+
             val updatedPosts = if (isDevUser) {
                 current.posts.map { p ->
                     if (p.authorId == "lyveloficialdeveloper") {
@@ -4853,68 +5213,197 @@ class LyvelSocialRepository(
                     } else p
                 }
             } else current.posts
-            val resolvedPostList = if (updatedPosts.isEmpty()) {
+            val resolvedPostList = (if (updatedPosts.isEmpty()) {
                 (LyvelDemoSeeder.demoPosts + LyvelSchoolData.schoolPosts).map { p ->
                     if (isDevUser && p.authorId == "lyveloficialdeveloper") p.copy(authorId = resolvedUid) else p
                 }
-            } else updatedPosts
-            val resolvedReels = if (firestoreDataSource != null && current.reels.isEmpty()) {
+            } else updatedPosts).filterNot {
+                it.id in current.suspendedPostIds || it.authorId in current.suspendedUserIds
+            }
+            val resolvedReels = (if (firestoreDataSource != null && current.reels.isEmpty()) {
                 LyvelDemoSeeder.demoReels
-            } else current.reels
+            } else current.reels).filterNot {
+                it.id.removePrefix("reel_") in current.suspendedPostIds || it.creatorId in current.suspendedUserIds
+            }
+
+            val syncedUser = current.currentUser.copy(
+                id = resolvedUid,
+                fullName = chosenFullName,
+                username = resolvedUsername,
+                avatarUrl = chosenAvatar,
+                bio = chosenBio,
+                website = chosenWebsite,
+                isVerified = isDevUser || resolvedIsAdmin || current.currentUser.isVerified,
+                isDeveloper = isDeveloper || isDevUser || resolvedIsAdmin,
+                isAdmin = resolvedIsAdmin,
+                isSuspended = resolvedUid in current.suspendedUserIds,
+                profileUpdatedAtMs = chosenUpdatedAtMs,
+                birthYear = birthYear,
+                gender = gender,
+                isUnder18 = isUnder18,
+                postsCount = resolvedPostList.count { it.authorId == resolvedUid }
+            )
+            val directory = if (resolvedIsAdmin) {
+                (current.adminUsersDirectory + current.creators + syncedUser)
+                    .filterNot { it.id == "user_me" && it.username == "lyvel_user" }
+                    .filterNot { LyvelDemoSeeder.isForbiddenUser(it) }
+                    .distinctBy { it.id }
+                    .map { it.copy(isSuspended = it.id in current.suspendedUserIds) }
+            } else emptyList()
+
             current.copy(
                 posts = resolvedPostList,
                 reels = resolvedReels,
-                currentUser = current.currentUser.copy(
-                    id = resolvedUid,
-                    fullName = fullName.ifBlank { if (isDevUser) "LYVEL Developer" else current.currentUser.fullName },
-                    username = username.ifBlank { current.currentUser.username },
-                    avatarUrl = resolvedAvatar,
-                    bio = currentBio,
-                    isVerified = isDevUser || current.currentUser.isVerified,
-                    isDeveloper = isDeveloper || isDevUser,
-                    birthYear = birthYear,
-                    gender = gender,
-                    isUnder18 = isUnder18,
-                    postsCount = resolvedPostList.count { it.authorId == resolvedUid }
-                )
+                currentUser = syncedUser,
+                adminUsersDirectory = directory,
+                totalJoinedUsersCount = if (resolvedIsAdmin) maxOf(current.totalJoinedUsersCount, directory.size) else 0
             )
         }
+
         val uid = userId.ifBlank { _state.value.currentUser.id }
         if (isCloudAuthenticated() && uid.isNotBlank()) {
             repoScope.launch {
-                val remoteUser = firestoreDataSource?.fetchUserProfileFromServer(uid)?.getOrNull()
-                if (remoteUser != null) {
-                    _state.update { current ->
-                        val resolvedBio = if (isDevUser && (remoteUser.bio.isBlank() || remoteUser.bio.contains("New on Lyvel", true))) {
-                            "Kenya • On Lyvel - Welcome to LYVEL"
-                        } else {
-                            remoteUser.bio.ifBlank { current.currentUser.bio }
-                        }
-                        val resolvedAv = if (isDevUser && remoteUser.avatarUrl.isBlank()) {
-                            LyvelDemoSeeder.LYVEL_LOGO_URI
-                        } else {
-                            remoteUser.avatarUrl.ifBlank { current.currentUser.avatarUrl }
-                        }
-                        current.copy(
-                            currentUser = current.currentUser.copy(
+                val ds = firestoreDataSource ?: return@launch
+                val currentUsername = _state.value.currentUser.username
+                val latestOverride = loadLocalProfileOverride(uid, currentUsername)
+                val remoteResult = ds.fetchUserProfileFromServer(uid)
+                val remoteUser = remoteResult.getOrNull()
+
+                if (latestOverride != null && latestOverride.pendingCloudSync) {
+                    val userToPush = _state.value.currentUser.copy(
+                        fullName = latestOverride.fullName,
+                        bio = latestOverride.bio,
+                        website = latestOverride.website,
+                        avatarUrl = latestOverride.avatarUrl,
+                        profileUpdatedAtMs = latestOverride.updatedAtMs
+                    )
+                    pushProfileOverrideToCloud(uid, userToPush, latestOverride)
+                } else if (remoteUser != null) {
+                    val shouldAdoptServer = latestOverride == null ||
+                        remoteUser.profileUpdatedAtMs >= latestOverride.updatedAtMs
+                    if (shouldAdoptServer) {
+                        var adoptedSnapshot: User? = null
+                        _state.update { current ->
+                            val resolvedBio = if (isDevUser && (remoteUser.bio.isBlank() || remoteUser.bio.contains("New on Lyvel", true))) {
+                                "Kenya • On Lyvel - Welcome to LYVEL"
+                            } else {
+                                remoteUser.bio.ifBlank { current.currentUser.bio }
+                            }
+                            val resolvedAv = if (isDevUser && remoteUser.avatarUrl.isBlank()) {
+                                LyvelDemoSeeder.LYVEL_LOGO_URI
+                            } else {
+                                remoteUser.avatarUrl.ifBlank { current.currentUser.avatarUrl }
+                            }
+                            val resolvedFullName = remoteUser.fullName.ifBlank { current.currentUser.fullName }
+                            val resolvedWebsite = remoteUser.website.ifBlank { current.currentUser.website }
+                            val effectiveAdmin = current.currentUser.isAdmin || remoteUser.isAdmin ||
+                                isAdminIdentity(remoteUser.username.ifBlank { current.currentUser.username }, firebaseEmail, uid)
+                            val updatedMe = current.currentUser.copy(
                                 username = remoteUser.username.ifBlank { current.currentUser.username },
-                                fullName = remoteUser.fullName.ifBlank { current.currentUser.fullName },
+                                fullName = resolvedFullName,
                                 avatarUrl = resolvedAv,
                                 bio = resolvedBio,
-                                website = remoteUser.website.ifBlank { current.currentUser.website },
-                                isVerified = remoteUser.isVerified || isDevUser
+                                website = resolvedWebsite,
+                                isVerified = remoteUser.isVerified || isDevUser || effectiveAdmin,
+                                isAdmin = effectiveAdmin,
+                                profileUpdatedAtMs = maxOf(remoteUser.profileUpdatedAtMs, current.currentUser.profileUpdatedAtMs)
                             )
-                        )
+                            adoptedSnapshot = updatedMe
+                            current.copy(currentUser = updatedMe)
+                        }
+                        adoptedSnapshot?.let { adopted ->
+                            saveLocalProfileOverride(
+                                uid = uid,
+                                username = adopted.username,
+                                override = LocalProfileOverride(
+                                    fullName = adopted.fullName,
+                                    bio = adopted.bio,
+                                    website = adopted.website,
+                                    avatarUrl = adopted.avatarUrl,
+                                    updatedAtMs = maxOf(adopted.profileUpdatedAtMs, System.currentTimeMillis()),
+                                    pendingCloudSync = false
+                                )
+                            )
+                            ds.upsertPublicProfile(adopted)
+                        }
+                    } else {
+                        // Local override is strictly newer than server copy -> sync it up
+                        val userToPush = _state.value.currentUser
+                        pushProfileOverrideToCloud(uid, userToPush, latestOverride)
+                    }
+                } else if (remoteResult.isSuccess) {
+                    // User profile doc does not exist yet -> create initial public profile
+                    ds.upsertPublicProfile(_state.value.currentUser)
+                }
+
+                if (isCurrentUserAdmin()) {
+                    refreshAdminMetrics()
+                    reportsSyncJob?.cancel()
+                    reportsSyncJob = repoScope.launch {
+                        ds.observeReports(isAdmin = true)
+                            .catch { e -> Log.w("LyvelRepo", "Admin reports sync error: ${e.message}") }
+                            .collect { remoteReports ->
+                                _state.update { current ->
+                                    val remoteIds = remoteReports.map { it.id }.toSet()
+                                    val localUnsynced = current.reports.filterNot { it.id in remoteIds }
+                                    current.copy(reports = (remoteReports + localUnsynced).sortedByDescending { it.timestamp })
+                                }
+                            }
                     }
                 }
-                firestoreDataSource?.upsertPublicProfile(_state.value.currentUser)
             }
         }
     }
 
     // --- Admin Dashboard Operations ---
 
+    fun refreshAdminMetrics() {
+        if (!isCurrentUserAdmin()) return
+        _state.update { current ->
+            val mergedSusp = current.suspendedUserIds + synchronized(localSuspendedUserIds) { localSuspendedUserIds.toSet() }
+            val merged = (current.adminUsersDirectory + current.creators + current.currentUser)
+                .filterNot { it.id == "user_me" && it.username == "lyvel_user" }
+                .filterNot { LyvelDemoSeeder.isForbiddenUser(it) }
+                .distinctBy { it.id }
+                .groupBy { it.username.lowercase().ifBlank { it.id.lowercase() } }
+                .values
+                .map { group ->
+                    group.firstOrNull { it.id != "aleckamani" && it.id != "lyveloficialdeveloper" && it.id != "juniorevyl" }
+                        ?: group.first()
+                }
+                .map { it.copy(isSuspended = it.id in mergedSusp) }
+            current.copy(
+                adminUsersDirectory = merged,
+                totalJoinedUsersCount = maxOf(current.totalJoinedUsersCount, merged.size)
+            )
+        }
+        val ds = firestoreDataSource ?: return
+        if (!isCloudAuthenticated()) return
+        repoScope.launch {
+            val summary = ds.fetchAdminUsersSummary().getOrNull() ?: return@launch
+            _state.update { current ->
+                val mergedSusp = current.suspendedUserIds + synchronized(localSuspendedUserIds) { localSuspendedUserIds.toSet() }
+                val combined = (summary.users + current.adminUsersDirectory + current.creators + current.currentUser)
+                    .filterNot { it.id == "user_me" && it.username == "lyvel_user" }
+                    .filterNot { LyvelDemoSeeder.isForbiddenUser(it) }
+                    .distinctBy { it.id }
+                    .groupBy { it.username.lowercase().ifBlank { it.id.lowercase() } }
+                    .values
+                    .map { group ->
+                        group.firstOrNull { it.id != "aleckamani" && it.id != "lyveloficialdeveloper" && it.id != "juniorevyl" }
+                            ?: group.first()
+                    }
+                    .map { it.copy(isSuspended = it.id in mergedSusp) }
+                current.copy(
+                    adminUsersDirectory = combined,
+                    totalJoinedUsersCount = maxOf(summary.totalJoinedCount, combined.size)
+                )
+            }
+        }
+    }
+
     fun resolveReport(reportId: String) {
+        if (!isCurrentUserAdmin()) return
         val targetReport = _state.value.reports.firstOrNull { it.id == reportId }
         _state.update { current ->
             current.copy(
@@ -4924,7 +5413,7 @@ class LyvelSocialRepository(
             )
         }
         if (targetReport?.entityType == "POST") {
-            deletePost(targetReport.entityId)
+            suspendPost(targetReport.entityId)
         }
         if (isCloudAuthenticated()) {
             repoScope.launch {
@@ -4934,6 +5423,7 @@ class LyvelSocialRepository(
     }
 
     fun dismissReport(reportId: String) {
+        if (!isCurrentUserAdmin()) return
         _state.update { current ->
             current.copy(
                 reports = current.reports.map {
@@ -4949,14 +5439,34 @@ class LyvelSocialRepository(
     }
 
     fun suspendUser(userId: String) {
+        if (!isCurrentUserAdmin()) return
+        val me = _state.value.currentUser
+        if (userId.isBlank() || userId == me.id || isAdminIdentity(userId, null, userId)) return
+
+        val targetUser = _state.value.adminUsersDirectory.firstOrNull { it.id == userId }
+            ?: _state.value.creators.firstOrNull { it.id == userId }
+        synchronized(localSuspendedUserIds) {
+            localSuspendedUserIds.add(userId)
+        }
+        saveModerationPreferences()
+
         val affectedReports = _state.value.reports.filter {
             it.status == ReportStatus.PENDING && (it.targetUserId == userId || it.reportedByUserId == userId || it.entityId == userId)
         }
         _state.update { current ->
+            val updatedSuspended = current.suspendedUserIds + userId
             current.copy(
+                suspendedUserIds = updatedSuspended,
                 creators = current.creators.filterNot { it.id == userId },
                 posts = current.posts.filterNot { it.authorId == userId },
                 reels = current.reels.filterNot { it.creatorId == userId },
+                stories = current.stories.filterNot { it.authorId == userId },
+                chatThreads = current.chatThreads.filterNot { it.otherUser.id == userId },
+                activeChatThread = current.activeChatThread?.takeUnless { it.otherUser.id == userId },
+                viewingUserProfile = current.viewingUserProfile?.takeUnless { it.id == userId },
+                adminUsersDirectory = current.adminUsersDirectory.map { u ->
+                    if (u.id == userId) u.copy(isSuspended = true) else u
+                },
                 reports = current.reports.map {
                     if (it.targetUserId == userId || it.reportedByUserId == userId || it.entityId == userId) {
                         it.copy(status = ReportStatus.RESOLVED)
@@ -4966,6 +5476,94 @@ class LyvelSocialRepository(
         }
         if (isCloudAuthenticated()) {
             repoScope.launch {
+                firestoreDataSource?.setUserSuspended(
+                    userId = userId,
+                    username = targetUser?.username.orEmpty(),
+                    fullName = targetUser?.fullName.orEmpty(),
+                    suspended = true
+                )
+                affectedReports.forEach { rep ->
+                    firestoreDataSource?.updateReportStatus(rep.id, ReportStatus.RESOLVED)
+                }
+            }
+        }
+    }
+
+    fun unsuspendUser(userId: String) {
+        if (!isCurrentUserAdmin() || userId.isBlank()) return
+        val targetUser = _state.value.adminUsersDirectory.firstOrNull { it.id == userId }
+            ?: LyvelDemoSeeder.initialCreators.firstOrNull { it.id == userId }
+        synchronized(localSuspendedUserIds) {
+            localSuspendedUserIds.remove(userId)
+        }
+        saveModerationPreferences()
+
+        _state.update { current ->
+            val updatedSuspended = current.suspendedUserIds - userId
+            val restoredUser = targetUser?.copy(isSuspended = false)
+            val updatedCreators = if (restoredUser != null && current.creators.none { it.id == userId }) {
+                current.creators + restoredUser
+            } else {
+                current.creators
+            }
+            current.copy(
+                suspendedUserIds = updatedSuspended,
+                creators = updatedCreators,
+                adminUsersDirectory = current.adminUsersDirectory.map { u ->
+                    if (u.id == userId) u.copy(isSuspended = false) else u
+                }
+            )
+        }
+        if (isCloudAuthenticated()) {
+            repoScope.launch {
+                firestoreDataSource?.setUserSuspended(
+                    userId = userId,
+                    username = targetUser?.username.orEmpty(),
+                    fullName = targetUser?.fullName.orEmpty(),
+                    suspended = false
+                )
+                refreshFromServer()
+            }
+        }
+    }
+
+    fun suspendPost(postId: String) {
+        if (!isCurrentUserAdmin() || postId.isBlank()) return
+        val targetPost = _state.value.posts.firstOrNull { it.id == postId }
+        synchronized(localSuspendedPostIds) {
+            localSuspendedPostIds.add(postId)
+        }
+        saveModerationPreferences()
+
+        val affectedReports = _state.value.reports.filter {
+            it.status == ReportStatus.PENDING && it.entityType == "POST" && it.entityId == postId
+        }
+        _state.update { current ->
+            val remaining = current.posts.filterNot { it.id == postId }
+            current.copy(
+                suspendedPostIds = current.suspendedPostIds + postId,
+                posts = remaining,
+                reels = current.reels.filterNot { it.id == "reel_$postId" },
+                selectedPostComments = current.selectedPostComments?.takeUnless { it.id == postId },
+                selectedPostDetail = current.selectedPostDetail?.takeUnless { it.id == postId },
+                currentUser = current.currentUser.copy(
+                    postsCount = remaining.count { it.authorId == current.currentUser.id }
+                ),
+                reports = current.reports.map {
+                    if (it.entityType == "POST" && it.entityId == postId) {
+                        it.copy(status = ReportStatus.RESOLVED)
+                    } else it
+                }
+            )
+        }
+        if (isCloudAuthenticated()) {
+            repoScope.launch {
+                firestoreDataSource?.setPostSuspended(
+                    postId = postId,
+                    authorId = targetPost?.authorId.orEmpty(),
+                    preview = targetPost?.caption.orEmpty(),
+                    suspended = true
+                )
                 affectedReports.forEach { rep ->
                     firestoreDataSource?.updateReportStatus(rep.id, ReportStatus.RESOLVED)
                 }

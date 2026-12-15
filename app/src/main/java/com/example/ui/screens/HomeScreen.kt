@@ -53,6 +53,7 @@ fun HomeScreen(
     onAddStoryClick: () -> Unit = onCreatePostClick,
     onNotificationsClick: () -> Unit,
     onAppearanceClick: () -> Unit = {},
+    onOpenLyvelAi: () -> Unit = {},
     onUserClick: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -302,7 +303,8 @@ fun HomeScreen(
                     onSelectSubTab = { viewModel.setLearnSubTab(it) },
                     completedLessonsCount = state.completedLessonIds.size,
                     totalLessonsCount = state.schoolLessons.size,
-                    joinedGroupsCount = state.studyGroups.count { it.isJoined }
+                    joinedGroupsCount = state.studyGroups.count { it.isJoined },
+                    onOpenLyvelAi = onOpenLyvelAi
                 )
             }
 

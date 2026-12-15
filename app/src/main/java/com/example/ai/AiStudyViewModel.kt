@@ -416,7 +416,7 @@ class AiStudyViewModel(
                         isTyping = false,
                         streamingText = "",
                         errorMessage = e.localizedMessage?.takeIf { msg -> msg.isNotBlank() }
-                            ?: "Unable to reach AI Study right now. Please check your internet and try again.",
+                            ?: "Unable to reach lyvel AI right now. Please check your internet and try again.",
                         lastFailedPrompt = displayText,
                         lastFailedSubjectId = subject.id
                     )

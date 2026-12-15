@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -17,6 +18,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.EmojiEvents
@@ -25,6 +27,7 @@ import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -50,6 +53,7 @@ import com.example.ui.components.LyvelAvatar
 import com.example.ui.theme.LyvelCyan
 import com.example.ui.theme.LyvelElectricPurple
 import com.example.ui.theme.LyvelGreen
+import com.example.ui.theme.LyvelStoryGradient
 import com.example.ui.theme.LyvelSunriseAmber
 import com.example.ui.theme.LyvelSunsetCoral
 import java.text.SimpleDateFormat
@@ -63,6 +67,7 @@ fun LyvelSchoolSubTabBar(
     completedLessonsCount: Int,
     totalLessonsCount: Int,
     joinedGroupsCount: Int,
+    onOpenLyvelAi: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -153,7 +158,97 @@ fun LyvelSchoolSubTabBar(
             }
         }
 
-        // Sub-Tabs: Lessons | Quizzes | Study Groups | Feed
+        // Featured lyvel AI Tutor Strip inside Learn
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = Color(0xFF191220),
+            border = BorderStroke(1.dp, LyvelSunsetCoral.copy(alpha = 0.45f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .clickable(onClick = onOpenLyvelAi)
+                .testTag("learn_open_lyvel_ai")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(LyvelStoryGradient)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SmartToy,
+                        contentDescription = "lyvel AI",
+                        tint = Color.White,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "lyvel AI",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+                        Surface(
+                            color = LyvelSunsetCoral.copy(alpha = 0.22f),
+                            shape = CircleShape
+                        ) {
+                            Text(
+                                text = "Tutor",
+                                color = LyvelSunsetCoral,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Ask any subject question • Voice, Explanations & Quizzes",
+                        color = Color(0xFFD1D5DB),
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Surface(
+                    color = LyvelSunsetCoral,
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "Ask",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
+        // Sub-Tabs: Lessons | Quizzes | Study Groups | lyvel AI | Feed
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
@@ -194,6 +289,37 @@ fun LyvelSchoolSubTabBar(
                     modifier = Modifier
                         .heightIn(min = 40.dp)
                         .testTag("learn_subtab_${subTab.name.lowercase()}")
+                )
+            }
+            item(key = "lyvel_ai_chip") {
+                FilterChip(
+                    selected = false,
+                    onClick = onOpenLyvelAi,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.SmartToy,
+                            contentDescription = null,
+                            tint = LyvelSunsetCoral,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = "lyvel AI",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = LyvelSunsetCoral
+                        )
+                    },
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = false,
+                        borderColor = LyvelSunsetCoral.copy(alpha = 0.55f)
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .heightIn(min = 40.dp)
+                        .testTag("learn_subtab_lyvel_ai")
                 )
             }
         }

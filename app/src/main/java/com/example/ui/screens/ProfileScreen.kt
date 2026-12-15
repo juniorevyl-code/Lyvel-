@@ -16,8 +16,10 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -157,11 +159,13 @@ fun ProfileScreen(
                     ) {
                         Icon(Icons.Default.Palette, contentDescription = "Background & Text Colors", tint = MaterialTheme.colorScheme.primary)
                     }
-                    IconButton(
-                        onClick = onAdminClick,
-                        modifier = Modifier.testTag("profile_admin_button")
-                    ) {
-                        Icon(Icons.Default.AdminPanelSettings, contentDescription = "Admin Dashboard", tint = LyvelSunsetCoral)
+                    if (state.currentUser.isAdmin) {
+                        IconButton(
+                            onClick = onAdminClick,
+                            modifier = Modifier.testTag("profile_admin_button")
+                        ) {
+                            Icon(Icons.Default.AdminPanelSettings, contentDescription = "Admin Dashboard", tint = LyvelSunsetCoral)
+                        }
                     }
                     IconButton(
                         onClick = onSettingsClick,
@@ -945,10 +949,10 @@ private fun EditProfileSheet(
     onSave: (fullName: String, bio: String, website: String, avatarUrl: String) -> Unit
 ) {
     val context = LocalContext.current
-    var name by remember { mutableStateOf(user.fullName) }
-    var bio by remember { mutableStateOf(user.bio) }
-    var website by remember { mutableStateOf(user.website) }
-    var avatarUrl by remember { mutableStateOf(user.avatarUrl) }
+    var name by remember(user.id, user.fullName) { mutableStateOf(user.fullName) }
+    var bio by remember(user.id, user.bio) { mutableStateOf(user.bio) }
+    var website by remember(user.id, user.website) { mutableStateOf(user.website) }
+    var avatarUrl by remember(user.id, user.avatarUrl) { mutableStateOf(user.avatarUrl) }
 
     val coroutineScope = rememberCoroutineScope()
     var isUploadingAvatar by remember { mutableStateOf(false) }
@@ -993,6 +997,7 @@ private fun EditProfileSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 10.dp)
                 .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp),

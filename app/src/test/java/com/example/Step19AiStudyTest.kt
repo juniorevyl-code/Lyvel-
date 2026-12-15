@@ -1,6 +1,7 @@
 package com.example
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -42,7 +43,7 @@ import java.io.File
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], qualifiers = "w411dp-h891dp")
+@Config(sdk = [34], qualifiers = "w411dp-h891dp")
 class Step19AiStudyTest {
 
     @get:Rule
@@ -258,13 +259,16 @@ class Step19AiStudyTest {
         composeRule.onNodeWithText("Step 1: Identify the main formula. Step 2: Calculate and check your answer.")
             .assertIsDisplayed()
 
+        // Verify lyvel AI title
+        composeRule.onNodeWithText("lyvel AI").assertIsDisplayed()
+
         // Tap profile badge to change country/curriculum
         composeRule.onNodeWithTag("ai_study_profile_badge").performClick()
         composeRule.onNodeWithTag("ai_study_setup_dialog").assertIsDisplayed()
     }
 
     @Test
-    fun mainBottomNavigationIncludesAiStudyTab() {
+    fun lyvelAiIsInLearnAndCreatePostIsCenteredInNavBar() {
         val repo = LyvelSocialRepository()
         val viewModel = LyvelViewModel(repo)
 
@@ -279,8 +283,38 @@ class Step19AiStudyTest {
             }
         }
 
-        composeRule.onNodeWithTag("nav_item_ai_study").assertIsDisplayed().performClick()
+        // AI is NOT in the bottom navigation bar
+        composeRule.onNodeWithTag("nav_item_ai_study").assertDoesNotExist()
+
+        // Create Post button is in the middle of the 7-item bottom navigation bar:
+        // [Home, Explore, Short Videos] | Create Post | [Live, Chat, Profile]
+        val homeLeft = composeRule.onNodeWithTag("nav_item_home").getUnclippedBoundsInRoot().left.value
+        val reelsRight = composeRule.onNodeWithTag("nav_item_short_videos").getUnclippedBoundsInRoot().right.value
+        val createBounds = composeRule.onNodeWithTag("nav_item_create").getUnclippedBoundsInRoot()
+        val liveLeft = composeRule.onNodeWithTag("nav_item_live").getUnclippedBoundsInRoot().left.value
+        val profileRight = composeRule.onNodeWithTag("nav_item_profile").getUnclippedBoundsInRoot().right.value
+
+        assertTrue("Create button should be after Short Videos", createBounds.left.value >= reelsRight - 1f)
+        assertTrue("Create button should be before Live", createBounds.right.value <= liveLeft + 1f)
+        val navMidpoint = (homeLeft + profileRight) / 2f
+        val createMidpoint = (createBounds.left.value + createBounds.right.value) / 2f
+        assertTrue("Create button should be centered in bottom nav bar", kotlin.math.abs(navMidpoint - createMidpoint) < 12f)
+
+        // Open Learn tab and access lyvel AI from inside Learn
+        composeRule.onNodeWithTag("home_mode_learn_tab").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("learn_open_lyvel_ai").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
         composeRule.onNodeWithTag("ai_study_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_setup_save_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("ai_study_title").assertIsDisplayed()
+
+        // Back button returns to Learn
+        composeRule.onNodeWithTag("ai_study_back_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("learn_open_lyvel_ai").assertIsDisplayed()
     }
 }
