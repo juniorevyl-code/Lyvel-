@@ -29,22 +29,78 @@ class AiStudyViewModel(
 
     init {
         val persisted = historyStore.load()
+        val curriculumSubjects = persisted.profile.curriculum.getSubjects()
+        val safeSubjectId = if (curriculumSubjects.any { it.id == persisted.selectedSubjectId }) {
+            persisted.selectedSubjectId
+        } else {
+            curriculumSubjects.firstOrNull()?.id ?: "maths"
+        }
+
         _uiState.value = AiStudyUiState(
+            profile = persisted.profile,
+            showSetupDialog = !persisted.profile.isConfigured,
             sessions = persisted.sessions,
             activeSessionId = persisted.sessions.firstOrNull()?.id,
-            selectedSubject = persisted.sessions.firstOrNull()?.subject ?: persisted.selectedSubject,
+            selectedSubjectId = safeSubjectId,
             voiceEnabled = persisted.voiceEnabled
         )
     }
 
-    fun selectSubject(subject: AiStudySubject) {
+    fun updateProfile(
+        country: AiStudyCountry,
+        curriculum: AiStudyCurriculum,
+        studentClass: String
+    ) {
+        val newProfile = AiStudyProfile(
+            country = country,
+            curriculum = curriculum,
+            studentClass = studentClass.trim().ifBlank { curriculum.defaultClass },
+            isConfigured = true
+        )
+        val validSubjects = curriculum.getSubjects()
         _uiState.update { current ->
+            val nextSubjectId = if (validSubjects.any { it.id == current.selectedSubjectId }) {
+                current.selectedSubjectId
+            } else {
+                validSubjects.firstOrNull()?.id ?: "maths"
+            }
+            current.copy(
+                profile = newProfile,
+                showSetupDialog = false,
+                selectedSubjectId = nextSubjectId,
+                errorMessage = null
+            )
+        }
+        persistCurrentState()
+    }
+
+    fun openSetupDialog() {
+        _uiState.update { it.copy(showSetupDialog = true) }
+    }
+
+    fun closeSetupDialog() {
+        _uiState.update { it.copy(showSetupDialog = false) }
+    }
+
+    fun selectSubject(subjectId: String) {
+        _uiState.update { current ->
+            val subjectItem = current.currentSubjects.firstOrNull { it.id == subjectId }
+                ?: current.selectedSubject
             val updatedSessions = current.activeSessionId?.let { activeId ->
                 current.sessions.map { s ->
-                    if (s.id == activeId) s.copy(subject = subject) else s
+                    if (s.id == activeId) {
+                        s.copy(
+                            subjectId = subjectItem.id,
+                            subjectLabel = subjectItem.label
+                        )
+                    } else s
                 }
             } ?: current.sessions
-            current.copy(selectedSubject = subject, sessions = updatedSessions, errorMessage = null)
+            current.copy(
+                selectedSubjectId = subjectItem.id,
+                sessions = updatedSessions,
+                errorMessage = null
+            )
         }
         persistCurrentState()
     }
@@ -77,7 +133,7 @@ class AiStudyViewModel(
                 streamingText = "",
                 errorMessage = null,
                 lastFailedPrompt = null,
-                lastFailedSubject = null,
+                lastFailedSubjectId = null,
                 speakingMessageId = null
             )
         }
@@ -89,12 +145,12 @@ class AiStudyViewModel(
             val target = current.sessions.firstOrNull { it.id == sessionId }
             current.copy(
                 activeSessionId = target?.id ?: current.activeSessionId,
-                selectedSubject = target?.subject ?: current.selectedSubject,
+                selectedSubjectId = target?.subjectId ?: current.selectedSubjectId,
                 isTyping = false,
                 streamingText = "",
                 errorMessage = null,
                 lastFailedPrompt = null,
-                lastFailedSubject = null,
+                lastFailedSubjectId = null,
                 speakingMessageId = null
             )
         }
@@ -130,6 +186,7 @@ class AiStudyViewModel(
         if (_uiState.value.isTyping) return
         val currentState = _uiState.value
         val subject = currentState.selectedSubject
+        val profile = currentState.profile
         val cleanedDraft = draftTopic.trim()
         val lastContextTopic = currentState.activeMessages
             .lastOrNull { it.isFromUser }
@@ -139,7 +196,7 @@ class AiStudyViewModel(
         val focusTopic = when {
             cleanedDraft.isNotEmpty() -> cleanedDraft
             !lastContextTopic.isNullOrBlank() -> lastContextTopic
-            else -> "${subject.label} Form 1-4 core KCSE concepts"
+            else -> "${subject.label} ${profile.studentClass} core concepts"
         }
 
         val (displayText, modelPrompt) = when (tool) {
@@ -149,7 +206,7 @@ class AiStudyViewModel(
                 } else {
                     "Explain this ${subject.label} topic simply"
                 }
-                val prompt = "Explain \"$focusTopic\" for KCSE ${subject.label} in simple, easy English. " +
+                val prompt = "Explain \"$focusTopic\" for ${profile.curriculum.displayName} (${profile.studentClass}) ${subject.label} in simple, easy English. " +
                     "Break it down step-by-step, give 1 clear worked example, and end with 1 short practice question."
                 display to prompt
             }
@@ -157,9 +214,9 @@ class AiStudyViewModel(
                 val display = if (cleanedDraft.isNotEmpty()) {
                     "Give me a Quiz on: $cleanedDraft"
                 } else {
-                    "Give me a ${subject.label} KCSE Quiz"
+                    "Give me a ${subject.label} Quiz"
                 }
-                val prompt = "Create a short 3-question KCSE ${subject.label} revision quiz on \"$focusTopic\". " +
+                val prompt = "Create a short 3-question ${profile.curriculum.displayName} (${profile.studentClass}) revision quiz on \"$focusTopic\" for ${subject.label}. " +
                     "Use multiple-choice options A, B, C, D for each question, then put a clear Answer Key with 1-sentence explanations at the bottom."
                 display to prompt
             }
@@ -169,7 +226,7 @@ class AiStudyViewModel(
                 } else {
                     "Summarise this ${subject.label} topic"
                 }
-                val prompt = "Summarise \"$focusTopic\" for KCSE ${subject.label} in crisp, easy-to-memorise bullet points, " +
+                val prompt = "Summarise \"$focusTopic\" for ${profile.curriculum.displayName} (${profile.studentClass}) ${subject.label} in crisp, easy-to-memorise bullet points, " +
                     "key definitions or formulas, and 2 quick exam tips."
                 display to prompt
             }
@@ -186,7 +243,7 @@ class AiStudyViewModel(
         val state = _uiState.value
         val prompt = state.lastFailedPrompt ?: return
         if (state.isTyping) return
-        val subject = state.lastFailedSubject ?: state.selectedSubject
+        val subject = state.selectedSubject
         val sessionId = state.activeSessionId
         val historyBeforeRetry = state.activeMessages
             .dropLastWhile { it.isFromUser && it.text == prompt }
@@ -197,7 +254,6 @@ class AiStudyViewModel(
             historyForModel = historyBeforeRetry,
             displayText = prompt,
             modelPrompt = prompt,
-            appendUserMessage = false,
             toolTag = null
         )
     }
@@ -225,7 +281,9 @@ class AiStudyViewModel(
         val existingSession = state.sessions.firstOrNull { it.id == targetSessionId }
         val updatedSession = if (existingSession != null) {
             existingSession.copy(
-                subject = subject,
+                subjectId = subject.id,
+                subjectLabel = subject.label,
+                curriculum = state.profile.curriculum,
                 messages = existingSession.messages + userMsg,
                 updatedAtMs = now
             )
@@ -238,7 +296,9 @@ class AiStudyViewModel(
             AiStudySession(
                 id = targetSessionId,
                 title = sessionTitle,
-                subject = subject,
+                subjectId = subject.id,
+                subjectLabel = subject.label,
+                curriculum = state.profile.curriculum,
                 messages = listOf(userMsg),
                 updatedAtMs = now
             )
@@ -253,7 +313,7 @@ class AiStudyViewModel(
                 streamingText = "",
                 errorMessage = null,
                 lastFailedPrompt = null,
-                lastFailedSubject = null
+                lastFailedSubjectId = null
             )
         }
         persistCurrentState()
@@ -264,18 +324,16 @@ class AiStudyViewModel(
             historyForModel = historyBeforePrompt,
             displayText = displayText,
             modelPrompt = modelPrompt,
-            appendUserMessage = false,
             toolTag = toolTag
         )
     }
 
     private fun executeAiRequest(
         sessionId: String?,
-        subject: AiStudySubject,
+        subject: AiStudySubjectItem,
         historyForModel: List<AiStudyMessage>,
         displayText: String,
         modelPrompt: String,
-        appendUserMessage: Boolean,
         toolTag: String?
     ) {
         val resolvedSessionId = sessionId ?: return
@@ -289,7 +347,9 @@ class AiStudyViewModel(
                 )
             }
             try {
+                val profile = _uiState.value.profile
                 val reply = tutorClient.streamReply(
+                    profile = profile,
                     subject = subject,
                     history = historyForModel,
                     userPrompt = modelPrompt,
@@ -332,7 +392,7 @@ class AiStudyViewModel(
                         streamingText = "",
                         errorMessage = null,
                         lastFailedPrompt = null,
-                        lastFailedSubject = null
+                        lastFailedSubjectId = null
                     )
                 }
                 persistCurrentState()
@@ -344,7 +404,7 @@ class AiStudyViewModel(
                         streamingText = "",
                         errorMessage = "Connection timed out on slow internet. Tap Retry when ready.",
                         lastFailedPrompt = displayText,
-                        lastFailedSubject = subject
+                        lastFailedSubjectId = subject.id
                     )
                 }
             } catch (e: CancellationException) {
@@ -358,7 +418,7 @@ class AiStudyViewModel(
                         errorMessage = e.localizedMessage?.takeIf { msg -> msg.isNotBlank() }
                             ?: "Unable to reach AI Study right now. Please check your internet and try again.",
                         lastFailedPrompt = displayText,
-                        lastFailedSubject = subject
+                        lastFailedSubjectId = subject.id
                     )
                 }
             }
@@ -368,9 +428,10 @@ class AiStudyViewModel(
     private fun persistCurrentState() {
         val current = _uiState.value
         historyStore.save(
+            profile = current.profile,
             sessions = current.sessions,
             voiceEnabled = current.voiceEnabled,
-            selectedSubject = current.selectedSubject
+            selectedSubjectId = current.selectedSubjectId
         )
     }
 

@@ -57,14 +57,17 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Summarize
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -104,9 +107,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.example.ai.AiStudyCountry
+import com.example.ai.AiStudyCurriculum
 import com.example.ai.AiStudyMessage
 import com.example.ai.AiStudySession
-import com.example.ai.AiStudySubject
+import com.example.ai.AiStudySubjectItem
 import com.example.ai.AiStudyTool
 import com.example.ai.AiStudyViewModel
 import com.example.ai.stripMarkdownForSpeech
@@ -141,17 +146,16 @@ fun AiStudyScreen(
     val currentViewModel by rememberUpdatedState(viewModel)
     val currentVoiceEnabled by rememberUpdatedState(state.voiceEnabled)
 
-    // Kenyan-friendly TextToSpeech setup (safe no-op if engine unavailable in headless/test runs)
     val tts = remember(context) {
         var instance: TextToSpeech? = null
         runCatching {
             instance = TextToSpeech(context.applicationContext) { status ->
                 if (status == TextToSpeech.SUCCESS) {
                     val engine = instance ?: return@TextToSpeech
-                    val keLocale = Locale.Builder().setLanguage("en").setRegion("KE").build()
-                    val keResult = engine.setLanguage(keLocale)
-                    if (keResult == TextToSpeech.LANG_MISSING_DATA ||
-                        keResult == TextToSpeech.LANG_NOT_SUPPORTED
+                    val defaultLocale = Locale.getDefault()
+                    val langResult = engine.setLanguage(defaultLocale)
+                    if (langResult == TextToSpeech.LANG_MISSING_DATA ||
+                        langResult == TextToSpeech.LANG_NOT_SUPPORTED
                     ) {
                         val ukResult = engine.setLanguage(Locale.UK)
                         if (ukResult == TextToSpeech.LANG_MISSING_DATA ||
@@ -160,8 +164,8 @@ fun AiStudyScreen(
                             engine.setLanguage(Locale.US)
                         }
                     }
-                    engine.setSpeechRate(0.95f)
-                    engine.setPitch(1.02f)
+                    engine.setSpeechRate(0.96f)
+                    engine.setPitch(1.0f)
                     ttsReady = true
                 }
             }
@@ -212,7 +216,6 @@ fun AiStudyScreen(
         }
     }
 
-    // Automatically read out newly completed AI answers when Voice is ON
     val latestAiMessage = state.activeMessages.lastOrNull { !it.isFromUser }
     LaunchedEffect(latestAiMessage?.id, state.isTyping) {
         val msg = latestAiMessage ?: return@LaunchedEffect
@@ -224,7 +227,6 @@ fun AiStudyScreen(
         }
     }
 
-    // SpeechRecognizer for voice questions
     val speechRecognizer = remember(context) {
         runCatching {
             if (SpeechRecognizer.isRecognitionAvailable(context)) {
@@ -301,9 +303,9 @@ fun AiStudyScreen(
 
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-KE")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Ask your KCSE question...")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Ask your question...")
         }
         isListening = true
         runCatching {
@@ -403,15 +405,23 @@ fun AiStudyScreen(
                             Spacer(modifier = Modifier.width(6.dp))
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = LyvelSunsetCoral.copy(alpha = 0.16f)
+                                color = LyvelSunsetCoral.copy(alpha = 0.16f),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { viewModel.openSetupDialog() }
+                                    .testTag("ai_study_profile_badge")
                             ) {
-                                Text(
-                                    text = "KCSE",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = LyvelSunsetCoral,
-                                    fontWeight = FontWeight.Bold,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
+                                ) {
+                                    Text(
+                                        text = "${state.profile.curriculum.shortLabel} • ${state.profile.studentClass} ${state.profile.country.flag}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = LyvelSunsetCoral,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                             if (!isOnline) {
                                 Spacer(modifier = Modifier.width(6.dp))
@@ -424,7 +434,7 @@ fun AiStudyScreen(
                             }
                         }
                         Text(
-                            text = if (state.isTyping) "AI is typing..." else "Step-by-step tutor for Kenyan students",
+                            text = if (state.isTyping) "AI is typing..." else "${state.profile.curriculum.displayName} Tutor • ${state.profile.country.displayName}",
                             style = MaterialTheme.typography.bodySmall,
                             color = if (state.isTyping) LyvelSunsetCoral else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -501,14 +511,14 @@ fun AiStudyScreen(
                     }
                 }
 
-                // KCSE Subject Selector Row
+                // Curriculum-based Subject Selector Row
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    items(AiStudySubject.entries, key = { it.name }) { subject ->
-                        val selected = state.selectedSubject == subject
+                    items(state.currentSubjects, key = { it.id }) { subject ->
+                        val selected = state.selectedSubjectId == subject.id
                         Surface(
                             shape = RoundedCornerShape(18.dp),
                             color = if (selected) LyvelSunsetCoral else MaterialTheme.colorScheme.surfaceVariant,
@@ -518,8 +528,8 @@ fun AiStudyScreen(
                             ),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(18.dp))
-                                .clickable { viewModel.selectSubject(subject) }
-                                .testTag("ai_subject_${subject.name.lowercase()}")
+                                .clickable { viewModel.selectSubject(subject.id) }
+                                .testTag("ai_subject_${subject.id}")
                         ) {
                             Text(
                                 text = subject.label,
@@ -544,6 +554,7 @@ fun AiStudyScreen(
             if (messages.isEmpty() && !state.isTyping) {
                 AiStudyWelcomeEmptyState(
                     selectedSubject = state.selectedSubject,
+                    curriculum = state.profile.curriculum,
                     onSampleQuestionClick = { prompt ->
                         viewModel.sendQuestion(prompt)
                     },
@@ -832,6 +843,20 @@ fun AiStudyScreen(
         }
     }
 
+    if (state.showSetupDialog) {
+        AiStudySetupModal(
+            currentProfile = state.profile,
+            onSave = { country, curriculum, studentClass ->
+                viewModel.updateProfile(country, curriculum, studentClass)
+            },
+            onDismiss = {
+                if (state.profile.isConfigured) {
+                    viewModel.closeSetupDialog()
+                }
+            }
+        )
+    }
+
     if (showHistorySheet) {
         ModalBottomSheet(
             onDismissRequest = { showHistorySheet = false },
@@ -857,6 +882,259 @@ fun AiStudyScreen(
             )
         }
     }
+}
+
+@Composable
+private fun AiStudySetupModal(
+    currentProfile: com.example.ai.AiStudyProfile,
+    onSave: (AiStudyCountry, AiStudyCurriculum, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selectedCountry by remember { mutableStateOf(currentProfile.country) }
+    var selectedCurriculum by remember { mutableStateOf(currentProfile.curriculum) }
+    var selectedClass by remember { mutableStateOf(currentProfile.studentClass) }
+    var classCategoryIndex by remember { mutableStateOf(0) }
+
+    val formClasses = remember { listOf("Form 1", "Form 2", "Form 3", "Form 4") }
+    val gradeClasses = remember {
+        listOf("Grade 7", "Grade 8", "Grade 9", "Grade 10", "Grade 11", "Grade 12")
+    }
+    val yearClasses = remember {
+        listOf("Year 7", "Year 8", "Year 9", "Year 10", "Year 11", "Year 12", "Year 13")
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.School,
+                    contentDescription = null,
+                    tint = LyvelSunsetCoral,
+                    modifier = Modifier.size(24.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Set Up Your AI Study",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .testTag("ai_study_setup_dialog")
+            ) {
+                Text(
+                    text = "Personalize your AI tutor for your country, curriculum, and class level.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // 1. Choose Country
+                Text(
+                    text = "1. Choose Your Country",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = LyvelSunsetCoral
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ai_country_picker")
+                ) {
+                    items(AiStudyCountry.entries) { country ->
+                        val isSelected = selectedCountry == country
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isSelected) LyvelSunsetCoral else MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSelected) LyvelSunsetCoral else MaterialTheme.colorScheme.outline
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    selectedCountry = country
+                                    selectedCurriculum = country.recommendedCurriculum
+                                    selectedClass = country.recommendedCurriculum.defaultClass
+                                }
+                                .testTag("country_option_${country.name.lowercase()}")
+                        ) {
+                            Text(
+                                text = "${country.flag} ${country.displayName}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // 2. Choose Curriculum
+                Text(
+                    text = "2. Choose Your Curriculum",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = LyvelSunsetCoral
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ai_curriculum_picker")
+                ) {
+                    items(AiStudyCurriculum.entries) { curriculum ->
+                        val isSelected = selectedCurriculum == curriculum
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isSelected) LyvelSunsetCoral else MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSelected) LyvelSunsetCoral else MaterialTheme.colorScheme.outline
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    selectedCurriculum = curriculum
+                                    selectedClass = curriculum.defaultClass
+                                }
+                                .testTag("curriculum_option_${curriculum.name.lowercase()}")
+                        ) {
+                            Text(
+                                text = curriculum.displayName,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // 3. Choose Class
+                Text(
+                    text = "3. Choose Your Class",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = LyvelSunsetCoral
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    listOf("Form 1-4", "Grade 7-12", "Year 7-13").forEachIndexed { index, label ->
+                        val isTabSelected = classCategoryIndex == index
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isTabSelected) {
+                                LyvelSunsetCoral.copy(alpha = 0.2f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (isTabSelected) LyvelSunsetCoral else MaterialTheme.colorScheme.outline
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { classCategoryIndex = index }
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (isTabSelected) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isTabSelected) LyvelSunsetCoral else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                val activeClassOptions = when (classCategoryIndex) {
+                    0 -> formClasses
+                    1 -> gradeClasses
+                    else -> yearClasses
+                }
+
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ai_class_picker")
+                ) {
+                    items(activeClassOptions) { cls ->
+                        val isSelected = selectedClass == cls
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isSelected) LyvelSunsetCoral else MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSelected) LyvelSunsetCoral else MaterialTheme.colorScheme.outline
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { selectedClass = cls }
+                                .testTag("class_option_${cls.lowercase().replace(" ", "_")}")
+                        ) {
+                            Text(
+                                text = cls,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(selectedCountry, selectedCurriculum, selectedClass) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = LyvelSunsetCoral,
+                    contentColor = Color.White
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("ai_setup_save_button")
+            ) {
+                Text(
+                    text = "Start Studying",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        dismissButton = if (currentProfile.isConfigured) {
+            {
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        } else null
+    )
 }
 
 @Composable
@@ -899,7 +1177,8 @@ private fun StudyToolActionChip(
 
 @Composable
 private fun AiStudyWelcomeEmptyState(
-    selectedSubject: AiStudySubject,
+    selectedSubject: AiStudySubjectItem,
+    curriculum: AiStudyCurriculum,
     onSampleQuestionClick: (String) -> Unit,
     onToolClick: (AiStudyTool) -> Unit
 ) {
@@ -926,14 +1205,14 @@ private fun AiStudyWelcomeEmptyState(
         }
         Spacer(modifier = Modifier.height(12.dp))
         Text(
-            text = "Jambo! Ready to revise ${selectedSubject.label}?",
+            text = "Hello! Ready to study ${selectedSubject.label}?",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onBackground
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "Type or tap the Mic to ask any KCSE question. I explain step-by-step in simple English, give examples, and quiz you.",
+            text = "Type or tap the Mic to ask any question. I explain step-by-step in simple English, give examples, and quiz you.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -1352,7 +1631,7 @@ private fun AiStudyHistorySheetContent(
                                 )
                                 Spacer(modifier = Modifier.height(3.dp))
                                 Text(
-                                    text = "${session.subject.label} • ${session.messages.size} msgs • ${dateFormatter.format(Date(session.updatedAtMs))}",
+                                    text = "${session.subjectLabel} • ${session.messages.size} msgs • ${dateFormatter.format(Date(session.updatedAtMs))}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

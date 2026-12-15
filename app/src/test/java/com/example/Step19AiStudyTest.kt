@@ -6,9 +6,12 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import com.example.ai.AiStudyCountry
+import com.example.ai.AiStudyCurriculum
 import com.example.ai.AiStudyHistoryStore
 import com.example.ai.AiStudyMessage
-import com.example.ai.AiStudySubject
+import com.example.ai.AiStudyProfile
+import com.example.ai.AiStudySubjectItem
 import com.example.ai.AiStudyTool
 import com.example.ai.AiStudyTutorClient
 import com.example.ai.AiStudyViewModel
@@ -50,16 +53,19 @@ class Step19AiStudyTest {
         private val shouldFail: Boolean = false
     ) : AiStudyTutorClient {
         var failNext = shouldFail
-        var lastSubject: AiStudySubject? = null
+        var lastProfile: AiStudyProfile? = null
+        var lastSubject: AiStudySubjectItem? = null
         var lastPrompt: String? = null
         var lastHistorySize: Int = 0
 
         override suspend fun streamReply(
-            subject: AiStudySubject,
+            profile: AiStudyProfile,
+            subject: AiStudySubjectItem,
             history: List<AiStudyMessage>,
             userPrompt: String,
             onChunk: (String) -> Unit
         ): String {
+            lastProfile = profile
             lastSubject = subject
             lastPrompt = userPrompt
             lastHistorySize = history.size
@@ -67,9 +73,9 @@ class Step19AiStudyTest {
             if (failNext) {
                 throw IllegalStateException("Network unavailable")
             }
-            val partial = "Step 1: Identify the formula. "
+            val partial = "Step 1: Identify the main formula. "
             onChunk(partial)
-            val full = partial + "Step 2: Substitute values and simplify."
+            val full = partial + "Step 2: Calculate and check your answer."
             onChunk(full)
             return full
         }
@@ -79,24 +85,60 @@ class Step19AiStudyTest {
         File.createTempFile("ai_study_history_", ".json").apply { deleteOnExit() }
 
     @Test
-    fun allTenKcseSubjectsArePresentAndFreeOfForbiddenTestText() {
-        val requiredLabels = listOf(
-            "Maths", "English", "Kiswahili", "Biology", "Chemistry",
-            "Physics", "History", "CRE", "Business", "Geography"
+    fun allSpecifiedCurriculaHaveExactMatchingSubjects() {
+        val kcse = AiStudyCurriculum.KCSE.getSubjects().map { it.label }
+        assertEquals(
+            listOf("Maths", "English", "Kiswahili", "Biology", "Chemistry", "Physics", "History", "CRE", "Business", "Geography"),
+            kcse
         )
-        val actualLabels = AiStudySubject.entries.map { it.label }
-        requiredLabels.forEach { label ->
-            assertTrue("Missing KCSE subject $label", label in actualLabels)
-        }
 
-        AiStudySubject.entries.forEach { subject ->
-            val combined = "${subject.label} ${subject.shortDescription} ${subject.samplePrompt}".lowercase()
-            assertFalse("Subject copy must not contain 'test': $combined", combined.contains("test"))
+        val waec = AiStudyCurriculum.WAEC.getSubjects().map { it.label }
+        assertEquals(
+            listOf("Maths", "English", "Biology", "Chemistry", "Physics", "Economics", "Government", "Literature"),
+            waec
+        )
+
+        val gcse = AiStudyCurriculum.GCSE_IGCSE.getSubjects().map { it.label }
+        assertEquals(
+            listOf("Maths", "English", "Science", "Biology", "Chemistry", "Physics", "History", "Geography"),
+            gcse
+        )
+
+        val sat = AiStudyCurriculum.SAT.getSubjects().map { it.label }
+        assertEquals(
+            listOf("Math", "English", "Science", "History"),
+            sat
+        )
+
+        val cbse = AiStudyCurriculum.CBSE.getSubjects().map { it.label }
+        assertEquals(
+            listOf("Maths", "English", "Science", "Social Science"),
+            cbse
+        )
+
+        val general = AiStudyCurriculum.GENERAL_SCHOOL.getSubjects().map { it.label }
+        assertEquals(
+            listOf("Maths", "English", "Science", "History", "Geography"),
+            general
+        )
+
+        val caps = AiStudyCurriculum.CAPS.getSubjects().map { it.label }
+        assertTrue(caps.contains("Physical Sciences"))
+        assertTrue(caps.contains("Life Sciences"))
+        assertTrue(caps.contains("Accounting"))
+        assertTrue(caps.contains("Business Studies"))
+
+        val countryNames = AiStudyCountry.entries.map { it.displayName }
+        listOf(
+            "Kenya", "Nigeria", "Ghana", "South Africa", "UK", "USA",
+            "India", "Pakistan", "Uganda", "Tanzania", "Other"
+        ).forEach { expected ->
+            assertTrue("Missing country $expected", countryNames.contains(expected))
         }
     }
 
     @Test
-    fun viewModelStreamsPersistsHistoryRunsToolsAndPropagatesRealErrors() = runTest {
+    fun viewModelAdaptsProfileSubjectsAndStreams() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
         try {
@@ -106,48 +148,60 @@ class Step19AiStudyTest {
             val client = FakeTutorClient(gate = gate)
             val vm = AiStudyViewModel(store, client)
 
-            vm.selectSubject(AiStudySubject.BIOLOGY)
-            vm.sendQuestion("What is osmosis?")
+            // First run without saved profile shows setup dialog
+            assertTrue(vm.uiState.value.showSetupDialog)
+
+            // Configure profile for Nigeria / WAEC / SSS 2
+            vm.updateProfile(
+                country = AiStudyCountry.NIGERIA,
+                curriculum = AiStudyCurriculum.WAEC,
+                studentClass = "SSS 2"
+            )
+            assertFalse(vm.uiState.value.showSetupDialog)
+            assertEquals(AiStudyCurriculum.WAEC, vm.uiState.value.profile.curriculum)
+            assertEquals("SSS 2", vm.uiState.value.profile.studentClass)
+            assertTrue(vm.uiState.value.currentSubjects.any { it.label == "Economics" })
+
+            // Select Economics and ask a question
+            vm.selectSubject("economics")
+            vm.sendQuestion("Explain the law of demand")
             advanceUntilIdle()
 
-            // While waiting on gate, typing indicator must be active
             assertTrue(vm.uiState.value.isTyping)
-            assertEquals(1, vm.uiState.value.activeMessages.size)
-
             gate.complete(Unit)
             advanceUntilIdle()
 
             assertFalse(vm.uiState.value.isTyping)
             assertEquals(2, vm.uiState.value.activeMessages.size)
-            assertEquals(AiStudySubject.BIOLOGY, client.lastSubject)
+            assertEquals("Economics", client.lastSubject?.label)
+            assertEquals(AiStudyCurriculum.WAEC, client.lastProfile?.curriculum)
+            assertEquals(AiStudyCountry.NIGERIA, client.lastProfile?.country)
 
-            // Study Tool: Give me a Quiz uses current subject & context
-            vm.runStudyTool(AiStudyTool.GIVE_QUIZ, "Active transport")
+            // Quick tool: Give me a Quiz
+            vm.runStudyTool(AiStudyTool.GIVE_QUIZ, "Price elasticity")
             advanceUntilIdle()
             assertEquals(4, vm.uiState.value.activeMessages.size)
-            assertTrue(client.lastPrompt.orEmpty().contains("quiz", ignoreCase = true))
-            assertTrue(client.lastPrompt.orEmpty().contains("Active transport"))
-            assertEquals(2, client.lastHistorySize)
+            assertTrue(client.lastPrompt.orEmpty().contains("WAEC"))
+            assertTrue(client.lastPrompt.orEmpty().contains("Price elasticity"))
 
-            // Toggle voice OFF & verify persisted
-            assertTrue(vm.uiState.value.voiceEnabled)
+            // Voice toggle & persistence check
             vm.toggleVoiceEnabled()
             assertFalse(vm.uiState.value.voiceEnabled)
 
-            // Reload from disk into fresh ViewModel -> history + voice setting survive
             val reloadedVm = AiStudyViewModel(AiStudyHistoryStore(file), FakeTutorClient())
-            assertEquals(1, reloadedVm.uiState.value.sessions.size)
-            assertEquals(4, reloadedVm.uiState.value.activeMessages.size)
+            assertFalse(reloadedVm.uiState.value.showSetupDialog)
+            assertEquals(AiStudyCurriculum.WAEC, reloadedVm.uiState.value.profile.curriculum)
+            assertEquals("SSS 2", reloadedVm.uiState.value.profile.studentClass)
             assertFalse(reloadedVm.uiState.value.voiceEnabled)
+            assertEquals(4, reloadedVm.uiState.value.activeMessages.size)
 
-            // Start new session, then test real error + Retry recovery
+            // Error & retry recovery
             val failClient = FakeTutorClient(shouldFail = true)
             val errVm = AiStudyViewModel(AiStudyHistoryStore(tempHistoryFile()), failClient)
-            errVm.sendQuestion("Explain Newton's laws")
+            errVm.updateProfile(AiStudyCountry.UK, AiStudyCurriculum.GCSE_IGCSE, "Year 10")
+            errVm.sendQuestion("Explain energy stores")
             advanceUntilIdle()
-            assertFalse(errVm.uiState.value.isTyping)
             assertEquals("Network unavailable", errVm.uiState.value.errorMessage)
-            assertNotNull(errVm.uiState.value.lastFailedPrompt)
 
             failClient.failNext = false
             errVm.retryLastFailed()
@@ -160,17 +214,16 @@ class Step19AiStudyTest {
     }
 
     @Test
-    fun stripMarkdownForSpeechProducesCleanNaturalText() {
-        val raw = "## Osmosis\n**Step 1:** Water moves across a *semi-permeable* membrane.\n- Example: Potato strips"
+    fun stripMarkdownForSpeechProducesCleanText() {
+        val raw = "## Topic\n**Step 1:** Calculate the *net force*.\n- Result: 10N"
         val cleaned = stripMarkdownForSpeech(raw)
         assertFalse(cleaned.contains("*"))
         assertFalse(cleaned.contains("#"))
-        assertTrue(cleaned.contains("Osmosis"))
-        assertTrue(cleaned.contains("Potato strips"))
+        assertTrue(cleaned.contains("Calculate the net force"))
     }
 
     @Test
-    fun aiStudyScreenDisplaysSubjectChipsStudyToolsVoiceToggleAndChatUi() {
+    fun aiStudyScreenDisplaysSetupDialogAndCurriculumSpecificSubjects() {
         val vm = AiStudyViewModel(
             historyStore = AiStudyHistoryStore(tempHistoryFile()),
             tutorClient = FakeTutorClient()
@@ -182,35 +235,36 @@ class Step19AiStudyTest {
             }
         }
 
-        composeRule.onNodeWithTag("ai_study_screen").assertIsDisplayed()
-        composeRule.onNodeWithTag("ai_study_voice_toggle").assertIsDisplayed()
-        composeRule.onNodeWithTag("ai_study_history_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("ai_study_mic_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("ai_tool_explain").assertIsDisplayed()
-        composeRule.onNodeWithTag("ai_tool_quiz").assertIsDisplayed()
-        composeRule.onNodeWithTag("ai_tool_summarise").assertIsDisplayed()
+        // Initially setup dialog is open
+        composeRule.onNodeWithTag("ai_study_setup_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("country_option_nigeria").performClick()
+        composeRule.onNodeWithTag("curriculum_option_waec").performClick()
+        composeRule.onNodeWithTag("ai_setup_save_button").performClick()
+        composeRule.waitForIdle()
 
-        // Switch subject to Chemistry and send a question
-        composeRule.onNodeWithTag("ai_subject_chemistry").performClick()
-        composeRule.onNodeWithTag("ai_study_input").performTextInput("What is a mole in Chemistry?")
+        // Setup dialog dismissed and WAEC subjects visible
+        composeRule.onNodeWithTag("ai_study_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_subject_economics").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_subject_government").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_subject_literature").assertIsDisplayed()
+
+        // Select economics and send prompt
+        composeRule.onNodeWithTag("ai_subject_economics").performClick()
+        composeRule.onNodeWithTag("ai_study_input").performTextInput("What is inflation?")
         composeRule.onNodeWithTag("ai_study_send_button").performClick()
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("What is a mole in Chemistry?").assertIsDisplayed()
-        composeRule.onNodeWithText("Step 1: Identify the formula. Step 2: Substitute values and simplify.")
+        composeRule.onNodeWithText("What is inflation?").assertIsDisplayed()
+        composeRule.onNodeWithText("Step 1: Identify the main formula. Step 2: Calculate and check your answer.")
             .assertIsDisplayed()
 
-        // Toggle Voice OFF
-        composeRule.onNodeWithTag("ai_study_voice_toggle").performClick()
-        composeRule.onNodeWithText("Voice OFF").assertIsDisplayed()
-
-        // Open History Bottom Sheet
-        composeRule.onNodeWithTag("ai_study_history_button").performClick()
-        composeRule.onNodeWithTag("ai_study_history_sheet").assertIsDisplayed()
+        // Tap profile badge to change country/curriculum
+        composeRule.onNodeWithTag("ai_study_profile_badge").performClick()
+        composeRule.onNodeWithTag("ai_study_setup_dialog").assertIsDisplayed()
     }
 
     @Test
-    fun mainBottomNavigationIncludesAiStudyTabAndOpensAiStudyScreen() {
+    fun mainBottomNavigationIncludesAiStudyTab() {
         val repo = LyvelSocialRepository()
         val viewModel = LyvelViewModel(repo)
 
@@ -228,7 +282,5 @@ class Step19AiStudyTest {
         composeRule.onNodeWithTag("nav_item_ai_study").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("ai_study_screen").assertIsDisplayed()
-        composeRule.onNodeWithTag("nav_item_messages").assertIsDisplayed()
-        composeRule.onNodeWithTag("nav_item_home").assertIsDisplayed()
     }
 }

@@ -12,9 +12,10 @@ private const val MAX_PERSISTED_SESSIONS = 30
 private const val MAX_PERSISTED_MESSAGES_PER_SESSION = 60
 
 data class AiStudyPersistedData(
+    val profile: AiStudyProfile = AiStudyProfile(),
     val sessions: List<AiStudySession> = emptyList(),
     val voiceEnabled: Boolean = true,
-    val selectedSubject: AiStudySubject = AiStudySubject.MATHS
+    val selectedSubjectId: String = "maths"
 )
 
 class AiStudyHistoryStore(
@@ -28,17 +29,32 @@ class AiStudyHistoryStore(
         }
         return try {
             val root = JSONObject(historyFile.readText())
+            val country = AiStudyCountry.fromNameOrNull(root.optString("country"))
+                ?: AiStudyCountry.KENYA
+            val curriculum = AiStudyCurriculum.fromNameOrNull(root.optString("curriculum"))
+                ?: country.recommendedCurriculum
+            val studentClass = root.optString("studentClass").ifBlank { curriculum.defaultClass }
+            val isConfigured = root.optBoolean("isConfigured", false)
+
+            val profile = AiStudyProfile(
+                country = country,
+                curriculum = curriculum,
+                studentClass = studentClass,
+                isConfigured = isConfigured
+            )
+
             val voiceEnabled = root.optBoolean("voiceEnabled", true)
-            val selectedSubject = AiStudySubject.fromNameOrNull(root.optString("selectedSubject"))
-                ?: AiStudySubject.MATHS
+            val selectedSubjectId = root.optString("selectedSubjectId").ifBlank { "maths" }
             val sessionsJson = root.optJSONArray("sessions") ?: JSONArray()
             val sessions = buildList {
                 for (i in 0 until sessionsJson.length()) {
                     val obj = sessionsJson.optJSONObject(i) ?: continue
                     val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
-                    val title = obj.optString("title").ifBlank { "KCSE Study Session" }
-                    val subject = AiStudySubject.fromNameOrNull(obj.optString("subject"))
-                        ?: AiStudySubject.ALL_KCSE
+                    val title = obj.optString("title").ifBlank { "Study Session" }
+                    val subjectId = obj.optString("subjectId").ifBlank { "maths" }
+                    val subjectLabel = obj.optString("subjectLabel").ifBlank { "Maths" }
+                    val sessionCurriculum = AiStudyCurriculum.fromNameOrNull(obj.optString("curriculum"))
+                        ?: curriculum
                     val updatedAtMs = obj.optLong("updatedAtMs", 0L)
                     val msgsArr = obj.optJSONArray("messages") ?: JSONArray()
                     val messages = buildList {
@@ -53,7 +69,7 @@ class AiStudyHistoryStore(
                                     isFromUser = m.optBoolean("isFromUser", true),
                                     text = text,
                                     timestampMs = m.optLong("timestampMs", 0L),
-                                    subjectLabel = m.optString("subjectLabel").ifBlank { subject.label },
+                                    subjectLabel = m.optString("subjectLabel").ifBlank { subjectLabel },
                                     toolTag = m.optString("toolTag").takeIf { it.isNotBlank() }
                                 )
                             )
@@ -64,7 +80,9 @@ class AiStudyHistoryStore(
                             AiStudySession(
                                 id = id,
                                 title = title,
-                                subject = subject,
+                                subjectId = subjectId,
+                                subjectLabel = subjectLabel,
+                                curriculum = sessionCurriculum,
                                 messages = messages,
                                 updatedAtMs = updatedAtMs
                             )
@@ -73,9 +91,10 @@ class AiStudyHistoryStore(
                 }
             }
             AiStudyPersistedData(
+                profile = profile,
                 sessions = sessions.sortedByDescending { it.updatedAtMs },
                 voiceEnabled = voiceEnabled,
-                selectedSubject = selectedSubject
+                selectedSubjectId = selectedSubjectId
             )
         } catch (e: Exception) {
             Log.w(TAG, "Failed to read AI Study history: ${e.message}")
@@ -84,9 +103,10 @@ class AiStudyHistoryStore(
     }
 
     fun save(
+        profile: AiStudyProfile,
         sessions: List<AiStudySession>,
         voiceEnabled: Boolean,
-        selectedSubject: AiStudySubject
+        selectedSubjectId: String
     ) {
         try {
             historyFile.parentFile?.mkdirs()
@@ -99,7 +119,9 @@ class AiStudyHistoryStore(
                     val sessionObj = JSONObject().apply {
                         put("id", session.id)
                         put("title", session.title)
-                        put("subject", session.subject.name)
+                        put("subjectId", session.subjectId)
+                        put("subjectLabel", session.subjectLabel)
+                        put("curriculum", session.curriculum.name)
                         put("updatedAtMs", session.updatedAtMs)
                         val msgsArray = JSONArray()
                         session.messages.takeLast(MAX_PERSISTED_MESSAGES_PER_SESSION).forEach { msg ->
@@ -122,8 +144,12 @@ class AiStudyHistoryStore(
                 }
 
             val root = JSONObject().apply {
+                put("country", profile.country.name)
+                put("curriculum", profile.curriculum.name)
+                put("studentClass", profile.studentClass)
+                put("isConfigured", profile.isConfigured)
                 put("voiceEnabled", voiceEnabled)
-                put("selectedSubject", selectedSubject.name)
+                put("selectedSubjectId", selectedSubjectId)
                 put("sessions", sessionsArray)
             }
             historyFile.writeText(root.toString())

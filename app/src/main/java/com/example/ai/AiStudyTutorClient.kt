@@ -39,7 +39,8 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
 
 interface AiStudyTutorClient {
     suspend fun streamReply(
-        subject: AiStudySubject,
+        profile: AiStudyProfile,
+        subject: AiStudySubjectItem,
         history: List<AiStudyMessage>,
         userPrompt: String,
         onChunk: (String) -> Unit
@@ -51,11 +52,11 @@ class FirebaseAiStudyTutorClient : AiStudyTutorClient {
     private val sharedSystemInstruction: Content by lazy {
         content {
             text(
-                "You are LYVEL AI Study, a warm, encouraging Kenyan KCSE tutor for secondary school students (Form 1 to Form 4). " +
-                    "Answer in simple, easy English (or clear Kiswahili when the student selects Kiswahili or asks in Kiswahili). " +
-                    "Explain every concept step-by-step using short numbered steps and clear examples relevant to Kenyan students. " +
-                    "Unless the student asked for a quiz or summary, include a helpful worked example and end with 1 short practice question so they can check understanding. " +
-                    "Keep replies well-structured and concise so they load fast on low mobile data connections."
+                "You are LYVEL AI Study, a warm, patient, and encouraging personal tutor for students worldwide. " +
+                    "Answer in simple, easy-to-understand English (or in the language of the subject being studied, such as Kiswahili, when requested). " +
+                    "Explain every concept step-by-step using clear numbered steps, relevant examples, and concise explanations matched to the student's curriculum and class level. " +
+                    "Unless the student asked specifically for a quiz or summary, include a helpful worked example and conclude with 1 short practice question so they can check their understanding. " +
+                    "Keep replies well-structured and concise so they load fast on mobile devices and low data connections."
             )
         }
     }
@@ -116,7 +117,8 @@ class FirebaseAiStudyTutorClient : AiStudyTutorClient {
     }
 
     override suspend fun streamReply(
-        subject: AiStudySubject,
+        profile: AiStudyProfile,
+        subject: AiStudySubjectItem,
         history: List<AiStudyMessage>,
         userPrompt: String,
         onChunk: (String) -> Unit
@@ -129,7 +131,7 @@ class FirebaseAiStudyTutorClient : AiStudyTutorClient {
                 }
             }
 
-        val scopedPrompt = "[KCSE Subject: ${subject.label}]\n$userPrompt"
+        val scopedPrompt = "[Student Profile: Country: ${profile.country.displayName}, Curriculum: ${profile.curriculum.displayName}, Class: ${profile.studentClass}, Subject: ${subject.label}]\n$userPrompt"
 
         val reply = runWithFallback { model ->
             val chat = model.startChat(history = chatHistory)
