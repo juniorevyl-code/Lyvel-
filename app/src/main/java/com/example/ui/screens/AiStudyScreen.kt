@@ -23,22 +23,28 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -54,11 +60,11 @@ import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.School
@@ -79,6 +85,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -101,10 +108,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -351,226 +367,553 @@ fun AiStudyScreen(
 
     val messages = state.activeMessages
     val listState = rememberLazyListState()
-    LaunchedEffect(messages.size, state.isTyping, state.streamingText.length) {
-        val totalItems = messages.size + if (state.isTyping) 1 else 0
-        if (totalItems > 0) {
-            scope.launch {
-                runCatching { listState.animateScrollToItem(totalItems - 1) }
+    val subjectListState = rememberLazyListState()
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val totalChatListItems = messages.size + (if (state.isTyping) 1 else 0) + 1 // +1 for bottom anchor
+
+    LaunchedEffect(
+        messages.size,
+        state.isTyping,
+        state.streamingText.length,
+        state.activeSessionId,
+        imeBottomPx
+    ) {
+        if (messages.isNotEmpty() || state.isTyping) {
+            val targetIndex = (totalChatListItems - 1).coerceAtLeast(0)
+            runCatching {
+                if (imeBottomPx > 0 || state.streamingText.isNotEmpty()) {
+                    listState.scrollToItem(targetIndex)
+                } else {
+                    listState.animateScrollToItem(targetIndex)
+                }
             }
         }
     }
 
-    Column(
+    LaunchedEffect(state.selectedSubjectId, state.currentSubjects) {
+        val selectedIndex = state.currentSubjects.indexOfFirst { it.id == state.selectedSubjectId }
+        if (selectedIndex >= 0) {
+            runCatching { subjectListState.animateScrollToItem(selectedIndex) }
+        }
+    }
+
+    Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        containerColor = MaterialTheme.colorScheme.background,
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
-            .imePadding()
-            .testTag("ai_study_screen")
-    ) {
-        // Header Bar
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Final)
+                    }
+                }
+            }
+            .testTag("ai_study_screen"),
+        topBar = {
+            // Pinned Header Bar directly below status bar
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 2.dp,
+                shadowElevation = 2.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .statusBarsPadding()
                 ) {
-                    if (onBack != null) {
-                        IconButton(
-                            onClick = {
-                                stopSpeaking()
-                                onBack()
-                            },
+                    // Row 1: Back, Bot Avatar, Title + Status, Voice ON/OFF, History, New Chat
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 4.dp, end = 6.dp, top = 6.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (onBack != null) {
+                            IconButton(
+                                onClick = {
+                                    stopSpeaking()
+                                    onBack()
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("ai_study_back_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back to Learn",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        } else {
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+
+                        Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(44.dp)
-                                .testTag("ai_study_back_button")
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(LyvelStoryGradient)
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Back to Learn",
-                                tint = MaterialTheme.colorScheme.onSurface
+                                imageVector = Icons.Filled.SmartToy,
+                                contentDescription = "lyvel AI Tutor",
+                                tint = Color.White,
+                                modifier = Modifier.size(21.dp)
                             )
                         }
-                        Spacer(modifier = Modifier.width(4.dp))
-                    }
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(LyvelStoryGradient)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.SmartToy,
-                            contentDescription = "lyvel AI Tutor",
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "lyvel AI",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.testTag("ai_study_title")
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = LyvelSunsetCoral.copy(alpha = 0.16f),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { viewModel.openSetupDialog() }
-                                    .testTag("ai_study_profile_badge")
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                ) {
-                                    Text(
-                                        text = "${state.profile.curriculum.shortLabel} • ${state.profile.studentClass} ${state.profile.country.flag}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = LyvelSunsetCoral,
-                                        fontWeight = FontWeight.Bold
+
+                        Spacer(modifier = Modifier.width(10.dp))
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "lyvel AI",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.testTag("ai_study_title")
+                                )
+                                if (!isOnline) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Icon(
+                                        imageVector = Icons.Default.WifiOff,
+                                        contentDescription = "Offline",
+                                        tint = Color(0xFFF59E0B),
+                                        modifier = Modifier.size(14.dp)
                                     )
                                 }
                             }
-                            if (!isOnline) {
-                                Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (state.isTyping) "AI is typing..." else "Personal Study Tutor",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (state.isTyping) LyvelSunsetCoral else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        // Voice ON / OFF Pill
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = if (state.voiceEnabled) {
+                                LyvelSunsetCoral.copy(alpha = 0.18f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (state.voiceEnabled) LyvelSunsetCoral else MaterialTheme.colorScheme.outline
+                            ),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 36.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .clickable { viewModel.toggleVoiceEnabled() }
+                                .testTag("ai_study_voice_toggle")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
                                 Icon(
-                                    imageVector = Icons.Default.WifiOff,
-                                    contentDescription = "Offline",
-                                    tint = Color(0xFFF59E0B),
-                                    modifier = Modifier.size(14.dp)
+                                    imageVector = if (state.voiceEnabled) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
+                                    contentDescription = if (state.voiceEnabled) "Voice ON" else "Voice OFF",
+                                    tint = if (state.voiceEnabled) LyvelSunsetCoral else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (state.voiceEnabled) "Voice ON" else "Voice OFF",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    color = if (state.voiceEnabled) LyvelSunsetCoral else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
-                        Text(
-                            text = if (state.isTyping) "AI is typing..." else "${state.profile.curriculum.displayName} Tutor • ${state.profile.country.displayName}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (state.isTyping) LyvelSunsetCoral else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
 
-                    // Voice ON / OFF Pill
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = if (state.voiceEnabled) {
-                            LyvelSunsetCoral.copy(alpha = 0.18f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            if (state.voiceEnabled) LyvelSunsetCoral else MaterialTheme.colorScheme.outline
-                        ),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 40.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                            .clickable { viewModel.toggleVoiceEnabled() }
-                            .testTag("ai_study_voice_toggle")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        IconButton(
+                            onClick = { showHistorySheet = true },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("ai_study_history_button")
                         ) {
                             Icon(
-                                imageVector = if (state.voiceEnabled) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
-                                contentDescription = if (state.voiceEnabled) "Voice ON" else "Voice OFF",
-                                tint = if (state.voiceEnabled) LyvelSunsetCoral else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
+                                imageVector = Icons.Default.History,
+                                contentDescription = "Past AI Chats",
+                                tint = MaterialTheme.colorScheme.onSurface
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = if (state.voiceEnabled) "Voice ON" else "Voice OFF",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (state.voiceEnabled) LyvelSunsetCoral else MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+
+                        IconButton(
+                            onClick = {
+                                stopSpeaking()
+                                inputText = ""
+                                viewModel.startNewSession()
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("ai_study_new_chat_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AddComment,
+                                contentDescription = "New Chat",
+                                tint = MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }
 
-                    IconButton(
-                        onClick = { showHistorySheet = true },
+                    // Row 2: Full-width Curriculum / Class / Country Badge (never truncates "General")
+                    Row(
                         modifier = Modifier
-                            .size(44.dp)
-                            .testTag("ai_study_history_button")
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.History,
-                            contentDescription = "Past AI Chats",
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-
-                    IconButton(
-                        onClick = {
-                            stopSpeaking()
-                            inputText = ""
-                            viewModel.startNewSession()
-                        },
-                        modifier = Modifier
-                            .size(44.dp)
-                            .testTag("ai_study_new_chat_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.AddComment,
-                            contentDescription = "New Chat",
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-
-                // Curriculum-based Subject Selector Row
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    items(state.currentSubjects, key = { it.id }) { subject ->
-                        val selected = state.selectedSubjectId == subject.id
                         Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = if (selected) LyvelSunsetCoral else MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(
-                                1.dp,
-                                if (selected) LyvelSunsetCoral else MaterialTheme.colorScheme.outline
+                            shape = RoundedCornerShape(10.dp),
+                            color = LyvelSunsetCoral.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, LyvelSunsetCoral.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { viewModel.openSetupDialog() }
+                                .testTag("ai_study_profile_badge")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "${state.profile.country.flag} ${state.profile.curriculum.shortLabel} • ${state.profile.studentClass} • ${state.profile.country.displayName}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = LyvelSunsetCoral,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = "Change curriculum",
+                                    tint = LyvelSunsetCoral,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text(
+                                    text = "Change",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LyvelSunsetCoral,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+
+                    // Row 3: Horizontally Scrollable Subject Tabs
+                    LazyRow(
+                        state = subjectListState,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ai_subject_tabs_row")
+                    ) {
+                        items(state.currentSubjects, key = { it.id }) { subject ->
+                            val selected = state.selectedSubjectId == subject.id
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = if (selected) LyvelSunsetCoral else MaterialTheme.colorScheme.surfaceVariant,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) LyvelSunsetCoral else MaterialTheme.colorScheme.outline
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .clickable { viewModel.selectSubject(subject.id) }
+                                    .testTag("ai_subject_${subject.id}")
+                            ) {
+                                Text(
+                                    text = subject.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                }
+            }
+        },
+        bottomBar = {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 6.dp,
+                shadowElevation = 6.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                ) {
+                    // Error Banner (genuine failure visibility with Retry)
+                    AnimatedVisibility(visible = !state.errorMessage.isNullOrBlank()) {
+                        Surface(
+                            color = Color(0xFF2D151B),
+                            border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.6f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .testTag("ai_study_error_banner")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ErrorOutline,
+                                    contentDescription = "Error",
+                                    tint = Color(0xFFFCA5A5),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = state.errorMessage.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFFFEE2E2),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (!state.lastFailedPrompt.isNullOrBlank()) {
+                                    TextButton(
+                                        onClick = { viewModel.retryLastFailed() },
+                                        modifier = Modifier.testTag("ai_study_retry_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Refresh,
+                                            contentDescription = "Retry",
+                                            tint = LyvelSunsetCoral,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "Retry",
+                                            color = LyvelSunsetCoral,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { viewModel.clearError() },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Dismiss error",
+                                        tint = Color(0xFFFCA5A5),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Listening Indicator Banner
+                    AnimatedVisibility(visible = isListening) {
+                        Surface(
+                            color = LyvelSunsetCoral.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.GraphicEq,
+                                    contentDescription = "Listening",
+                                    tint = LyvelSunsetCoral,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Listening... Speak your ${state.selectedSubject.label} question",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = {
+                                    isListening = false
+                                    runCatching { speechRecognizer?.cancel() }
+                                }) {
+                                    Text("Cancel", color = LyvelSunsetCoral)
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+
+                    // Study Tools Row ("Explain this topic", "Give me a Quiz", "Summarise")
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .testTag("ai_study_tools_row")
+                    ) {
+                        StudyToolActionChip(
+                            icon = Icons.Default.AutoAwesome,
+                            label = AiStudyTool.EXPLAIN_TOPIC.label,
+                            enabled = !state.isTyping,
+                            onClick = {
+                                val draft = inputText
+                                inputText = ""
+                                viewModel.runStudyTool(AiStudyTool.EXPLAIN_TOPIC, draft)
+                            },
+                            modifier = Modifier.testTag("ai_tool_explain")
+                        )
+                        StudyToolActionChip(
+                            icon = Icons.Default.Quiz,
+                            label = AiStudyTool.GIVE_QUIZ.label,
+                            enabled = !state.isTyping,
+                            onClick = {
+                                val draft = inputText
+                                inputText = ""
+                                viewModel.runStudyTool(AiStudyTool.GIVE_QUIZ, draft)
+                            },
+                            modifier = Modifier.testTag("ai_tool_quiz")
+                        )
+                        StudyToolActionChip(
+                            icon = Icons.Default.Summarize,
+                            label = AiStudyTool.SUMMARISE.label,
+                            enabled = !state.isTyping,
+                            onClick = {
+                                val draft = inputText
+                                inputText = ""
+                                viewModel.runStudyTool(AiStudyTool.SUMMARISE, draft)
+                            },
+                            modifier = Modifier.testTag("ai_tool_summarise")
+                        )
+                    }
+
+                    // WhatsApp-style Composer Bar (Mic + TextField + Send)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 10.dp, bottom = 10.dp)
+                    ) {
+                        IconButton(
+                            onClick = { onMicClicked() },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isListening) LyvelSunsetCoral
+                                    else MaterialTheme.colorScheme.surfaceVariant
+                                )
+                                .border(
+                                    1.dp,
+                                    if (isListening) LyvelPink else MaterialTheme.colorScheme.outline,
+                                    CircleShape
+                                )
+                                .testTag("ai_study_mic_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isListening) Icons.Default.Stop else Icons.Default.Mic,
+                                contentDescription = if (isListening) "Stop listening" else "Speak question",
+                                tint = if (isListening) Color.White else LyvelSunsetCoral
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = inputText,
+                            onValueChange = { inputText = it },
+                            placeholder = {
+                                Text(
+                                    text = "Ask ${state.selectedSubject.label} question...",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            maxLines = 4,
+                            shape = RoundedCornerShape(24.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                focusedBorderColor = LyvelSunsetCoral,
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outline
                             ),
                             modifier = Modifier
-                                .clip(RoundedCornerShape(18.dp))
-                                .clickable { viewModel.selectSubject(subject.id) }
-                                .testTag("ai_subject_${subject.id}")
+                                .weight(1f)
+                                .testTag("ai_study_input")
+                        )
+
+                        val canSend = inputText.isNotBlank() && !state.isTyping
+                        IconButton(
+                            onClick = {
+                                val textToSend = inputText.trim()
+                                if (textToSend.isNotEmpty() && !state.isTyping) {
+                                    inputText = ""
+                                    stopSpeaking()
+                                    viewModel.sendQuestion(textToSend)
+                                }
+                            },
+                            enabled = canSend,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.linearGradient(
+                                        colors = if (canSend) {
+                                            listOf(LyvelSunsetCoral, LyvelPink)
+                                        } else {
+                                            listOf(
+                                                MaterialTheme.colorScheme.surfaceVariant,
+                                                MaterialTheme.colorScheme.surfaceVariant
+                                            )
+                                        }
+                                    )
+                                )
+                                .testTag("ai_study_send_button")
                         ) {
-                            Text(
-                                text = subject.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                contentDescription = "Send question",
+                                tint = if (canSend) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
             }
         }
-
-        // Chat Message Area
+    ) { innerPadding ->
+        // Full-height Chat Message Area filling all space between topBar and bottomBar
         Box(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
+                .fillMaxSize()
+                .padding(innerPadding)
         ) {
             if (messages.isEmpty() && !state.isTyping) {
                 AiStudyWelcomeEmptyState(
@@ -614,250 +957,9 @@ fun AiStudyScreen(
                             )
                         }
                     }
-                }
-            }
-        }
 
-        // Error Banner (genuine failure visibility with Retry)
-        AnimatedVisibility(visible = !state.errorMessage.isNullOrBlank()) {
-            Surface(
-                color = Color(0xFF2D151B),
-                border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.6f)),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                    .testTag("ai_study_error_banner")
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.ErrorOutline,
-                        contentDescription = "Error",
-                        tint = Color(0xFFFCA5A5),
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = state.errorMessage.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFFEE2E2),
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (!state.lastFailedPrompt.isNullOrBlank()) {
-                        TextButton(
-                            onClick = { viewModel.retryLastFailed() },
-                            modifier = Modifier.testTag("ai_study_retry_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = "Retry",
-                                tint = LyvelSunsetCoral,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "Retry",
-                                color = LyvelSunsetCoral,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = { viewModel.clearError() },
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Dismiss error",
-                            tint = Color(0xFFFCA5A5),
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        // Listening Indicator Banner
-        AnimatedVisibility(visible = isListening) {
-            Surface(
-                color = LyvelSunsetCoral.copy(alpha = 0.16f),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.GraphicEq,
-                        contentDescription = "Listening",
-                        tint = LyvelSunsetCoral,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Listening... Speak your ${state.selectedSubject.label} question",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(onClick = {
-                        isListening = false
-                        runCatching { speechRecognizer?.cancel() }
-                    }) {
-                        Text("Cancel", color = LyvelSunsetCoral)
-                    }
-                }
-            }
-        }
-
-        // Study Tools Row ("Explain this topic", "Give me a Quiz", "Summarise")
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    item {
-                        StudyToolActionChip(
-                            icon = Icons.Default.AutoAwesome,
-                            label = AiStudyTool.EXPLAIN_TOPIC.label,
-                            enabled = !state.isTyping,
-                            onClick = {
-                                val draft = inputText
-                                inputText = ""
-                                viewModel.runStudyTool(AiStudyTool.EXPLAIN_TOPIC, draft)
-                            },
-                            modifier = Modifier.testTag("ai_tool_explain")
-                        )
-                    }
-                    item {
-                        StudyToolActionChip(
-                            icon = Icons.Default.Quiz,
-                            label = AiStudyTool.GIVE_QUIZ.label,
-                            enabled = !state.isTyping,
-                            onClick = {
-                                val draft = inputText
-                                inputText = ""
-                                viewModel.runStudyTool(AiStudyTool.GIVE_QUIZ, draft)
-                            },
-                            modifier = Modifier.testTag("ai_tool_quiz")
-                        )
-                    }
-                    item {
-                        StudyToolActionChip(
-                            icon = Icons.Default.Summarize,
-                            label = AiStudyTool.SUMMARISE.label,
-                            enabled = !state.isTyping,
-                            onClick = {
-                                val draft = inputText
-                                inputText = ""
-                                viewModel.runStudyTool(AiStudyTool.SUMMARISE, draft)
-                            },
-                            modifier = Modifier.testTag("ai_tool_summarise")
-                        )
-                    }
-                }
-
-                // WhatsApp-style Composer Bar (Mic + TextField + Send)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 10.dp, end = 10.dp, bottom = 10.dp)
-                ) {
-                    IconButton(
-                        onClick = { onMicClicked() },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (isListening) LyvelSunsetCoral
-                                else MaterialTheme.colorScheme.surfaceVariant
-                            )
-                            .border(
-                                1.dp,
-                                if (isListening) LyvelPink else MaterialTheme.colorScheme.outline,
-                                CircleShape
-                            )
-                            .testTag("ai_study_mic_button")
-                    ) {
-                        Icon(
-                            imageVector = if (isListening) Icons.Default.Stop else Icons.Default.Mic,
-                            contentDescription = if (isListening) "Stop listening" else "Speak question",
-                            tint = if (isListening) Color.White else LyvelSunsetCoral
-                        )
-                    }
-
-                    OutlinedTextField(
-                        value = inputText,
-                        onValueChange = { inputText = it },
-                        placeholder = {
-                            Text(
-                                text = "Ask ${state.selectedSubject.label} question...",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        maxLines = 4,
-                        shape = RoundedCornerShape(24.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            focusedBorderColor = LyvelSunsetCoral,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outline
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("ai_study_input")
-                    )
-
-                    val canSend = inputText.isNotBlank() && !state.isTyping
-                    IconButton(
-                        onClick = {
-                            val textToSend = inputText.trim()
-                            if (textToSend.isNotEmpty() && !state.isTyping) {
-                                inputText = ""
-                                stopSpeaking()
-                                viewModel.sendQuestion(textToSend)
-                            }
-                        },
-                        enabled = canSend,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(
-                                Brush.linearGradient(
-                                    colors = if (canSend) {
-                                        listOf(LyvelSunsetCoral, LyvelPink)
-                                    } else {
-                                        listOf(
-                                            MaterialTheme.colorScheme.surfaceVariant,
-                                            MaterialTheme.colorScheme.surfaceVariant
-                                        )
-                                    }
-                                )
-                            )
-                            .testTag("ai_study_send_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Send,
-                            contentDescription = "Send question",
-                            tint = if (canSend) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    item(key = "ai_chat_bottom_anchor") {
+                        Spacer(modifier = Modifier.height(4.dp))
                     }
                 }
             }
@@ -1177,20 +1279,22 @@ private fun StudyToolActionChip(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = label,
                 tint = LyvelSunsetCoral,
-                modifier = Modifier.size(15.dp)
+                modifier = Modifier.size(14.dp)
             )
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(5.dp))
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurface,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
@@ -1377,7 +1481,8 @@ private fun AiStudyChatBubble(
                 color = MaterialTheme.colorScheme.surfaceVariant,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier
-                    .widthIn(max = 330.dp)
+                    .padding(end = 24.dp)
+                    .widthIn(max = 560.dp)
                     .testTag("ai_model_bubble_${message.id}")
             ) {
                 Column(modifier = Modifier.padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 10.dp)) {
@@ -1402,7 +1507,7 @@ private fun AiStudyChatBubble(
                         IconButton(
                             onClick = onSpeakToggle,
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
                                 .background(
                                     if (isSpeaking) LyvelSunsetCoral.copy(alpha = 0.2f)
@@ -1419,10 +1524,8 @@ private fun AiStudyChatBubble(
                         }
                     }
                     Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = message.text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                    AiFormattedAnswerText(
+                        rawText = message.text,
                         modifier = Modifier.padding(end = 6.dp)
                     )
                     if (timeLabel.isNotBlank()) {
@@ -1500,7 +1603,8 @@ private fun AiTypingOrStreamingBubble(
             color = MaterialTheme.colorScheme.surfaceVariant,
             border = BorderStroke(1.dp, LyvelSunsetCoral.copy(alpha = 0.45f)),
             modifier = Modifier
-                .widthIn(max = 330.dp)
+                .padding(end = 24.dp)
+                .widthIn(max = 560.dp)
                 .testTag("ai_typing_indicator")
         ) {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
@@ -1533,11 +1637,7 @@ private fun AiTypingOrStreamingBubble(
                 }
                 if (streamingText.isNotBlank()) {
                     Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = streamingText,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    AiFormattedAnswerText(rawText = streamingText)
                 } else {
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
@@ -1659,7 +1759,7 @@ private fun AiStudyHistorySheetContent(
                             }
                             IconButton(
                                 onClick = { onDeleteSession(session.id) },
-                                modifier = Modifier.size(40.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.DeleteOutline,
@@ -1671,6 +1771,740 @@ private fun AiStudyHistorySheetContent(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiFormattedAnswerText(
+    rawText: String,
+    modifier: Modifier = Modifier
+) {
+    val textColor = MaterialTheme.colorScheme.onSurface
+    val accentColor = LyvelSunsetCoral
+    val codeBgColor = MaterialTheme.colorScheme.background.copy(alpha = 0.45f)
+    val formatted = remember(rawText, textColor, accentColor, codeBgColor) {
+        buildAiTutorAnnotatedString(
+            rawText = rawText,
+            baseColor = textColor,
+            accentColor = accentColor,
+            codeBgColor = codeBgColor
+        )
+    }
+    Text(
+        text = formatted,
+        style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp),
+        color = textColor,
+        modifier = modifier
+    )
+}
+
+private val LATEX_SYMBOL_MAP = mapOf(
+    "times" to "×",
+    "div" to "÷",
+    "cdot" to "·",
+    "pm" to "±",
+    "mp" to "∓",
+    "neq" to "≠",
+    "ne" to "≠",
+    "leq" to "≤",
+    "le" to "≤",
+    "geq" to "≥",
+    "ge" to "≥",
+    "approx" to "≈",
+    "equiv" to "≡",
+    "propto" to "∝",
+    "sim" to "∼",
+    "infty" to "∞",
+    "rightarrow" to "→",
+    "to" to "→",
+    "leftarrow" to "←",
+    "leftrightarrow" to "↔",
+    "Rightarrow" to "⇒",
+    "Leftarrow" to "⇐",
+    "Leftrightarrow" to "⇔",
+    "therefore" to "∴",
+    "because" to "∵",
+    "degree" to "°",
+    "circ" to "°",
+    "angle" to "∠",
+    "triangle" to "△",
+    "perp" to "⊥",
+    "parallel" to "∥",
+    "in" to "∈",
+    "notin" to "∉",
+    "subset" to "⊂",
+    "subseteq" to "⊆",
+    "supset" to "⊃",
+    "supseteq" to "⊇",
+    "cup" to "∪",
+    "cap" to "∩",
+    "emptyset" to "∅",
+    "forall" to "∀",
+    "exists" to "∃",
+    "sum" to "∑",
+    "prod" to "∏",
+    "int" to "∫",
+    "partial" to "∂",
+    "nabla" to "∇",
+    "ldots" to "…",
+    "cdots" to "…",
+    "dots" to "…",
+    "percent" to "%",
+    "alpha" to "α",
+    "beta" to "β",
+    "gamma" to "γ",
+    "delta" to "δ",
+    "Delta" to "Δ",
+    "epsilon" to "ε",
+    "theta" to "θ",
+    "Theta" to "Θ",
+    "lambda" to "λ",
+    "mu" to "μ",
+    "pi" to "π",
+    "Pi" to "Π",
+    "rho" to "ρ",
+    "sigma" to "σ",
+    "Sigma" to "Σ",
+    "phi" to "φ",
+    "Phi" to "Φ",
+    "psi" to "ψ",
+    "omega" to "ω",
+    "Omega" to "Ω",
+    "quad" to " ",
+    "qquad" to "  "
+)
+
+private val LATEX_FUNCTION_NAMES = setOf(
+    "sin", "cos", "tan", "csc", "sec", "cot",
+    "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh",
+    "log", "ln", "lg", "exp", "lim", "max", "min", "mod", "gcd", "lcm"
+)
+
+private val LATEX_UNWRAP_COMMANDS = setOf(
+    "text", "textrm", "textup", "textsf", "texttt",
+    "mathrm", "mathbf", "textbf", "textit", "mathit", "mathsf", "mathtt",
+    "operatorname", "overline", "underline", "boxed"
+)
+
+private val SUPERSCRIPT_MAP = mapOf(
+    '0' to '⁰', '1' to '¹', '2' to '²', '3' to '³', '4' to '⁴',
+    '5' to '⁵', '6' to '⁶', '7' to '⁷', '8' to '⁸', '9' to '⁹',
+    '+' to '⁺', '-' to '⁻', '=' to '⁼', '(' to '⁽', ')' to '⁾',
+    'n' to 'ⁿ', 'i' to 'ⁱ'
+)
+
+private val SUBSCRIPT_MAP = mapOf(
+    '0' to '₀', '1' to '₁', '2' to '₂', '3' to '₃', '4' to '₄',
+    '5' to '₅', '6' to '₆', '7' to '₇', '8' to '₈', '9' to '₉',
+    '+' to '₊', '-' to '₋', '=' to '₌', '(' to '₍', ')' to '₎'
+)
+
+private fun extractBraceGroup(text: String, startIndex: Int): Pair<String, Int>? {
+    if (startIndex >= text.length || text[startIndex] != '{') return null
+    var depth = 0
+    var i = startIndex
+    while (i < text.length) {
+        val ch = text[i]
+        if (ch == '\\' && i + 1 < text.length) {
+            i += 2
+            continue
+        }
+        if (ch == '{') {
+            depth++
+        } else if (ch == '}') {
+            depth--
+            if (depth == 0) {
+                return text.substring(startIndex + 1, i) to (i + 1)
+            }
+        }
+        i++
+    }
+    return text.substring(startIndex + 1) to text.length
+}
+
+private fun toUnicodeScriptOrClean(raw: String, map: Map<Char, Char>, fallbackPrefix: String): String {
+    val converted = renderLatexMath(raw).trim()
+    if (converted.isEmpty()) return ""
+    if (converted.all { it in map }) {
+        return converted.map { map.getValue(it) }.joinToString("")
+    }
+    return if (converted.length == 1) "$fallbackPrefix$converted" else "$fallbackPrefix($converted)"
+}
+
+internal fun renderLatexMath(rawExpr: String): String {
+    val expr = rawExpr.trim()
+    if (expr.isEmpty()) return ""
+    val out = StringBuilder(expr.length)
+    var i = 0
+    while (i < expr.length) {
+        val ch = expr[i]
+        when {
+            ch == '\\' -> {
+                if (i + 1 >= expr.length) {
+                    i++
+                    continue
+                }
+                val next = expr[i + 1]
+                if (!next.isLetter()) {
+                    when (next) {
+                        '{', '}', '%', '&', '$', '#', '_' -> out.append(next)
+                        ',', ';', ':' -> out.append(' ')
+                        '!' -> Unit
+                        '\\' -> out.append('\n')
+                        else -> out.append(next)
+                    }
+                    i += 2
+                    continue
+                }
+                var cmdEnd = i + 1
+                while (cmdEnd < expr.length && expr[cmdEnd].isLetter()) {
+                    cmdEnd++
+                }
+                val cmd = expr.substring(i + 1, cmdEnd)
+                var cursor = cmdEnd
+                while (cursor < expr.length && expr[cursor] == ' ') {
+                    // Only skip whitespace when checking for brace arguments of structural commands
+                    if (cmd == "frac" || cmd == "dfrac" || cmd == "tfrac" || cmd == "sqrt" || cmd in LATEX_UNWRAP_COMMANDS) {
+                        cursor++
+                    } else {
+                        break
+                    }
+                }
+                when (cmd) {
+                    "frac", "dfrac", "tfrac" -> {
+                        val numPair = extractBraceGroup(expr, cursor)
+                        if (numPair != null) {
+                            var afterNum = numPair.second
+                            while (afterNum < expr.length && expr[afterNum] == ' ') afterNum++
+                            val denPair = extractBraceGroup(expr, afterNum)
+                            if (denPair != null) {
+                                val num = renderLatexMath(numPair.first)
+                                val den = renderLatexMath(denPair.first)
+                                val numFmt = if (num.any { it == '+' || it == '-' || it == ' ' } && !(num.startsWith("(") && num.endsWith(")"))) "($num)" else num
+                                val denFmt = if (den.any { it == '+' || it == '-' || it == ' ' || it == '×' || it == '·' } && !(den.startsWith("(") && den.endsWith(")"))) "($den)" else den
+                                out.append("$numFmt/$denFmt")
+                                i = denPair.second
+                                continue
+                            }
+                        }
+                        out.append('/')
+                        i = cmdEnd
+                    }
+                    "sqrt" -> {
+                        var rootIndexPrefix = ""
+                        var bodyStart = cursor
+                        if (bodyStart < expr.length && expr[bodyStart] == '[') {
+                            val closeBracket = expr.indexOf(']', bodyStart + 1)
+                            if (closeBracket > bodyStart) {
+                                val rootIdx = expr.substring(bodyStart + 1, closeBracket)
+                                rootIndexPrefix = toUnicodeScriptOrClean(rootIdx, SUPERSCRIPT_MAP, "")
+                                bodyStart = closeBracket + 1
+                                while (bodyStart < expr.length && expr[bodyStart] == ' ') bodyStart++
+                            }
+                        }
+                        val radPair = extractBraceGroup(expr, bodyStart)
+                        if (radPair != null) {
+                            val rad = renderLatexMath(radPair.first)
+                            val radFmt = if (rad.length <= 3 && !rad.contains(' ') && !rad.contains('+') && !rad.contains('-')) rad else "($rad)"
+                            out.append("${rootIndexPrefix}√$radFmt")
+                            i = radPair.second
+                        } else {
+                            out.append("${rootIndexPrefix}√")
+                            i = cmdEnd
+                        }
+                    }
+                    "left", "right" -> {
+                        i = cmdEnd
+                    }
+                    "begin", "end" -> {
+                        val envPair = extractBraceGroup(expr, cursor)
+                        i = envPair?.second ?: cmdEnd
+                    }
+                    in LATEX_UNWRAP_COMMANDS -> {
+                        val innerPair = extractBraceGroup(expr, cursor)
+                        if (innerPair != null) {
+                            out.append(renderLatexMath(innerPair.first))
+                            i = innerPair.second
+                        } else {
+                            i = cmdEnd
+                        }
+                    }
+                    in LATEX_FUNCTION_NAMES -> {
+                        out.append(cmd)
+                        i = cmdEnd
+                    }
+                    else -> {
+                        val mapped = LATEX_SYMBOL_MAP[cmd]
+                        if (mapped != null) {
+                            out.append(mapped)
+                        } else {
+                            out.append(cmd)
+                        }
+                        i = cmdEnd
+                    }
+                }
+            }
+            ch == '^' -> {
+                if (i + 1 < expr.length) {
+                    val bracePair = extractBraceGroup(expr, i + 1)
+                    if (bracePair != null) {
+                        val inner = bracePair.first.trim()
+                        if (inner == "\\circ" || inner == "°") {
+                            out.append('°')
+                        } else {
+                            out.append(toUnicodeScriptOrClean(inner, SUPERSCRIPT_MAP, "^"))
+                        }
+                        i = bracePair.second
+                    } else {
+                        val single = expr[i + 1]
+                        out.append(SUPERSCRIPT_MAP[single] ?: "^$single")
+                        i += 2
+                    }
+                } else {
+                    i++
+                }
+            }
+            ch == '_' -> {
+                if (i + 1 < expr.length) {
+                    val bracePair = extractBraceGroup(expr, i + 1)
+                    if (bracePair != null) {
+                        out.append(toUnicodeScriptOrClean(bracePair.first, SUBSCRIPT_MAP, "_"))
+                        i = bracePair.second
+                    } else {
+                        val single = expr[i + 1]
+                        out.append(SUBSCRIPT_MAP[single] ?: "_$single")
+                        i += 2
+                    }
+                } else {
+                    i++
+                }
+            }
+            ch == '{' || ch == '}' -> {
+                i++
+            }
+            else -> {
+                out.append(ch)
+                i++
+            }
+        }
+    }
+    return out.toString()
+        .replace(Regex("[ \\t]{2,}"), " ")
+        .trim()
+}
+
+private fun findClosingInlineMathDollar(line: String, openIndex: Int): Int {
+    val start = openIndex + 1
+    if (start >= line.length || line[start].isWhitespace()) return -1
+    var i = start
+    while (i < line.length) {
+        val ch = line[i]
+        if (ch == '\\' && i + 1 < line.length) {
+            i += 2
+            continue
+        }
+        if (ch == '$') {
+            if (i > start && !line[i - 1].isWhitespace()) {
+                val afterDigit = i + 1 < line.length && line[i + 1].isDigit()
+                if (!afterDigit) {
+                    val inner = line.substring(start, i)
+                    val looksLikeCurrencySentence = inner.first().isDigit() &&
+                        inner.contains(' ') &&
+                        inner.none { it in setOf('=', '+', '-', '*', '/', '^', '_', '\\', '<', '>', '(', ')') }
+                    if (!looksLikeCurrencySentence) {
+                        return i
+                    }
+                }
+            }
+            return -1
+        }
+        i++
+    }
+    return -1
+}
+
+private fun appendInlineMarkdownAndMath(
+    builder: AnnotatedString.Builder,
+    text: String,
+    baseColor: Color,
+    accentColor: Color,
+    codeBgColor: Color
+) {
+    var i = 0
+    while (i < text.length) {
+        val ch = text[i]
+        // 1. Escaped symbols & bare LaTeX commands in regular text (e.g., 5 \times 8 = 40)
+        if (ch == '\\' && i + 1 < text.length) {
+            val next = text[i + 1]
+            when (next) {
+                '(' -> {
+                    val endIdx = text.indexOf("\\)", i + 2)
+                    if (endIdx != -1) {
+                        val math = renderLatexMath(text.substring(i + 2, endIdx))
+                        builder.withStyle(SpanStyle(fontWeight = FontWeight.Medium, color = baseColor)) {
+                            append(math)
+                        }
+                        i = endIdx + 2
+                        continue
+                    }
+                }
+                '[' -> {
+                    val endIdx = text.indexOf("\\]", i + 2)
+                    if (endIdx != -1) {
+                        val math = renderLatexMath(text.substring(i + 2, endIdx))
+                        builder.withStyle(SpanStyle(fontWeight = FontWeight.Medium, color = baseColor)) {
+                            append(math)
+                        }
+                        i = endIdx + 2
+                        continue
+                    }
+                }
+                '*', '_', '`', '$', '#', '[', ']', '{', '}' -> {
+                    builder.append(next)
+                    i += 2
+                    continue
+                }
+            }
+            if (next.isLetter()) {
+                var cmdEnd = i + 1
+                while (cmdEnd < text.length && text[cmdEnd].isLetter()) cmdEnd++
+                val cmd = text.substring(i + 1, cmdEnd)
+                if (cmd in LATEX_SYMBOL_MAP || cmd == "frac" || cmd == "dfrac" || cmd == "tfrac" || cmd == "sqrt" || cmd in LATEX_UNWRAP_COMMANDS) {
+                    var exprEnd = cmdEnd
+                    if (cmd == "frac" || cmd == "dfrac" || cmd == "tfrac") {
+                        while (exprEnd < text.length && text[exprEnd] == ' ') exprEnd++
+                        val p1 = extractBraceGroup(text, exprEnd)
+                        if (p1 != null) {
+                            var after1 = p1.second
+                            while (after1 < text.length && text[after1] == ' ') after1++
+                            val p2 = extractBraceGroup(text, after1)
+                            if (p2 != null) exprEnd = p2.second
+                        }
+                    } else if (cmd == "sqrt") {
+                        while (exprEnd < text.length && text[exprEnd] == ' ') exprEnd++
+                        if (exprEnd < text.length && text[exprEnd] == '[') {
+                            val cb = text.indexOf(']', exprEnd + 1)
+                            if (cb > exprEnd) exprEnd = cb + 1
+                            while (exprEnd < text.length && text[exprEnd] == ' ') exprEnd++
+                        }
+                        val p1 = extractBraceGroup(text, exprEnd)
+                        if (p1 != null) exprEnd = p1.second
+                    } else if (cmd in LATEX_UNWRAP_COMMANDS) {
+                        while (exprEnd < text.length && text[exprEnd] == ' ') exprEnd++
+                        val p1 = extractBraceGroup(text, exprEnd)
+                        if (p1 != null) exprEnd = p1.second
+                    }
+                    builder.append(renderLatexMath(text.substring(i, exprEnd)))
+                    i = exprEnd
+                    continue
+                }
+            }
+        }
+
+        // 2. Display / inline dollar math ($$...$$ or $...$)
+        if (ch == '$') {
+            if (i + 1 < text.length && text[i + 1] == '$') {
+                val closeIdx = text.indexOf("$$", i + 2)
+                if (closeIdx != -1) {
+                    val math = renderLatexMath(text.substring(i + 2, closeIdx))
+                    builder.withStyle(SpanStyle(fontWeight = FontWeight.Medium, color = baseColor)) {
+                        append(math)
+                    }
+                    i = closeIdx + 2
+                    continue
+                }
+            } else {
+                val closeIdx = findClosingInlineMathDollar(text, i)
+                if (closeIdx != -1) {
+                    val math = renderLatexMath(text.substring(i + 1, closeIdx))
+                    builder.withStyle(SpanStyle(fontWeight = FontWeight.Medium, color = baseColor)) {
+                        append(math)
+                    }
+                    i = closeIdx + 1
+                    continue
+                }
+            }
+        }
+
+        // 3. Inline code `...`
+        if (ch == '`') {
+            val closeIdx = text.indexOf('`', i + 1)
+            if (closeIdx != -1) {
+                builder.withStyle(
+                    SpanStyle(
+                        fontFamily = FontFamily.Monospace,
+                        background = codeBgColor,
+                        color = baseColor
+                    )
+                ) {
+                    append(text.substring(i + 1, closeIdx))
+                }
+                i = closeIdx + 1
+                continue
+            }
+        }
+
+        // 4. Bold + Italic ***...***
+        if (text.startsWith("***", i)) {
+            val closeIdx = text.indexOf("***", i + 3)
+            if (closeIdx > i + 3) {
+                builder.withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)) {
+                    appendInlineMarkdownAndMath(
+                        builder = builder,
+                        text = text.substring(i + 3, closeIdx),
+                        baseColor = baseColor,
+                        accentColor = accentColor,
+                        codeBgColor = codeBgColor
+                    )
+                }
+                i = closeIdx + 3
+                continue
+            }
+        }
+
+        // 5. Bold **...** or __...__
+        if (text.startsWith("**", i)) {
+            val closeIdx = text.indexOf("**", i + 2)
+            if (closeIdx > i + 2) {
+                builder.withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                    appendInlineMarkdownAndMath(
+                        builder = builder,
+                        text = text.substring(i + 2, closeIdx),
+                        baseColor = baseColor,
+                        accentColor = accentColor,
+                        codeBgColor = codeBgColor
+                    )
+                }
+                i = closeIdx + 2
+                continue
+            }
+        }
+        if (text.startsWith("__", i)) {
+            val closeIdx = text.indexOf("__", i + 2)
+            if (closeIdx > i + 2) {
+                builder.withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                    appendInlineMarkdownAndMath(
+                        builder = builder,
+                        text = text.substring(i + 2, closeIdx),
+                        baseColor = baseColor,
+                        accentColor = accentColor,
+                        codeBgColor = codeBgColor
+                    )
+                }
+                i = closeIdx + 2
+                continue
+            }
+        }
+
+        // 6. Italic *...*
+        if (ch == '*' && i + 1 < text.length && !text[i + 1].isWhitespace()) {
+            val closeIdx = text.indexOf('*', i + 1)
+            if (closeIdx > i + 1 && !text[closeIdx - 1].isWhitespace()) {
+                builder.withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                    appendInlineMarkdownAndMath(
+                        builder = builder,
+                        text = text.substring(i + 1, closeIdx),
+                        baseColor = baseColor,
+                        accentColor = accentColor,
+                        codeBgColor = codeBgColor
+                    )
+                }
+                i = closeIdx + 1
+                continue
+            }
+        }
+
+        // 7. Italic _..._ at word boundary (skip snake_case)
+        if (ch == '_' && i + 1 < text.length && !text[i + 1].isWhitespace() &&
+            (i == 0 || !text[i - 1].isLetterOrDigit())
+        ) {
+            val closeIdx = text.indexOf('_', i + 1)
+            if (closeIdx > i + 1 && !text[closeIdx - 1].isWhitespace() &&
+                (closeIdx + 1 == text.length || !text[closeIdx + 1].isLetterOrDigit())
+            ) {
+                builder.withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                    appendInlineMarkdownAndMath(
+                        builder = builder,
+                        text = text.substring(i + 1, closeIdx),
+                        baseColor = baseColor,
+                        accentColor = accentColor,
+                        codeBgColor = codeBgColor
+                    )
+                }
+                i = closeIdx + 1
+                continue
+            }
+        }
+
+        builder.append(ch)
+        i++
+    }
+}
+
+private val NUMBERED_LIST_REGEX = Regex("^(\\s*)(\\d+)([.)])\\s+(.*)$")
+private val BULLET_LIST_REGEX = Regex("^(\\s*)[-*+]\\s+(.*)$")
+private val HEADING_REGEX = Regex("^(#{1,6})\\s+(.*)$")
+
+internal fun buildAiTutorAnnotatedString(
+    rawText: String,
+    baseColor: Color = Color.Unspecified,
+    accentColor: Color = Color.Unspecified,
+    codeBgColor: Color = Color.Unspecified
+): AnnotatedString {
+    val normalized = rawText.replace("\r\n", "\n")
+    val lines = normalized.split('\n')
+    return buildAnnotatedString {
+        var inCodeBlock = false
+        var inDisplayMathBlock = false
+        val mathBlockBuffer = StringBuilder()
+        var displayMathDelimiter = "$$"
+
+        lines.forEachIndexed { index, rawLine ->
+            val trimmed = rawLine.trim()
+
+            // Multi-line display math blocks $$...$$ or \[...\]
+            if (inDisplayMathBlock) {
+                val closeTokenIdx = rawLine.indexOf(displayMathDelimiter)
+                if (closeTokenIdx != -1) {
+                    mathBlockBuffer.append(' ').append(rawLine.substring(0, closeTokenIdx))
+                    val rendered = renderLatexMath(mathBlockBuffer.toString())
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = baseColor)) {
+                        append(rendered)
+                    }
+                    inDisplayMathBlock = false
+                    mathBlockBuffer.clear()
+                    val trailing = rawLine.substring(closeTokenIdx + displayMathDelimiter.length).trim()
+                    if (trailing.isNotEmpty()) {
+                        append(' ')
+                        appendInlineMarkdownAndMath(this, trailing, baseColor, accentColor, codeBgColor)
+                    }
+                    if (index < lines.lastIndex) append('\n')
+                } else {
+                    mathBlockBuffer.append(' ').append(rawLine)
+                }
+                return@forEachIndexed
+            }
+
+            // Code block fences ```
+            if (trimmed.startsWith("```")) {
+                inCodeBlock = !inCodeBlock
+                return@forEachIndexed
+            }
+
+            if (inCodeBlock) {
+                withStyle(
+                    SpanStyle(
+                        fontFamily = FontFamily.Monospace,
+                        background = codeBgColor,
+                        color = baseColor
+                    )
+                ) {
+                    append(rawLine)
+                }
+                if (index < lines.lastIndex) append('\n')
+                return@forEachIndexed
+            }
+
+            // Start of multi-line display math block
+            if ((trimmed.startsWith("$$") && trimmed.indexOf("$$", 2) == -1) ||
+                (trimmed.startsWith("\\[") && !trimmed.contains("\\]"))
+            ) {
+                displayMathDelimiter = if (trimmed.startsWith("$$")) "$$" else "\\]"
+                val startContent = trimmed.drop(2)
+                mathBlockBuffer.clear()
+                mathBlockBuffer.append(startContent)
+                inDisplayMathBlock = true
+                return@forEachIndexed
+            }
+
+            // Single-line display math $$...$$ or \[...\]
+            if ((trimmed.startsWith("$$") && trimmed.endsWith("$$") && trimmed.length > 4) ||
+                (trimmed.startsWith("\\[") && trimmed.endsWith("\\]") && trimmed.length > 4)
+            ) {
+                val inner = trimmed.substring(2, trimmed.length - 2)
+                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = baseColor)) {
+                    append(renderLatexMath(inner))
+                }
+                if (index < lines.lastIndex) append('\n')
+                return@forEachIndexed
+            }
+
+            // Horizontal divider lines (---, ***, ___)
+            if (trimmed == "---" || trimmed == "***" || trimmed == "___") {
+                if (index < lines.lastIndex) append('\n')
+                return@forEachIndexed
+            }
+
+            val headingMatch = HEADING_REGEX.matchEntire(trimmed)
+            val bulletMatch = BULLET_LIST_REGEX.matchEntire(rawLine)
+            val numberedMatch = NUMBERED_LIST_REGEX.matchEntire(rawLine)
+
+            when {
+                headingMatch != null -> {
+                    val level = headingMatch.groupValues[1].length
+                    val headingText = headingMatch.groupValues[2]
+                    val size = when (level) {
+                        1 -> 17.sp
+                        2 -> 16.sp
+                        else -> 15.sp
+                    }
+                    withStyle(
+                        SpanStyle(
+                            fontSize = size,
+                            fontWeight = FontWeight.Bold,
+                            color = if (level <= 2 && accentColor != Color.Unspecified) accentColor else baseColor
+                        )
+                    ) {
+                        appendInlineMarkdownAndMath(this, headingText, baseColor, accentColor, codeBgColor)
+                    }
+                }
+                bulletMatch != null -> {
+                    val indent = bulletMatch.groupValues[1]
+                    val itemContent = bulletMatch.groupValues[2]
+                    val visualIndent = if (indent.length >= 2) "  " else ""
+                    val bulletGlyph = if (indent.length >= 2) "◦ " else "• "
+                    append(visualIndent)
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = accentColor)) {
+                        append(bulletGlyph)
+                    }
+                    appendInlineMarkdownAndMath(this, itemContent, baseColor, accentColor, codeBgColor)
+                }
+                numberedMatch != null -> {
+                    val indent = numberedMatch.groupValues[1]
+                    val num = numberedMatch.groupValues[2]
+                    val punct = numberedMatch.groupValues[3]
+                    val itemContent = numberedMatch.groupValues[4]
+                    append(if (indent.length >= 2) "  " else "")
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = accentColor)) {
+                        append("$num$punct ")
+                    }
+                    appendInlineMarkdownAndMath(this, itemContent, baseColor, accentColor, codeBgColor)
+                }
+                trimmed.startsWith(">") -> {
+                    val quoteBody = trimmed.removePrefix(">").trimStart()
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = accentColor)) {
+                        append("▎ ")
+                    }
+                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                        appendInlineMarkdownAndMath(this, quoteBody, baseColor, accentColor, codeBgColor)
+                    }
+                }
+                else -> {
+                    appendInlineMarkdownAndMath(this, rawLine, baseColor, accentColor, codeBgColor)
+                }
+            }
+
+            if (index < lines.lastIndex) {
+                append('\n')
+            }
+        }
+
+        // Flush unclosed display math block gracefully while streaming
+        if (inDisplayMathBlock && mathBlockBuffer.isNotEmpty()) {
+            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = baseColor)) {
+                append(renderLatexMath(mathBlockBuffer.toString()))
             }
         }
     }

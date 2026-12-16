@@ -317,4 +317,97 @@ class Step19AiStudyTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("learn_open_lyvel_ai").assertIsDisplayed()
     }
+
+    @Test
+    fun markdownAndLatexFormatterRendersCleanMathAndFormatting() {
+        val raw = """
+            ### Solving Equations
+            We solve $3x = 21$ and check 5 \times 8 = 40.
+            **3. B (7):**
+            - Divide: $\frac{21}{3} = 7$
+            - Root: $\sqrt{49} = 7$ and ${'$'}x^2 = 49$
+            - Price check: $15 and $20
+        """.trimIndent()
+
+        val rendered = com.example.ui.screens.buildAiTutorAnnotatedString(raw).text
+
+        assertFalse("Should strip raw $ math delimiters", rendered.contains("$3x"))
+        assertFalse("Should strip raw \\times command", rendered.contains("\\times"))
+        assertFalse("Should strip raw ** markers", rendered.contains("**"))
+        assertFalse("Should strip raw ### markers", rendered.contains("###"))
+        assertFalse("Should strip raw \\frac command", rendered.contains("\\frac"))
+        assertFalse("Should strip raw \\sqrt command", rendered.contains("\\sqrt"))
+
+        assertTrue(rendered.contains("Solving Equations"))
+        assertTrue(rendered.contains("3x = 21"))
+        assertTrue(rendered.contains("5 × 8 = 40"))
+        assertTrue(rendered.contains("3. B (7):"))
+        assertTrue(rendered.contains("21/3 = 7"))
+        assertTrue(rendered.contains("√49 = 7"))
+        assertTrue(rendered.contains("x² = 49"))
+        assertTrue(rendered.contains("$15 and $20"))
+    }
+
+    @Test
+    fun headerPinnedAtTopFullGeneralBadgeAndFormattedReplyDisplayed() {
+        val mathClient = object : AiStudyTutorClient {
+            override suspend fun streamReply(
+                profile: AiStudyProfile,
+                subject: AiStudySubjectItem,
+                history: List<AiStudyMessage>,
+                userPrompt: String,
+                onChunk: (String) -> Unit
+            ): String {
+                val answer = "**3. B (7):** Solve $3x = 21$ and check $5 \\times 8 = 40$."
+                onChunk(answer)
+                return answer
+            }
+        }
+        val vm = AiStudyViewModel(
+            historyStore = AiStudyHistoryStore(tempHistoryFile()),
+            tutorClient = mathClient
+        )
+        vm.updateProfile(
+            country = AiStudyCountry.OTHER,
+            curriculum = AiStudyCurriculum.GENERAL_SCHOOL,
+            studentClass = "Grade 10"
+        )
+
+        composeRule.setContent {
+            LyvelTheme(darkTheme = true) {
+                AiStudyScreen(viewModel = vm, isOnline = true, onBack = {})
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Header must be pinned at the top of the screen, never floating in the middle
+        val screenBounds = composeRule.onNodeWithTag("ai_study_screen").getUnclippedBoundsInRoot()
+        val titleBounds = composeRule.onNodeWithTag("ai_study_title").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Header title should be near top of screen (top=${titleBounds.top.value})",
+            titleBounds.top.value < 80f
+        )
+
+        // Full "General" badge text must be rendered without "Gener..." truncation
+        composeRule.onNodeWithText("🌍 General • Grade 10 • Other").assertIsDisplayed()
+
+        // All 3 study tool buttons and input bar must be visible
+        composeRule.onNodeWithTag("ai_tool_explain").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_tool_quiz").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_tool_summarise").assertIsDisplayed()
+        val inputBounds = composeRule.onNodeWithTag("ai_study_input").getUnclippedBoundsInRoot()
+        assertTrue("Input box must stay inside bottom of screen", inputBounds.bottom.value <= screenBounds.bottom.value + 1f)
+
+        // Send a question and verify chat list expands between header & bottom bar and formats math cleanly
+        composeRule.onNodeWithTag("ai_study_input").performTextInput("Solve 3x = 21")
+        composeRule.onNodeWithTag("ai_study_send_button").performClick()
+        composeRule.waitForIdle()
+
+        val listBounds = composeRule.onNodeWithTag("ai_study_message_list").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Chat list should fill substantial vertical space (height=${listBounds.bottom.value - listBounds.top.value})",
+            (listBounds.bottom.value - listBounds.top.value) > 400f
+        )
+        composeRule.onNodeWithText("3. B (7): Solve 3x = 21 and check 5 × 8 = 40.").assertIsDisplayed()
+    }
 }
